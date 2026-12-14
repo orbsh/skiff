@@ -58,31 +58,27 @@
   // subdivides, one sub-band per surface, in that surface's colour — the console's rotated column of
   // words is gone, and these bands are what replaced it. Only the active tab can be asked: the rail
   // runs inside one page and that page is the only one whose structure it can see.
-  function subdivide(band, sections, current) {
+  function subdivide(band, parts, onPick) {
     band.style.cssText = 'flex:1 1 0;min-height:0;display:flex;flex-direction:column'
     band.title = ''
-    for (const section of sections) {
+    for (const part of parts) {
       const sub = document.createElement('div')
       sub.style.cssText =
-        `flex:1 1 0;min-height:0;background:${section.colour || '#8a919b'};` +
-        `opacity:${section.name === current ? 1 : 0.6};transition:opacity 120ms ease`
-      // The name, lowercase: the surfaces have always been lowercase words, and a band is too thin
-      // to show anything else.
-      sub.title = String(section.name).toLowerCase()
+        `flex:1 1 0;min-height:0;background:${part.colour || '#8a919b'};` +
+        `opacity:${part.active ? 1 : 0.6};transition:opacity 120ms ease;` +
+        `box-shadow:inset 0 0 0 1px ${edge(part.colour)}`
+      // The name, lowercase: a band is too thin to show anything else.
+      sub.title = String(part.name).toLowerCase()
       sub.addEventListener('mouseenter', () => {
         sub.style.opacity = '1'
       })
       sub.addEventListener('mouseleave', () => {
-        sub.style.opacity = section.name === current ? '1' : '0.6'
+        sub.style.opacity = part.active ? '1' : '0.6'
       })
       sub.addEventListener('mousedown', (event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (typeof window.__skiff_set_view === 'function') {
-          window.__skiff_set_view(section.name)
-          // The signal moves the page at once; the bar follows on the next turn of the loop.
-          setTimeout(refresh, 60)
-        }
+        onPick(part)
       })
       band.appendChild(sub)
     }
@@ -135,9 +131,31 @@
         event.stopPropagation()
         ask({ verb: '/rail_activate', index: tab.index })
       })
-      const sections = tab.active ? window.__skiff_sections : null
-      if (Array.isArray(sections) && sections.length > 1) {
-        subdivide(band, sections, window.__skiff_view)
+      // A tiled tab subdivides into its panes, whichever tab it is: the band is the tab, and the panes
+      // are what it is made of. The active tab's page may subdivide further — the console's surfaces —
+      // and only that page can be asked, because the rail runs inside one page at a time.
+      if (Array.isArray(tab.panes) && tab.panes.length > 1) {
+        subdivide(
+          band,
+          tab.panes.map((pane) => ({ ...pane, name: pane.title || '' })),
+          (pane) => ask({ verb: '/rail_activate', index: tab.index, pane: pane.index }),
+        )
+      } else if (tab.active && Array.isArray(window.__skiff_sections) && window.__skiff_sections.length > 1) {
+        const current = window.__skiff_view
+        subdivide(
+          band,
+          window.__skiff_sections.map((section) => ({
+            ...section,
+            active: section.name === current,
+          })),
+          (section) => {
+            if (typeof window.__skiff_set_view === 'function') {
+              window.__skiff_set_view(section.name)
+              // The signal moves the page at once; the bar follows on the next turn of the loop.
+              setTimeout(refresh, 60)
+            }
+          },
+        )
       }
       bar.appendChild(band)
     }

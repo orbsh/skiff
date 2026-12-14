@@ -58,9 +58,11 @@
   function follow(item, mode) {
     // A page can neither make a tab nor a window; the browser process does both. `tab` is the main
     // window's strip, `window` is a swarm window of its own (ADR-0006).
-    if (mode === 'tab' || mode === 'window') {
+    if (mode === 'tab' || mode === 'window' || mode === 'tile') {
       if (window.__skiff_invoke) {
-        const verb = mode === 'tab' ? '/tab_open' : '/window_open'
+        // `tile` is a pane beside this page, inside the same tab: the third destination (ADR-0006).
+        const verb =
+          mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
         window.__skiff_invoke(0, JSON.stringify({ verb, url: item.href }))
         return
       }

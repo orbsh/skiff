@@ -118,7 +118,17 @@ fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
         "/rail_state" => Some(crate::app::rail_state(browser)),
         "/rail_activate" => {
             let index = value.get("index")?.as_u64()?;
-            crate::app::rail_activate(browser, index);
+            // `pane` is present when the band was a sub-band: a tiled tab's band names which pane.
+            let pane = value.get("pane").and_then(serde_json::Value::as_u64);
+            crate::app::rail_activate(browser, index, pane);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // What the tiling actually produced: views and their bounds, as CEF has them.
+        "/tile_info" => Some(crate::app::tile_info(browser)),
+        // A hint taken into the same tab, beside the page: a new pane, not a new window.
+        "/tile_open" => {
+            let url = value.get("url")?.as_str()?;
+            crate::app::tile_at(browser, url);
             Some(r#"{"ok":true}"#.to_string())
         }
         // A page reporting the colour it thinks it is.

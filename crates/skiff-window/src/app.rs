@@ -85,16 +85,63 @@ fn retain(window: &Window) -> Window {
 
 // ================= the strip =================
 
-/// One tab: the view (which owns the browser) and the address it was opened with.
+/// One pane: a view (which owns a browser) and the address it was opened with.
 ///
 /// The address is kept because "is the console in this strip" has to be answerable without asking the
-/// browser, and because a tab created in the background is never loaded by the code that made it.
-struct Tab {
+/// browser, and because a pane created in the background is never loaded by the code that made it.
+struct Pane {
     view: BrowserView,
     url: String,
     /// The title the page last announced. The rail shows it on hover, and asking the browser for it
     /// would be a round trip into a renderer for a string we were already told.
     title: RefCell<String>,
+}
+
+impl Pane {
+    fn new(view: BrowserView, url: &str) -> Self {
+        Pane { view, url: url.to_string(), title: RefCell::new(String::new()) }
+    }
+
+    fn browser(&self) -> Option<Browser> {
+        self.view.browser()
+    }
+
+    fn has(&self, id: i32) -> bool {
+        self.browser().map(|b| b.identifier()) == Some(id)
+    }
+}
+
+/// One tab: the window's whole area, divided among one or more **panes**.
+///
+/// A tab with one pane is an ordinary tab. A tab with several is the tiled case: the panes share the
+/// area side by side, each with its own browser, and the tab's band in the indicator subdivides to match
+/// (ADR-0006). `focused` is the pane that has the keys.
+struct Tab {
+    panes: Vec<Pane>,
+    focused: Cell<usize>,
+}
+
+impl Tab {
+    fn new(view: BrowserView, url: &str) -> Self {
+        Tab { panes: vec![Pane::new(view, url)], focused: Cell::new(0) }
+    }
+
+    /// The pane that has the keys. Always valid: a tab is never empty (the last pane closes the tab).
+    fn pane(&self) -> &Pane {
+        &self.panes[self.focused.get().min(self.panes.len().saturating_sub(1))]
+    }
+
+    fn url(&self) -> &str {
+        &self.panes[0].url
+    }
+
+    fn browser(&self) -> Option<Browser> {
+        self.pane().browser()
+    }
+
+    fn holds(&self, id: i32) -> bool {
+        self.panes.iter().any(|pane| pane.has(id))
+    }
 }
 
 /// One window's tabs, in strip order. `active` is the index that is visible.
@@ -105,32 +152,116 @@ pub struct Strip {
 }
 
 impl Strip {
-    /// The strip that holds this browser.
+    /// The tab that holds this browser.
     fn index_of(&self, browser: &Browser) -> Option<usize> {
         let id = browser.identifier();
-        self.tabs.borrow().iter().position(|tab| {
-            tab.view.browser().map(|b| b.identifier()) == Some(id)
-        })
+        self.tabs.borrow().iter().position(|tab| tab.holds(id))
     }
 
-    /// Nothing but the chosen tab is visible. A hidden tab keeps its browser, its history and its
-    /// scroll position — that is the point of a tab.
+    /// Nothing but the chosen tab is visible. A hidden tab keeps its browsers, their history and their
+    /// scroll positions — that is the point of a tab.
     fn show(&self, index: usize) {
         let tabs = self.tabs.borrow();
         if index >= tabs.len() {
             return;
         }
         for (i, tab) in tabs.iter().enumerate() {
-            let view = View::from(&tab.view);
-            view.set_visible(i32::from(i == index));
+            for pane in &tab.panes {
+                let view = View::from(&pane.view);
+                view.set_visible(i32::from(i == index));
+            }
         }
-        if let Some(browser) = tabs[index].view.browser() {
+        drop(tabs);
+        self.active.set(index);
+        self.layout();
+        if let Some(browser) = self.tabs.borrow()[index].browser() {
             if let Some(host) = browser.host() {
                 host.set_focus(1);
             }
         }
-        self.active.set(index);
         self.notify();
+    }
+
+    /// Ask CEF to lay the window out again.
+    ///
+    /// The window is a horizontal box with every child at flex 1, so the division is CEF's: the panes of
+    /// a tiled tab share the width, and a resize re-divides without anyone computing rectangles. What is
+    /// left here is the nudge — a child that just became visible is not in the previous layout pass.
+    fn layout(&self) {
+        self.apply_bounds();
+        // CEF re-fills a child view on its own layout pass, and that pass runs after the call that made
+        // a pane visible (measured: 436 / 873 — the first pane kept its half, the second was refilled).
+        // One turn later the same numbers are applied again, after CEF's.
+        let Some(strip) = STRIPS.with(|strips| {
+            strips
+                .borrow()
+                .iter()
+                .find(|candidate| std::ptr::eq(candidate.as_ref(), self))
+                .cloned()
+        }) else {
+            return;
+        };
+        let mut task = Relayout::new(strip);
+        post_delayed_task(ThreadId::UI, Some(&mut task), 16);
+    }
+
+    /// The bounds themselves: equal shares of the window, left to right.
+    fn apply_bounds(&self) {
+        let Some(window) = self.window.borrow().as_ref().map(retain) else { return };
+        let bounds = window.bounds();
+        let (w, h) = (bounds.width.max(1), bounds.height.max(1));
+        let tabs = self.tabs.borrow();
+        let Some(tab) = tabs.get(self.active.get()) else { return };
+        let count = tab.panes.len().max(1) as i32;
+        for (i, pane) in tab.panes.iter().enumerate() {
+            let mut view = View::from(&pane.view);
+            // Equal shares, left to right; the last takes the remainder so the widths add up to the
+            // window even when the division is not exact.
+            let x = w * i as i32 / count;
+            let width = if i as i32 + 1 == count { w - x } else { w / count };
+            view.set_bounds(Some(&Rect { x, y: 0, width, height: h }));
+            // A view's bounds are not the browser's: the browser is told to re-read its view, and a
+            // browser that is not told keeps the viewport it had (measured: a pane with 437px of bounds
+            // and a page that reported `innerWidth` 0).
+            if let Some(host) = pane.browser().and_then(|b| b.host()) {
+                host.was_resized();
+            }
+        }
+    }
+
+    /// Which pane of the active tab has the keys. `None` when the index names no pane.
+    fn focus_pane(&self, pane: usize) {
+        let tabs = self.tabs.borrow();
+        let Some(tab) = tabs.get(self.active.get()) else { return };
+        if pane >= tab.panes.len() {
+            return;
+        }
+        tab.focused.set(pane);
+        if let Some(host) = tab.panes[pane].browser().and_then(|b| b.host()) {
+            host.set_focus(1);
+        }
+        drop(tabs);
+        self.notify();
+    }
+
+    /// Split the active tab: `url` becomes a second (third, …) pane beside the current one, and takes
+    /// the keys. Tiling is per tab, not per window, which is what makes "one tab, several pages" a tab.
+    fn tile(&self, url: &str) -> Option<usize> {
+        let index = self.active.get();
+        let view = make_view(&self.window, url)?;
+        if let Some(window) = self.window.borrow().as_ref() {
+            let mut child = View::from(&view);
+            window.add_child_view(Some(&mut child));
+            child.set_visible(0);
+        }
+        let mut tabs = self.tabs.borrow_mut();
+        let tab = tabs.get_mut(index)?;
+        tab.panes.push(Pane::new(view, url));
+        let added = tab.panes.len() - 1;
+        tab.focused.set(added);
+        drop(tabs);
+        self.show(index);
+        Some(added)
     }
 
     /// Poke the rail, which then asks `/rail_state`: the rail knows how to draw, the browser knows what
@@ -141,7 +272,7 @@ impl Strip {
             .tabs
             .borrow()
             .get(index)
-            .and_then(|tab| tab.view.browser())
+            .and_then(|tab| tab.browser())
             .and_then(|browser| browser.main_frame());
         if let Some(frame) = frame {
             let code = CefString::from("window.__skiff_rail_poke && window.__skiff_rail_poke()");
@@ -158,7 +289,7 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab { view, url: url.to_string(), title: RefCell::new(String::new()) });
+        tabs.push(Tab::new(view, url));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -172,7 +303,7 @@ impl Strip {
     /// The console's tab, made if this strip has none. `Alt+c` is the reason it exists as a function:
     /// the console is not a special window, so finding it is a tab lookup.
     fn console(&self) {
-        if let Some(index) = self.tabs.borrow().iter().position(|t| t.url.starts_with(CONSOLE)) {
+        if let Some(index) = self.tabs.borrow().iter().position(|t| t.url().starts_with(CONSOLE)) {
             self.show(index);
         } else {
             self.open(CONSOLE, true);
@@ -195,6 +326,19 @@ impl Strip {
     }
 }
 
+// Apply the tiling again, one UI turn later than CEF's own layout pass.
+wrap_task! {
+    struct Relayout {
+        strip: Rc<Strip>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            self.strip.apply_bounds();
+        }
+    }
+}
+
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
 pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
     let id = browser.identifier();
@@ -207,7 +351,7 @@ pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
                     .tabs
                     .borrow()
                     .iter()
-                    .any(|tab| tab.view.browser().map(|b| b.identifier()) == Some(id))
+                    .any(|tab| tab.holds(id))
             })
             .cloned()
     })
@@ -279,6 +423,9 @@ wrap_keyboard_handler! {
                 b's' if alt => i32::from(session(browser, session::HINT_WINDOW)),
                 b'O' => i32::from(session(browser, session::OMNIBAR_TAB)),
                 b'o' if alt => i32::from(session(browser, session::OMNIBAR_WINDOW)),
+                // `t` (tile beside this page) is deliberately unbound: the pane split is wired but the
+                // geometry is not (ADR-0009), and a key that opens a page nobody can see is worse than a
+                // key that does nothing.
                 b's' => i32::from(session(browser, session::HINT)),
                 b'o' => i32::from(session(browser, session::OMNIBAR)),
                 b'z' => i32::from(close(browser)),
@@ -295,9 +442,11 @@ mod session {
     pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
     pub const HINT_TAB: &str = "window.__skiff_hint && window.__skiff_hint(\"tab\")";
     pub const HINT_WINDOW: &str = "window.__skiff_hint && window.__skiff_hint(\"window\")";
+    pub const HINT_TILE: &str = "window.__skiff_hint && window.__skiff_hint(\"tile\")";
     pub const OMNIBAR: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")";
     pub const OMNIBAR_TAB: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")";
     pub const OMNIBAR_WINDOW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")";
+    pub const OMNIBAR_TILE: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tile\")";
 }
 
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
@@ -435,7 +584,11 @@ wrap_display_handler! {
             if let Some(browser) = browser.as_ref() {
                 if let Some(strip) = strip_of(browser) {
                     if let Some(index) = strip.index_of(browser) {
-                        *strip.tabs.borrow()[index].title.borrow_mut() = title.to_string();
+                        let id = browser.identifier();
+                        let tabs = strip.tabs.borrow();
+                        if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
+                            *pane.title.borrow_mut() = title.to_string();
+                        }
                     }
                     strip.notify();
                     if strip.index_of(browser) != Some(strip.active.get()) {
@@ -520,10 +673,20 @@ wrap_life_span_handler! {
                 let id = browser.identifier();
                 strip.notify();
                 let mut tabs = strip.tabs.borrow_mut();
-                if let Some(index) = tabs
-                    .iter()
-                    .position(|tab| tab.view.browser().map(|b| b.identifier()) == Some(id))
-                {
+                if let Some(index) = tabs.iter().position(|tab| tab.holds(id)) {
+                    if tabs[index].panes.len() > 1 {
+                        // One pane of a tiled tab closed: the tab keeps the rest and re-divides.
+                        let tab = &mut tabs[index];
+                        if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
+                            tab.panes.remove(pane);
+                            let last = tab.panes.len().saturating_sub(1);
+                            tab.focused.set(tab.focused.get().min(last));
+                        }
+                        drop(tabs);
+                        strip.layout();
+                        strip.notify();
+                        return;
+                    }
                     tabs.remove(index);
                     let active = strip.active.get();
                     let next = if index <= active && active > 0 { active - 1 } else { active };
@@ -623,19 +786,27 @@ wrap_window_delegate! {
             let Some(window) = window else { return };
             // The same argument as the browser surface: the window is paper until the page paints.
             window.set_background_color(0xFFFF_FFFF);
-            // Every tab is a child of the window; the widget's fill layout sizes the visible one. The
+            // Every tab is a child of the window; the box layout sizes the visible ones. The
             // rail is not a child at all: it is drawn by the visible page (`rail.js`), because CEF Views
             // has no paint hook and a page is the only surface skiff owns.
             for tab in self.strip.tabs.borrow().iter() {
-                let mut child = View::from(&tab.view);
-                child.set_visible(0);
-                window.add_child_view(Some(&mut child));
+                for pane in &tab.panes {
+                    let mut child = View::from(&pane.view);
+                    child.set_visible(0);
+                    window.add_child_view(Some(&mut child));
+                }
             }
             window.show();
             self.strip.show(self.strip.active.get());
             if !self.registered.replace(true) {
                 LIVE.fetch_add(1, Ordering::SeqCst);
             }
+        }
+
+        fn on_window_bounds_changed(&self, _window: Option<&mut Window>, _bounds: Option<&Rect>) {
+            // CEF re-lays out its children on resize, and its layout makes one child fill the window:
+            // a tiled tab has to say where its panes are again.
+            self.strip.layout();
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
@@ -749,17 +920,36 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         .iter()
         .enumerate()
         .map(|(index, tab)| {
+            // A tab's colour is its first pane's; a tiled tab subdivides into one band per pane, each in
+            // that pane's own colour, which is the same rule the console's surfaces follow (ADR-0006).
+            let colour_of = |id: i32| {
+                COLOURS.with(|c| c.borrow().get(&id).cloned()).unwrap_or_default()
+            };
+            let panes: Vec<Value> = tab
+                .panes
+                .iter()
+                .enumerate()
+                .map(|(pane_index, pane)| {
+                    let id = pane.browser().map(|b| b.identifier()).unwrap_or(-1);
+                    json!({
+                        "index": pane_index,
+                        "title": pane.title.borrow().clone(),
+                        "colour": colour_of(id),
+                        "active": index == active && pane_index == tab.focused.get(),
+                    })
+                })
+                .collect();
             let colour = tab
-                .view
                 .browser()
                 .map(|b| b.identifier())
-                .and_then(|id| COLOURS.with(|c| c.borrow().get(&id).cloned()))
+                .map(colour_of)
                 .unwrap_or_default();
             json!({
                 "index": index,
-                "title": tab.title.borrow().clone(),
+                "title": tab.pane().title.borrow().clone(),
                 "colour": colour,
                 "active": index == active,
+                "panes": panes,
             })
         })
         .collect();
@@ -783,9 +973,64 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
 }
 
 /// A segment was clicked: show that tab.
-pub fn rail_activate(browser: Option<&Browser>, index: u64) {
+pub fn rail_activate(browser: Option<&Browser>, index: u64, pane: Option<u64>) {
     if let Some(strip) = browser.and_then(strip_of) {
         strip.show(index as usize);
+        if let Some(pane) = pane {
+            strip.focus_pane(pane as usize);
+        }
+    }
+}
+
+/// What the panes are and where they sit, as CEF sees it.
+///
+/// The page can only report its own viewport, and a viewport lags a layout change; this reads the views,
+/// which is what a tiling bug has to be diagnosed against.
+pub fn tile_info(browser: Option<&Browser>) -> String {
+    let Some(strip) = browser.and_then(strip_of) else {
+        return r#"{"ok":false,"err":"no strip"}"#.to_string();
+    };
+    let window = strip.window.borrow().as_ref().map(|w| {
+        let b = w.bounds();
+        json!({ "width": b.width, "height": b.height })
+    });
+    let tabs: Vec<Value> = strip
+        .tabs
+        .borrow()
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let panes: Vec<Value> = tab
+                .panes
+                .iter()
+                .map(|pane| {
+                    let view = View::from(&pane.view);
+                    let b = view.bounds();
+                    json!({
+                        "url": pane.url,
+                        "title": pane.title.borrow().clone(),
+                        "x": b.x,
+                        "y": b.y,
+                        "width": b.width,
+                        "height": b.height,
+                        "visible": view.is_visible(),
+                    })
+                })
+                .collect();
+            json!({ "index": index, "focused": tab.focused.get(), "panes": panes })
+        })
+        .collect();
+    json!({ "ok": true, "window": window, "tabs": tabs }).to_string()
+}
+
+/// Open `url` in a new pane of the window's active tab (a hint taken with the tile key).
+pub fn tile_at(browser: Option<&Browser>, url: &str) {
+    match browser.and_then(strip_of) {
+        Some(strip) => {
+            strip.tile(url);
+        }
+        // A page outside any strip is a lone window; it has no tab to split, so this becomes a window.
+        None => open_window(url),
     }
 }
 
