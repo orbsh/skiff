@@ -16,7 +16,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use skiffd::config;
-use skiffd::verbs::{self, ctx_name};
+use skiffd::verbs::{ctx_name, Verbs};
 use skiffd::os::platform;
 
 /// The default layer, inside the binary. A daemon whose config depends on where its executable sits
@@ -91,8 +91,8 @@ fn window(url: &str) -> Result<(), String> {
     // The store lives in this closure, so the console's verbs and the CLI's verbs read the same one,
     // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
     // shared across threads or locked.
-    let store = open_store()?;
-    skiff_window::run(&cache, url, Box::new(move |request| verbs::dispatch(&store, request)))
+    let verbs = Verbs::new(open_store()?, load_config()?);
+    skiff_window::run(&cache, url, Box::new(move |request| verbs.dispatch(request)))
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -183,22 +183,22 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
                 .map_err(|e| format!("stale socket {}: {e}", path.display()))?,
         }
     }
-    let store = open_store()?;
+    let verbs = Verbs::new(open_store()?, load_config()?);
     let listener = UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
     for conn in listener.incoming() {
         let mut s = conn.map_err(|e| e.to_string())?;
-        let _ = serve(&mut s, &store);
+        let _ = serve(&mut s, &verbs);
     }
     Ok(())
 }
 
 /// One connection, one request line, one answer line — the socket carrier of `verbs::dispatch`.
-fn serve(s: &mut UnixStream, store: &skiff_store::SkiffStore) -> Result<(), String> {
+fn serve(s: &mut UnixStream, verbs: &Verbs) -> Result<(), String> {
     let mut line = String::new();
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     r.read_line(&mut line).map_err(|e| e.to_string())?;
-    let mut text = verbs::dispatch(store, &line);
+    let mut text = verbs.dispatch(&line);
     text.push('\n');
     s.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
