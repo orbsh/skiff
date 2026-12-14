@@ -7,14 +7,13 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-# okm is PINNED BY REV, not by branch, and the rev is the one mudra's Cargo.lock held when the
-# store was copied (2026-12-14, docs/MIGRATION.md). A store is only readable by the generation that
-# wrote it, so bumping okm here is a separate, deliberate commit that also does the /export → /import
-# conversion. Never let `cargo update` move this line by accident.
-okm-core = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
-okm-wire = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
-okm-derive = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
-okm-ngram = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
+# okm follows latest, always (reader's rule, 2026-12-14): branch = main, rev pinned only by Cargo.lock.
+# A store is readable only by the generation that wrote it, so a bump that changes the layout means an
+# export/import — the conversion is part of the bump, never a reason to stay behind.
+okm-core = { git = "https://github.com/orbsh/okm", branch = "main" }
+okm-wire = { git = "https://github.com/orbsh/okm", branch = "main" }
+okm-derive = { git = "https://github.com/orbsh/okm", branch = "main" }
+okm-ngram = { git = "https://github.com/orbsh/okm", branch = "main" }
 # induction: the extension wire protocol + its host half. A pushed library is fetched by cargo; the
 # branch is pinned by Cargo.lock, as in mudra.
 induction-protocol = { git = "https://github.com/orbsh/induction", branch = "main" }

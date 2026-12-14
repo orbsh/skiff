@@ -1182,7 +1182,7 @@ dependencies = [
 [[package]]
 name = "okm-core"
 version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?rev=2f115286c86a89aa6683cd8e9798cde72c629130#2f115286c86a89aa6683cd8e9798cde72c629130"
+source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
 dependencies = [
  "fjall",
  "getrandom 0.3.4",
@@ -1199,7 +1199,7 @@ dependencies = [
 [[package]]
 name = "okm-derive"
 version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?rev=2f115286c86a89aa6683cd8e9798cde72c629130#2f115286c86a89aa6683cd8e9798cde72c629130"
+source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
 dependencies = [
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -1210,7 +1210,7 @@ dependencies = [
 [[package]]
 name = "okm-ngram"
 version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?rev=2f115286c86a89aa6683cd8e9798cde72c629130#2f115286c86a89aa6683cd8e9798cde72c629130"
+source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
 dependencies = [
  "okm-core",
 ]
@@ -1218,7 +1218,7 @@ dependencies = [
 [[package]]
 name = "okm-value"
 version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?rev=2f115286c86a89aa6683cd8e9798cde72c629130#2f115286c86a89aa6683cd8e9798cde72c629130"
+source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
 dependencies = [
  "indexmap",
 ]
@@ -1226,7 +1226,7 @@ dependencies = [
 [[package]]
 name = "okm-wire"
 version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?rev=2f115286c86a89aa6683cd8e9798cde72c629130#2f115286c86a89aa6683cd8e9798cde72c629130"
+source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
 
 [[package]]
 name = "once_cell"
