@@ -1,0 +1,17 @@
+[package]
+name = "skiffd"
+edition.workspace = true
+version.workspace = true
+description = "skiff daemon: store, verbs, windows (CEF) — the process from ADR-0002"
+
+[[bin]]
+name = "skiffd"
+path = "src/main.rs"
+
+[dependencies]
+skiff-store = { path = "../skiff-store" }
+serde_json = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true

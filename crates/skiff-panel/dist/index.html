@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8"/>
+    <!-- The console declares itself: the extension's `:open` must never
+         navigate this page away, even when a /ctx_status round trip fails
+         (the backend role is the primary source, this is the safety net). -->
+    <meta name="mudra-console" content="1"/>
+    <title>mudra console</title>
+    <link rel="stylesheet" href="/styles.css" integrity="sha384-Zg4wgA3FZzl7qQ/1k+ZZw48hEojudzO3OkTOKT1mQnSwyyW8kxM5Wnqer6jzkAk3"/>
+  <link rel="modulepreload" href="/skiff-panel.js" crossorigin="anonymous" integrity="sha384-SOmKVzQ938DgBgMlCZoLD+M5cIZhnCeOZmsjzr9gM3fz/0KnoxP9xjnUlGaZW0Kq"><link rel="preload" href="/skiff-panel_bg.wasm" crossorigin="anonymous" integrity="sha384-9suoNi61TAuVYHBI+QE/nAwUA6l0+haObkBO003IzQNMdePCjSOoejnYQ/jwMOHi" as="fetch" type="application/wasm"></head>
+  <body>
+<script type="module">
+import init, * as bindings from '/skiff-panel.js';
+
+const wasm = await init({ module_or_path: '/skiff-panel_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script></body>
+</html>

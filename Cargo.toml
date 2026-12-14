@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = ["crates/skiff-store", "crates/tag-forest", "crates/skiff-panel", "crates/skiffd"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.dependencies]
+# okm is PINNED BY REV, not by branch, and the rev is the one mudra's Cargo.lock held when the
+# store was copied (2026-12-14, docs/MIGRATION.md). A store is only readable by the generation that
+# wrote it, so bumping okm here is a separate, deliberate commit that also does the /export → /import
+# conversion. Never let `cargo update` move this line by accident.
+okm-core = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
+okm-wire = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
+okm-derive = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
+okm-ngram = { git = "https://github.com/orbsh/okm", rev = "2f115286c86a89aa6683cd8e9798cde72c629130" }
+# induction: the extension wire protocol + its host half. A pushed library is fetched by cargo; the
+# branch is pinned by Cargo.lock, as in mudra.
+induction-protocol = { git = "https://github.com/orbsh/induction", branch = "main" }
+induction-host = { git = "https://github.com/orbsh/induction", branch = "main" }
+fjall = "3"
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal", "process"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+kdl = { version = "6", features = ["v1-fallback"] }
+
+# ---- panel wasm ----
+# Exact pin: trunk invokes the NixOS-packaged wasm-bindgen-cli (0.2.127); a crate/binary mismatch
+# makes trunk's glue step fail.
+wasm-bindgen = "=0.2.127"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "Storage",
+  "Window", "Element", "DomRect", "HtmlElement", "HtmlSelectElement",
+  "Event",
+  "Document", "HtmlCanvasElement", "CanvasRenderingContext2d", "TextMetrics",
+] }
+serde = { version = "1", features = ["derive"] }
+leptos = { version = "0.8", default-features = false, features = ["csr"] }
+web-time = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
+all = { level = "warn", priority = -1 }

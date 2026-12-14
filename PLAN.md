@@ -12,10 +12,12 @@
 
 判据：`cargo test --workspace` 全绿；用复制过来的 store 打一条新页面，console 能列出来。
 
-- [ ] 复制 crate：`mudra-store` → `skiff-store`、`tag-forest`、`mudra-panel` → `skiff-panel`（改包名与 feature 名，代码不动）
-- [ ] 复制 `crates/mudrad` 的非浏览器部分：`control.rs` 动词面、`store`、召回索引、`config.rs`、`os.rs`、`wm.rs`
-- [ ] 复制数据：`~/.local/share/mudra/store` → `~/.local/share/skiff/store`；`md/`、`extensions/`、`profiles/` 同样搬；`~/.config/mudra/{config.kdl,local.kdl,adblock.txt}` → `~/.config/skiff/`
-- [ ] 砍掉：`spawn.rs`（外部进程与锁）、`cdp/`（tungstenite 客户端、轮询）、`frontend/`（MV3 扩展）、`extensions/adblock/`、`mudra-cli` 的 `targets`/`reopen` 一类进程动词
+- [x] 复制 crate：`mudra-store` → `skiff-store`（`MudraStore` 类型同步改 `SkiffStore`）、`tag-forest` 原样、`mudra-panel` → `skiff-panel`（包名与 `mudra_store::` 引用改完，代码不动）— 2026-12-14，`cargo test -p skiff-store -p tag-forest` 通过
+- [x] workspace 的 okm 钉在 rev `2f115286`（= mudra 复制时的 Cargo.lock），不是 branch：store 只有写它的那一代能读，升级必须是单独一次带 `/export` → `/import` 的提交
+- [x] 复制数据：`~/.local/share/skiff/{store,md,extensions}`（261M / 24K / 111M）、`~/.config/skiff/{config.kdl,local.kdl,adblock.txt}`；`profiles/` 不搬（chromium 格式）。实测 `skiffd check`：**141 页在开、epoch 5461、ctx inbox**
+- [x] `skiffd` 骨架：`check`（读库自查）与 `run`（unix socket，一行 JSON 一答：`status` / `pages`），实测三答正常、未知动词被拒 — 2026-12-14
+- [ ] 复制 `crates/mudrad` 的非浏览器部分：`control.rs` 动词面、召回索引、`config.rs`、`os.rs`、`wm.rs`（`control.rs` 3250 行里大半是 instance/target 模型，要按 CEF 的窗口模型重接，不是照搬）
+- [ ] 砍掉（复制时确认这些没有一起进来）：`spawn.rs`（外部进程与锁）、`cdp/`（tungstenite 客户端、轮询）、`frontend/`（MV3 扩展）、`extensions/adblock/`、`mudra-cli` 的 `targets`/`reopen` 一类进程动词
 - [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）
 
 ## P2 — CEF 底座（窗口 / 键 / 错误页，最小可用）

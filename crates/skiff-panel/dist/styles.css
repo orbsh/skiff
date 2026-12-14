@@ -1,0 +1,677 @@
+/* mudra console panel (wasm edition) — full port of frontend/ui/src/styles.css.
+   The class grammar is the shared contract with crates/tag-forest (capsule /
+   chip / rank) and the views in crates/skiff-panel/src (lib.rs = the page tree
+   + shell, events.rs / hooks.rs = the two operator surfaces); keep both sides
+   in sync. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+/* gruvbox light: bg0 = the light-yellow page, bg1 = card, fg1 = body text.
+   Accents are the light-theme variants — on bg0 the dark ones (aqua, blue,
+   green) carry enough contrast on their own; the light theme's bright variants
+   would wash out here. Every colour below is oklch: one notation for the
+   palette, and the one the console's colour field edits. */
+:root {
+  --bg: oklch(0.956 0.055 96.2); --panel: oklch(0.922 0.055 92.5); --fg: oklch(0.344 0.007 48.5);
+  --sel: oklch(0.471 0.082 215.8); --on: oklch(0.725 0.143 77.7); --chip: oklch(0.894 0.057 89.2); --muted: oklch(0.619 0.029 67.3);
+  --line: oklch(0.825 0.051 85.1); --green: oklch(0.546 0.112 106.5); --red: oklch(0.437 0.179 28.3);
+  --hover: oklch(0.882 0.061 92.8); --shadow: oklch(0.344 0.007 48.5 / 0.22); --on-sel: oklch(0.956 0.055 96.2);
+  /* one height for every pill in a strip (page tag capsules, the rank axis,
+     the filter groups): a shared knob so neighbours cannot drift apart */
+  --cap-h: 18px;
+  /* one header bar height: the tallest single-row bar (18px control + 4px
+     padding each side + the 1px rule) */
+  --hdr-h: 31px;
+  /* one page-tree nesting level; config.kdl `ui.indent` overwrites it inline */
+  --indent: 1.4em;
+}
+html, body, #root { height: 100%; }
+body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC", sans-serif; font-size: 13px; }
+.panel { height: 100vh; display: flex; flex-direction: row; }
+/* surface tabs: a rail on either edge — left reads upward (counterclockwise), right
+   downward (clockwise); `hint.right` moves the strip, and the rotation is the side's */
+/* no horizontal padding and full-bleed children: the active tab's background has
+   to reach the column's edge, or the rail leaves a 2px strip of its own colour
+   between the tab and the page it opens (measured before: 2px seam at x=25..27).
+   No top padding either: the first tab is the panel's top-left corner, so the
+   rail reads as a column of labels rather than a boxed toolbar with a margin. */
+/* Zero padding, and that is the exception the rule allows: a tab's background has to
+   reach the column's edge (a 2px inset of rail colour read as a false separator — see
+   the seam note above). */
+.side { display: flex; flex-direction: column; align-items: stretch; gap: 1px; padding: 0;
+        background: var(--bg); flex: 0 0 auto; order: var(--side-order, 0); }
+/* the rail is a strip of labels, not a column of buttons: at 4px of side padding
+   the rotated text still has room to breathe, and 16px of rail width goes back
+   to the list it is a rail for (measured: 45px -> 29px). */
+.side .b { padding: 3px 2px; border: none; border-radius: 0; background: var(--chip); text-align: center; }
+/* The rail's case is configuration, not a decision: `hint.upper` writes one keyword
+   onto the root and the labels follow (a vertical run of capitals needs the 12px
+   band of the rail, which is why they are small and loose). */
+.side .b.v { writing-mode: var(--side-wm, vertical-lr); transform: var(--side-rot, rotate(180deg));
+              text-transform: var(--side-tt, none); }
+.col { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+
+/* ---- the header bar: one shape for every surface ----
+   `min-height`, never `height`: a surface whose bar is one row stays at exactly
+   this height (the four used to differ — 31px on the tree, 29px on the log
+   views — so switching tabs moved the line the content starts at), while a
+   surface that needs more rows (adblock's form) grows on its own. Sticky covers
+   both lives: the tree's bar sits outside its scrolling area, the logs' bars
+   scroll with their rows and need to hold the top edge. */
+.hdr { position: sticky; top: 0; z-index: 2; background: var(--bg);
+       display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+       min-height: var(--hdr-h); padding: 4px; border-bottom: 1px solid var(--line); }
+.hdr-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* a button in the bar is a pill of the shared height, like every other control
+   in a strip: at its own padding it pushed the hooks bar to 37px while the tree
+   and the log sat at 31 (measured), which is the drift this bar is meant to
+   stop. */
+.hdr .b { height: var(--cap-h); padding: 0 8px; display: inline-flex; align-items: center; }
+/* the box is the whole filter the operator types into: Enter widens it from
+   the loaded rows to the store's recall, Escape clears both */
+.hdr .q { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+          padding: 4px 8px; font-size: 12px; width: 22em; min-width: 10em; flex: 0 1 22em; }
+.hdr .q:focus { outline: none; border-color: var(--sel); }
+
+/* ---- the numbers as view controls: thresholds + sort ---- */
+/* Pushed to the right end of the filter row: reading/filtering happens on the
+   left, "what am I looking at" is a mode and belongs with the other modes. */
+.rankctl { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: 0 0 auto; }
+.rankctl .thr {
+  height: var(--cap-h); padding: 0 5px; display: inline-flex; align-items: center; gap: 1px;
+  font-size: 10px; line-height: 1; color: var(--muted); cursor: pointer;
+  background: transparent; border: 1px solid var(--line); border-radius: 5px;
+}
+.rankctl .thr:hover { color: var(--fg); border-color: var(--sel); }
+.rankctl .thr.on { color: var(--tint); border-color: var(--tint); background: var(--panel); }
+.rankctl .thr b { font-weight: 600; }
+.rankctl .thr svg { width: 13px; height: 13px; display: block; }
+
+/* ---- the fusion card: the head does not move, the card grows around it ---- */
+/* The in-flow chip is hidden but never removed — the line keeps its layout — and the card is fixed
+   at the very rect the chip had. Its edge is a ring, not a border: a border would inset the copy by
+   1px and the head would jump the instant the card opened, which is the defect this shape exists
+   to avoid. `.row` is the same thing turned sideways, for a row's meta line. */
+.fuse { display: inline-flex; position: relative; }
+.fuse > span.hidden { visibility: hidden; }
+.fuse-card {
+  position: fixed; z-index: 40; display: none;
+  flex-direction: column; align-items: flex-start;
+  background: var(--bg); border-radius: 6px; padding: 0 0 3px;
+  box-shadow: 0 0 0 1px var(--line), 0 6px 16px oklch(0 0 0 / 0.2);
+}
+/* top-aligned, never centred: the head has to sit on the chip's own row of pixels, and centring it
+   against a taller ladder moves it down by the difference (2px was enough to see) */
+.fuse-card.row { flex-direction: row; align-items: flex-start; padding: 0 3px 0 0; }
+.fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: center; padding: 1px 0 0; }
+.fuse-card.row > .fuse-list { flex-direction: row; align-items: flex-start; padding: 0 0 0 1px; }
+/* No padding and no gap: the marks touch, so the lit run reads as one bar of ink rather than five
+   separate stars. Nothing is written on them — how much is said by how many are lit. */
+.fuse-pick {
+  position: relative;
+  background: none; border: none; padding: 0; cursor: pointer;
+  color: var(--muted); display: flex; justify-content: center;
+}
+.fuse-pick svg { width: 13px; height: 13px; display: block; }
+.fuse-pick.lit { color: var(--tint); }
+
+/* the chip in the card is the same box as the chip in the line; only the edge belongs to the card,
+   and the pointer resting on it must not light a ring inside it */
+.fuse-card > .thr { border-color: transparent; border-radius: 6px 6px 0 0; }
+.fuse-card.row > .thr { border-radius: 6px 0 0 6px; }
+.fuse-card > .thr:hover { border-color: transparent; color: var(--muted); }
+.fuse-card > .thr.on { color: var(--tint); border-color: var(--tint); background: transparent; }
+/* The sort control is one button group: three keys and the direction arrow inside a single frame,
+   so "what am I looking at" reads as one mode with three settings, not as three loose buttons. */
+.sortgrp {
+  display: inline-flex; align-items: stretch; height: var(--cap-h);
+  background: var(--chip); border: 1px solid var(--line); border-radius: 5px; overflow: hidden;
+}
+.sortgrp .sortb {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  display: inline-flex; align-items: center; padding: 0 4px;
+}
+.sortgrp .sortb:hover { color: var(--fg); }
+.sortgrp .sortb.on { color: var(--tint); background: var(--panel); }
+.sortgrp .sortb svg { width: 13px; height: 13px; display: block; }
+.sortgrp .dir { border-left: 1px solid var(--line); font-size: 11px; line-height: 1; padding: 0 5px; }
+/* row density: one button, three steps — the glyph is the row stack the setting changes */
+.rowpad {
+  height: var(--cap-h); background: var(--chip); border: 1px solid var(--line); border-radius: 5px;
+  color: var(--muted); cursor: pointer; font-size: 11px; line-height: 1; padding: 0 6px;
+}
+.rowpad:hover { color: var(--fg); border-color: var(--sel); }
+
+.count { color: var(--muted); }
+.b { background: var(--chip); border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.b:hover { border-color: var(--sel); }
+.b.add { color: var(--green); font-weight: 700; border-radius: 50%; width: var(--cap-h); height: var(--cap-h); padding: 0;
+         /* the mark is an svg now, so the box centres it instead of the baseline deciding */
+         display: inline-flex; align-items: center; justify-content: center;
+         line-height: 1; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+/* the tag filters sit inline with the rest of the filter row; when a surface
+   has more tags than fit they scroll sideways rather than push a second line */
+/* One pill, not a strip: nothing to scroll, and the menu that opens under it must NOT be clipped
+   by its container (an `overflow-x: auto` here hid the whole cascade behind the header). */
+/* The filter strip is the same shape as a page row's tags: ONE pill holding the
+   capsules and the `＋`. `overflow` must stay visible — an `overflow-x: auto` here
+   hid the whole cascade behind the header. */
+.filts {
+  display: flex; align-items: center; gap: 1px; flex: 0 1 auto; min-width: 0;
+  /* The gap is the padding: 1px of air on every side and 1px between the children, the
+     frame's hairline aside. The height is a whole number on purpose: `auto` gave 17.14
+     (the 0.57 hairline border twice), and a fractional box centred in a fractional row
+     lands on a different device pixel in every row — some capsules looked a pixel lower
+     than the ones above them. */
+  height: 18px; box-sizing: border-box; padding: 1px;
+  border: 1px solid var(--line); border-radius: 9px; overflow: visible;
+}
+/* Empty, the pill keeps its frame and the same 1px of padding: the control is 18px tall
+   whether or not it holds a tag, and the mark inside it is 14 either way. The one thing
+   that must not happen is the control shrinking to a dot and growing again. */
+/* inside the pill a capsule is not a second pill: the strip is the frame */
+/* The wrapper carries the filter's tooltip, and an inline span would add its line-height
+   above and below the capsule — the pill grew to 24px with the capsule sitting low in it.
+   As a flex box it has no baseline of its own: the margins stay the padding's 2px. */
+.fcap { display: flex; align-items: center; }
+/* inside the pill a capsule is not a second pill: the strip is the frame. 14px inside a
+   14 + 2 + 2 + 2(border) pill — the row's own size, so both surfaces are one control. */
+.filts .capsule { border: none; border-radius: 7px; height: 14px; font-size: 10.5px; }
+.filts .b.add { width: 14px; height: 14px; font-size: 10.5px; }
+/* A filter is a name, not a set of controls: its segments are not clickable here
+   (the row's are — there a segment opens its level's menu). */
+/* The tag control: the header's filter and a page row's tags are the same shape — chips,
+   then a circled `＋`, and at rest nothing but the `＋`. The `＋` opens one level of the
+   forest in the shared popup (it cannot live in the row: the tree scrolls and would clip
+   an absolutely positioned menu). */
+/* The marks that change a capsule — drop it, add a child — belong to the capsule, not
+   to the strip: at rest a tag reads as a name, and its controls appear under the
+   pointer. Keyboard focus shows them too: a control reachable only by mouse is not
+   reachable. */
+.capsule .cp-x, .capsule .cp-close { opacity: 0; }
+.capsule:hover .cp-x, .capsule:hover .cp-close,
+.capsule:focus-within .cp-x, .capsule:focus-within .cp-close { opacity: 1; }
+/* The picker is a cascade: the level you are at, then one card per level you hovered
+   into. A gap, not a hairline — the cards stand apart the way menu levels do. */
+/* No gap: a submenu stands against the level that opened it, the way a menu does. */
+.lcols { display: flex; align-items: flex-start; }
+/* Each level is its own rectangle. It starts where the row that opened it sits: `--top`
+   is that row's y, and the `- 4px` is this card's own top padding, so the first row of a
+   submenu lands exactly on its parent's line instead of 4px under it. */
+.lcol {
+  display: flex; flex-direction: column; min-width: 88px; max-height: 320px;
+  overflow-y: auto; padding: 4px;
+  background: var(--panel); border-radius: 8px;
+  box-shadow: 0 6px 18px var(--shadow);
+  margin-top: max(0px, calc(var(--top, 0px) - 4px));
+}
+/* A row is the tag's own name (a pick) plus, when the tag has children, the `›` that
+   opens its level: two verbs, two hit areas, so picking a parent stays possible. */
+.frow { display: flex; align-items: stretch; }
+.fitem {
+  flex: 1; text-align: left; background: none; border: none; color: var(--fg); font-size: 11px;
+  padding: 3px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap;
+}
+/* A hovered row has to read as a row: `--panel` is what the popup itself is
+   painted with, so the old value was a highlight in the colour of the thing
+   behind it. `--hover` is the palette's own "under the pointer" tone. */
+.frow:hover > .fitem, .fitem:hover { background: var(--hover); }
+.frow:hover > .fgo { color: var(--fg); }
+/* The row whose submenu is open keeps its mark while the pointer walks the columns —
+   without it a second column has no parent to belong to. */
+.fitem.cur, .fitem.cur:hover { background: var(--hover); }
+.fitem.cur + .fgo { color: var(--fg); }
+.fitem.on { background: var(--on); color: oklch(0.344 0.007 48.5); }
+/* The mark that says "this row has a level under it" — a hint, not a hit area: the
+   submenu opens on hover, so nothing here has to be aimed at. */
+.fgo {
+  flex: 0 0 auto; align-self: center; width: 14px; text-align: center;
+  color: var(--muted); font-size: 11px; line-height: 1;
+}
+.chip { display: inline-flex; align-items: center; height: var(--cap-h); background: var(--chip); border: 1px solid var(--line);
+        color: var(--fg); border-radius: 12px; padding: 0 7px; cursor: pointer; font-size: 11px; line-height: 1;
+        flex: 0 0 auto; white-space: nowrap; }
+.chip:hover { border-color: var(--sel); }
+.chip.on { background: var(--on); color: oklch(0.344 0.007 48.5); border-color: var(--on); font-weight: 600; }
+
+/* ---- tree ---- */
+/* The list container pads equally on four sides; a row inside carries only its own
+   height (`--rowpad`). `column-gap`/`row-gap` are not needed: rows are siblings with
+   nothing between them but their borders. */
+.tree { flex: 1; overflow: auto; padding: 4px; }
+/* The console page carries no scrollbar: the classic one paints above every
+   element and cannot be put behind anything, and a 16px gutter on a 720px
+   window is a whole column of content. The position moves to the corner mark
+   (`.pos`), the same reading the page bar gives on every hosted page. */
+.tree, .tagmap { scrollbar-width: none; }
+.tree::-webkit-scrollbar, .tagmap::-webkit-scrollbar { display: none; }
+
+
+/* ---- page nodes: one container per page, one flat row each ---- */
+/* The list is flat — every row a sibling — so a row's level is a padding, not a nesting: one
+   `--indent` per depth, the step still coming from config.kdl `ui.indent`. */
+.node { display: flex; flex-direction: column; padding-left: calc(var(--indent) * var(--depth, 0)); }
+/* Row height is the row's own padding, and the padding is a view setting (three steps, the
+   `--rowpad` written on the tree by the header's ≡ button). */
+.ncard { padding: var(--rowpad, 2px) 0; cursor: pointer; }
+.ncard:hover { background: var(--panel); }
+/* The page this console last activated. A click has to leave a mark: the row is
+   what you pressed, and the browser window it raised may be on another
+   workspace, so the list is the only place the press can show. */
+.row1 { line-height: 19px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tw { background: none; border: none; color: var(--muted); width: 16px; text-align: center; cursor: pointer; font-size: 11px; padding: 0; flex-shrink: 0; }
+.link { color: var(--sel); text-decoration: none; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link:hover { text-decoration: underline; }
+.act { background: none; border: none; cursor: pointer; font-size: 11px; padding: 0; width: 16px; flex-shrink: 0; color: var(--muted); text-align: center; display: inline-flex; align-items: center; justify-content: center; }
+/* the two glyphs are one set now: the close is a 11px character, the torn sheet an inline SVG */
+.act svg { width: 16px; height: 16px; display: block; }
+/* a pinned row's slot is a state, not a verb: no pointer, because nothing happens */
+.act:disabled { cursor: default; }
+.act:hover { color: var(--fg, oklch(0.344 0.007 48.5)); }
+.act.del:disabled { opacity: 0.25; cursor: default; }
+.act.del:disabled:hover { color: var(--muted); }
+/* the row's one state glyph sits 1em from the title: the `+` selector skips
+   the twisty slot, and the row gap already pays 6px of it — 1em is the
+   title's 13px here, which is why the margin, not the gap, carries the rule */
+.row1 > .act + .link { margin-left: calc(1em - 6px); }
+/* a closed page is dimmed, not struck through: the strike read as "deleted",
+   and these rows are history you reopen from the title, not corpses */
+/* A page's colour is its own: every state rule stops at the row's own `.ncard`,
+   never at the subtree. (The rows used to nest, so a descendant selector painted
+   a whole subtree with its root's colour; the list is flat now, and the child
+   selector stays because a row's colour still must not leak into its own tags.) */
+.node.closed > .ncard .link { color: var(--muted); }
+
+/* The row you pressed reads as active by colour alone — the page's own blue,
+   not an extra highlight: no bar, no background, nothing that competes with the
+   list. `:not(.closed)` is the whole point: a closed page stays muted even when
+   it is the row you pressed, or a dead row would wear a live row's colour. */
+.node.on:not(.closed) > .ncard .link { color: var(--sel); }
+/* tags stay on the link's line; more capsules than fit scroll sideways */
+/* ONE pill for the whole row, not a pill per tag: this strip is a single control
+   (read, remove, add), so it reads as one box and the ＋ closes it on the right. */
+.tags { display: flex; align-items: center; gap: 1px; flex: 0 1 auto; min-width: 0;
+        overflow-x: auto; scrollbar-width: none;
+        /* the same frame as the filter strip: 1px of padding, 1px between the children,
+           and a whole-number height (see .filts) */
+        height: 18px; box-sizing: border-box; padding: 1px;
+        border: 1px solid var(--line); border-radius: 9px; }
+
+/* The `＋` wears the capsule's own edge. Bare, the 2px beside it read as if it were 4:
+   nothing marks where the mark begins. With the edge, an empty strip shows two frames
+   (the pill's and the mark's) — which is the honest picture of what is there. */
+/* the row's capsules and its ＋ are one notch smaller than the filter bar's: they sit on a line of
+   title text, and at `--cap-h` they were taller than the chip they imitate, with padding to match */
+/* the segments inside that pill carry no frame of their own — a box inside a box
+   at this size reads as two borders around one tag */
+.tags .capsule { height: 14px; font-size: 10.5px; border: none; border-radius: 7px; }
+.tags .b.add { width: 14px; height: 14px; font-size: 11px; }
+/* one size for the drawn mark, set where it is drawn: 8px inside a capsule mark, 9px in
+   a pill's button — the two are 14px and 18px boxes */
+.plus { display: block; width: 9px; height: 9px; }
+.tags .b.add .plus, .cp-close .plus { width: 8px; height: 8px; }
+.cp-close { display: inline-flex; align-items: center; justify-content: center; }
+.tags::-webkit-scrollbar { display: none; }
+/* ---- the meta line: the time, and the log behind it ---- */
+/* only the time; which instant it is, the row's leading mark says, and how often
+   the page came back is the log's business, not a number beside the clock */
+.meta {
+  color: var(--muted); font-size: 11px; flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 3px; cursor: default;
+}
+.meta i { font-style: normal; }
+
+/* the whole log on hover: fixed, so the tree's scroll cannot cut it off, and
+   pointer-events:none, so it can never sit under the cursor and stay open */
+.times {
+  position: fixed; z-index: 40; display: none;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  box-shadow: 0 6px 16px oklch(0 0 0 / 0.22);
+  padding: 5px 9px; pointer-events: none; color: var(--fg);
+}
+.times ol {
+  list-style: none; margin: 0; padding: 0; white-space: nowrap;
+  font-size: 11px; line-height: 1.55; font-variant-numeric: tabular-nums;
+}
+.times li { display: flex; align-items: center; gap: 4px; }
+.times li.more { color: var(--muted); }
+.times li.fin { color: var(--sel); }
+.times .mm { width: 9px; height: 9px; display: block; }
+
+/* ---- rank axis (emoji) ---- */
+.rank { display: inline-flex; align-items: center; height: var(--cap-h); gap: 1px;
+        background: var(--chip); border: 1px solid var(--line); border-radius: 12px; padding: 0 6px; flex: 0 0 auto; }
+
+/* ---- read / unread: a dot nobody has finished, a faint check once they have ---- */
+/* Unread is the state that asks for something, so it is the one with ink; read
+   recedes. Clicking flips it — the manual half of the fact `z`/`:q` writes. */
+.rd {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 13px; height: 13px; padding: 0; margin-right: 3px;
+  background: none; border: none; cursor: pointer; color: var(--sel);
+}
+.rd svg { width: 11px; height: 11px; display: block; }
+.rd.done { color: var(--line); }
+/* pinned: the mark that says "this one stays", in the amber the marks already use */
+.rd.pin { color: var(--on); }
+.rd:hover { color: var(--fg); }
+
+/* ---- the page's own numbers: one mark each, the score on it ---- */
+/* star importance, flame urgency (inline SVG, see `rank_svg`). The mark carries its value inside it
+   and a hover card opens from it — down in the header, right in a row. One component, `rank_fuse`:
+   the card lists five FIXED candidates and the one you hold is the one that clears it. */
+/* The colour of a mark is `--tint`, set by `rank_fuse` from the call site: the stylesheet knows how
+   the mark is drawn, the page knows what the number means. */
+.rk { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
+
+/* the mark: the glyph, with the number inside it */
+.g { position: relative; display: inline-flex; align-items: center; color: inherit; }
+.rk .g { color: var(--muted); }
+.rk.on .g { color: var(--tint); }
+.g svg { width: 13px; height: 13px; display: block; }
+
+/* The number is the page showing through the mark, not a second colour on top of it; the halo is
+   the mark's own colour, so a beige digit survives a solid star and a thin flame alike. */
+.mark-n {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 8px; font-weight: 700; line-height: 1; color: var(--bg);
+  text-shadow: 0 0 1px var(--tint), 0 0 2px var(--tint);
+  pointer-events: none;
+}
+
+/* ---- capsule: multi-segment path ---- */
+/* One capsule style, two hosts: the tag path after a page title and the
+   tag-tree group in the filter row. The container stretches its children so
+   the dividers run the full height, and every child is itself a flex box, so
+   its glyph sits on the centre line instead of on the text baseline — the
+   height therefore stays `--cap-h` no matter which glyph is inside. */
+.capsule { position: relative; display: inline-flex; align-items: stretch; flex: 0 0 auto;
+                  height: var(--cap-h); font-size: 11px; line-height: 1;
+                  background: var(--chip); border: 1px solid var(--line);
+                  border-radius: 12px; overflow: hidden; }
+.capsule > * { display: flex; align-items: center; height: auto; padding: 0 6px; white-space: nowrap; }
+/* The ✕ floats over the capsule's left edge instead of being a cell inside it: laid out,
+   it took exactly the space its hiding was meant to save and left a gap that read as a
+   hole. Absolutely placed, the capsule is as wide as its name and nothing else. */
+.capsule > .cp-x {
+  position: absolute; left: 1px; top: 50%; transform: translateY(-50%);
+  width: 12px; height: 12px; display: flex; align-items: center; justify-content: center;
+  background: var(--chip); border-radius: 50%; border: none; padding: 0;
+  color: var(--red); font-size: 9px; line-height: 1; cursor: pointer; opacity: 0;
+}
+.capsule > .cp-x:hover { opacity: 1; }
+/* A divider belongs BETWEEN the parts of a path. On the last segment it drew a line across
+   the capsule's rounded end — the cap read as a cut corner, and the 1px moved the name off
+   centre. The segments are words now, not controls, so nothing hovers either. */
+.seg { padding: 0 7px; }
+.seg + .seg { border-left: 1px solid var(--line); }
+.seg.leaf { background: oklch(0.471 0.082 215.8 / 0.12); }
+.cp-close { background: none; border: none; color: var(--green); cursor: pointer; padding: 0 5px; font-size: 11px; }
+.cp-close:hover { background: var(--hover); }
+
+/* ---- popup menu ---- */
+.menu { position: fixed; z-index: 20; background: var(--panel); border: 1px solid var(--sel); border-radius: 8px; min-width: 160px; max-height: 320px; overflow: auto; box-shadow: 0 8px 24px var(--shadow); padding: 4px; }
+/* The tag picker: framed by its shadow, not by a border — no padding either, so the
+   columns' own padding is the whole inset and the highlight reaches the menu's edge. */
+/* The cascade is a set of cards, not one box with lines inside it: every level is its own
+   rectangle, the way a submenu is its own popup. So this wrapper draws nothing at all — no
+   frame, no shadow, no clipping — and the columns below are the visible boxes. */
+.menu.plain {
+  padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none;
+  min-width: 0; max-height: none; overflow: visible; box-sizing: border-box;
+}
+.menu-item { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--fg); padding: 6px 0; cursor: pointer; }
+.menu-item:hover { background: var(--hover); }
+
+/* ---- window screenshot hover preview ---- */
+.shot { position: fixed; z-index: 30; border: 1px solid var(--sel); border-radius: 8px; overflow: hidden; box-shadow: 0 8px 30px var(--shadow); pointer-events: none; }
+.shot img { display: block; max-width: 320px; max-height: 200px; background: oklch(0.956 0.055 96.2); }
+
+/* ---- surface switch (pages / events / hooks) ----
+   A tab, not a button: the active one wears the page's own colour and the rail
+   has no colour of its own, so there is nothing to cross — the surface looks
+   cut out of the paper. An inactive tab is the only thing standing off the page
+   (--chip on --bg, 16 RGB units — the palette's neighbouring
+   tones are ~7 apart and read as one surface, measured). A darker rail was
+   tried and rejected: a full-height strip of --line pulled the eye off the list
+   it is a rail for. */
+.b.v { color: var(--muted); }
+.side .b.v.on { background: var(--bg); color: var(--sel); font-weight: 600; }
+.side .b.v:hover { background: var(--panel); }
+
+/* ---- view header (count + filter chips) + error line ---- */
+/* each log surface's own controls: it is the first child of the scrolling
+   area, so it sticks to the top edge instead of scrolling away with the rows */
+.err { color: var(--red); font-size: 12px; padding: 6px 0; }
+
+/* ---- event log rows (one line per event, newest first) ---- */
+.ev { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.ev:hover { background: var(--panel); }
+.ev-id { color: var(--muted); font-size: 11px; width: 52px; flex-shrink: 0; }
+.ev-kind { color: var(--sel); font-size: 12px; flex-shrink: 0; }
+.ev-args { font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- hook rows + editor ---- */
+.hk .row1 { align-items: center; }
+.spacer { flex: 1; }
+.b.hk-on { color: var(--green); border-color: var(--green); }
+.hk-name { color: var(--fg); font-weight: 600; }
+.hk-match { color: var(--muted); font-size: 11px; }
+.hk-code { color: var(--muted); font-family: monospace; font-size: 11px; padding-left: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hk-edit { display: flex; flex-direction: column; gap: 6px; flex: 1 1 100%; }
+.hk-f { display: flex; align-items: center; gap: 6px; }
+.hk-in { flex: 1; background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-family: inherit; font-size: 12px; }
+.hk-code-in { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 120px; font-family: monospace; font-size: 12px; resize: vertical; }
+
+/* ---- tags: the forest as a left-to-right tree ---- */
+/* Nodes are absolutely placed and the edges are one SVG behind them: a tag
+   tree's shape is the information, so the layout is computed (leaves in order,
+   a parent on the mean of its children) instead of left to the flow. */
+.tagmap { position: relative; height: 100%; overflow: auto; padding: 10px; }
+.tagmap-canvas { position: relative; }
+.tagmap-edges { position: absolute; left: 0; top: 0; pointer-events: none; }
+.tedge { fill: none; stroke: var(--line); stroke-width: 1.4; }
+.tnode {
+  position: absolute; height: 24px; display: flex; align-items: center; gap: 4px;
+  padding: 0 6px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 5px; font-size: 12px; color: var(--fg); cursor: grab;
+  box-sizing: border-box;
+}
+.tnode .nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tnode.rank { color: var(--muted); border-style: dashed; }
+.tnode.drop { outline: 2px solid var(--sel); outline-offset: 1px; }
+/* The ops hang OFF the box's right edge, never inside it: an inline arm would
+   widen the node on hover and the tree would twitch under the pointer. No gap
+   either — a margin would put a strip between the node and its own buttons
+   where :hover is lost and the buttons vanish before the pointer arrives. */
+.tnode .ops {
+  position: absolute; left: 100%; top: 0; height: 100%;
+  display: none; align-items: center; gap: 2px;
+  padding-left: 6px; box-sizing: border-box; white-space: nowrap;
+}
+.tnode:hover .ops { display: flex; }
+.tnode .top { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 11px; padding: 0 2px; }
+.tnode .top:hover { color: var(--fg); }
+.tnode .del:hover { color: var(--red); }
+/* The in-place editor IS a node's label: it wears the node's own surface (the
+   page background, the inherited 12px type) and only swaps the frame for the
+   selection colour until the caret leaves. A stock input brings its own white
+   plate, its own font metrics and the OS focus ring — inside a 24px box with a
+   themed border around it, that reads as another application's widget. */
+.tn-edit {
+  position: absolute; z-index: 5;
+  box-sizing: border-box;
+  appearance: none; -webkit-appearance: none;
+  font: inherit; font-size: 12px; line-height: 1;
+  color: var(--fg); background: var(--bg);
+  border: 1px solid var(--sel); border-radius: 5px;
+  padding: 0 6px; outline: none;
+}
+.tn-edit::selection { background: var(--sel); color: var(--on-sel); }
+.tagmap-err { color: var(--red); font-size: 12px; padding: 2px 8px; }
+.tagmap-empty { color: var(--muted); padding: 12px; }
+
+/* A root tag starts here: the blank area under the tree, at its left edge. */
+.tn-root { position: absolute; width: 20px; height: 20px; padding: 0;
+           background: none; border: 1px dashed var(--line); border-radius: 6px;
+           color: var(--muted); font-size: 12px; line-height: 1; cursor: pointer;
+           display: inline-flex; align-items: center; justify-content: center; }
+.tn-root:hover { border-color: var(--sel); color: var(--fg); }
+
+/* A picker with no level to drill from: the tree's first three levels, side by
+   side, every entry a click away. */
+.mcols { display: flex; gap: 12px; align-items: flex-start; }
+.mcol { display: flex; flex-direction: column; min-width: 76px; }
+.mcol-h { font-size: 10px; color: var(--muted); padding: 2px 6px 4px; }
+
+/* ---------- settings: one line to read, the control on approach ----------
+   The row has two states and they are not the same shape. At rest it is a name and
+   a value; hovering (or pinning by clicking the name) swaps the value for the
+   control in the same box, so nothing below it moves. The colour panel drops over
+   the rows beneath instead of pushing them down — an editor that reflows the list
+   under the cursor is an editor you fight. */
+/* The settings page scrolls inside `.tree`, which is the container and already pads 4px;
+   padding here again would inset this surface's text 8px from the header's line. */
+.set-wrap { overflow-y: auto; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.set-sec h3 {
+  margin: 10px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted);
+  border-bottom: 1px solid var(--line); padding-bottom: 3px;
+  display: flex; align-items: center; gap: 6px;
+}
+/* The section's reset: it belongs to the heading, so it rides at the heading's
+   own size and weight and only shows itself when the pointer is in the section —
+   a row of visible buttons above every section is furniture, not a control. It
+   keeps its box either way (visibility, not display), so nothing shifts. */
+.set-sec h3 .set-reset {
+  margin-left: auto; padding: 0 4px; line-height: 1;
+  font-size: 13px; font-weight: 400; letter-spacing: 0;
+  color: var(--muted); background: none; border: 0; border-radius: 3px;
+  cursor: pointer; visibility: hidden;
+}
+.set-sec:hover .set-reset { visibility: visible; }
+.set-sec h3 .set-reset:hover { color: var(--fg); background: var(--chip); }
+/* The row is a two-column grid: the name's column, then everything the key owns.
+   The help line starts where the slot does because it sits in that second column,
+   not because a hand-set 142px margin says so — 132px column + 10px gap, and the
+   grid does the arithmetic. */
+.set-row { position: relative; display: grid; grid-template-columns: 132px 1fr; column-gap: 10px;
+           grid-auto-rows: minmax(22px, auto); align-items: center; padding: 2px 0; }
+/* An open card hangs BELOW its row's box (it is absolute, so the rows below keep
+   their place). That means the rows underneath are still drawn — and painted
+   after this one, since every card used to sit at the same z-index. The card was
+   transparent there and the row below showed through, looking like the panel had
+   been pushed out by whatever was underneath. Raising the row itself fixes both
+   halves: the open card is above its neighbours, and the pointer belongs to it
+   over the area it covers.
+   A card kept open on purpose outranks one that is only being passed over —
+   otherwise the pinned card is the one that gets covered, which is the opposite of
+   what keeping it open asked for. */
+.set-row:hover, .set-row.typing { z-index: 20; }
+.set-row.pin { z-index: 30; }
+/* `contents`: the name and the slot become the grid's own items, so there is no
+   wrapper between them and the columns — a nested container here would exist only to
+   hold the gap, which is the row's. */
+.set-main { display: contents; }
+.set-name {
+  font-size: 12px; color: var(--fg); min-width: 0;
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.set-name:hover { color: var(--sel); }
+.set-help { grid-column: 2; padding: 1px 0 3px; font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+.set-foot { margin-top: 14px; font-size: 11px; color: var(--muted); max-width: 62ch; line-height: 1.5; }
+
+/* read state: the value, exactly where it will stay */
+.set-slot { position: relative; flex: 1; min-width: 0; min-height: 22px; display: flex; align-items: center; gap: 10px; }
+.set-val {
+  font-family: var(--mono, ui-monospace, monospace); font-size: 12px; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text;
+}
+/* write state BESIDE it: the slider sits at a fixed width right of the value and
+   the value does not move. A slider's content does not grow with its track, so a
+   track that fills the row buys nothing and costs the rows beside it. */
+.set-edit { display: none; flex: 0 1 150px; min-width: 90px; max-width: 150px; align-items: center; }
+.set-row:hover .set-edit,
+.set-row.pin .set-edit { display: flex; }
+.set-edit input[type=range] { flex: 1; accent-color: var(--sel); }
+
+/* write state IN PLACE: same glyphs, same left edge — only a rule appears under
+   them. Geometry is what must not change; border and background may. */
+.inplace {
+  display: none; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  background: transparent; color: var(--fg); border: 0; border-bottom: 1px solid var(--line);
+  border-radius: 0; padding: 0 0 1px; font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px; line-height: 1.4;
+}
+/* The box hugs its digits — `field-sizing: content` makes the input as wide as its
+   value, so a two-digit number gets a two-digit box instead of an empty 74px frame
+   lying across the row. The spinners go: a number typed here is committed on blur,
+   and the up/down arrows are a second, unlabelled edit path. */
+.inplace.num {
+  width: auto; min-width: 2ch; field-sizing: content;
+  appearance: textfield; -moz-appearance: textfield;
+}
+.inplace.num::-webkit-inner-spin-button,
+.inplace.num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.inplace.text { right: 0; }
+.inplace.check { top: 2px; transform: none; left: 0; }
+/* Hover opens the in-place editor only where the editor REPLACES the value. A
+   slider row's number box belongs to a double-click, otherwise it lies on top of
+   the track it is supposed to sit beside. */
+.set-row.swap:hover .inplace,
+.set-row.swap.pin .inplace,
+.set-row.typing .inplace { display: block; }
+/* the value gives up only its VISIBILITY, so the box keeps its space and the rows
+   below keep their place; and only rows whose editor replaces the value do it */
+.set-row.swap:hover .set-val,
+.set-row.swap.pin .set-val,
+.set-row.typing .set-val { visibility: hidden; }
+
+
+/* Colour: one card, always on the same pixel. Its head is the swatch and the
+   literal (the read state); its body is the channels (the write state). The head does
+   not move when the body appears, so the trigger lives inside the popup and stays
+   where it was (wiki §3 stability, §6 aggregation). */
+.cfield { position: relative; flex: 1; min-width: 0; min-height: 18px; }
+.cpanel {
+  position: absolute; left: 0; top: 0; z-index: 8;
+  display: flex; flex-direction: column;
+  width: max-content; min-width: 300px;
+  padding: 0; border: 0; border-radius: 8px; background: transparent;
+  box-shadow: 0 0 0 1px transparent;
+}
+/* The surface arrives with the body. The edge is a shadow in both states — no border,
+   so the head keeps its pixel when the card becomes visible (a border would shift it). */
+.set-row:hover .cpanel, .set-row.pin .cpanel {
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--line), 0 8px 22px var(--shadow);
+}
+.chead { display: flex; align-items: center; gap: 8px; height: 18px; padding: 0; }
+.cbody {
+  display: none; flex-direction: column; gap: 4px; padding: 3px 5px 6px;
+  border-top: 1px solid var(--line);
+}
+.set-row:hover .cbody, .set-row.pin .cbody, .set-row.typing .cbody { display: flex; }
+.cswatch { padding: 0; }
+.clit {
+  font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; color: var(--muted);
+  user-select: text; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.crow { display: flex; align-items: center; gap: 8px; }
+.clabel { width: 26px; font-size: 10px; color: var(--muted); text-align: right; }
+/* The track is the ramp: its background is painted by the field with the colours
+   that channel produces, so the slider shows what moving it does (§5). Fixed
+   width, because a slider's content does not grow with its track. */
+.crange {
+  -webkit-appearance: none; appearance: none;
+  flex: 0 1 160px; min-width: 110px; height: 14px; border-radius: 3px;
+  border: 1px solid var(--line); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.06);
+}
+.crange::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 9px; height: 18px; border-radius: 2px;
+  background: oklch(1 0 0); border: 1px solid oklch(0.289 0 0); box-shadow: 0 1px 2px oklch(0 0 0 / 0.45);
+  cursor: ew-resize;
+}
+.cnum {
+  width: 40px; text-align: right; font-size: 11px; color: var(--muted);
+  font-family: var(--mono, ui-monospace, monospace);
+}
