@@ -26,7 +26,12 @@
 
 判据：一个无框窗口能开网页；`OnStatusMessage` 静默；`z`/`e`/`d` 在任意页面（含 404）生效；断网走内置错误页且键位仍可用。
 
-- [ ] `cef-rs` 依赖 + 各平台 CEF 预编译包；`cef_execute_process` 放在 `main()` 最顶端
+- [ ] CEF 供给（不编 CEF 本体）：官方预编译分发包 + `cef-dll-sys` 用 cmake/ninja/clang 编那一层
+      `libcef_dll_wrapper`（秒级，无法跳过）。版本必须对齐——crate `cef 158.1.0+158.0.7` 对应 CEF
+      158.0.7；crates.io 没有 151.x，而本机 nixpkgs 的 `cef-binary` 是 151.3.16（`NIX_CEF_BINARY=1` 因此
+      对不上）。两条路：(a) 让 `cef-dll-sys` 下 158.0.7 到 `CEF_PATH`（一次约 1GB）；(b) 把 nixpkgs 的
+      `cef-binary` 覆写到 158.0.7 继续用 `NIX_CEF_BINARY`
+- [ ] `cef-rs` 依赖 + `cef_execute_process` 放在 `main()` 最顶端
 - [ ] 无框窗口；`OnStatusMessage` 空实现
 - [ ] `OnPreKeyEvent`：先接 `z`（关页）、`e`/`d`（滚动）、`a`（地址栏呼出占位）
 - [ ] `OnLoadError`：内置错误页，键位与地址栏可用
