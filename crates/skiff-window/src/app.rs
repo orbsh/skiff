@@ -11,7 +11,7 @@
 //! window we do not have to hand a handle to is a window CEF can own end to end.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use cef::*;
 
@@ -21,6 +21,26 @@ static URL: OnceLock<String> = OnceLock::new();
 fn url() -> &'static str {
     URL.get().map(String::as_str).unwrap_or("about:blank")
 }
+
+/// A second owned reference to a CEF window.
+///
+/// Callbacks hand refcounted objects over as borrowed `Option<&mut Window>`, and a handler that
+/// outlives the callback needs a reference it owns. `wrap_result` alone would alias the borrow without
+/// counting it, so the count is bumped first and the wrapper takes that one.
+#[allow(unsafe_code)]
+fn retain(window: &Window) -> Window {
+    let raw = ImplWindow::get_raw(window);
+    // SAFETY: `raw` is a live CEF window for at least the duration of the callback that handed it over.
+    unsafe { cef::rc::Rc::add_ref(&*raw) };
+    cef::rc::ConvertReturnValue::wrap_result(raw)
+}
+
+/// The one window this slice opens, reachable from handlers that CEF gives only a `Browser`.
+///
+/// `DisplayHandler::on_title_change` is the case that forces it: the title arrives addressed to the
+/// browser, while `set_title` lives on the window, and CEF exposes no "window for this browser view"
+/// lookup. Cleared in `on_window_destroyed` so a late title cannot touch a dead window.
+static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
 
 wrap_keyboard_handler! {
     struct Keys;
@@ -46,6 +66,21 @@ wrap_keyboard_handler! {
                 _ => 0,
             }
         }
+    }
+}
+
+wrap_display_handler! {
+    struct Chrome;
+
+    impl DisplayHandler {
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let (Some(title), Some(window)) = (title, WINDOW.lock().unwrap().as_ref()) {
+                window.set_title(Some(title));
+            }
+        }
+
+        // `on_status_message` stays unimplemented on purpose: a browser with nothing to say has no
+        // status bar, which is the whole point of the frameless window (ADR-0001).
     }
 }
 
@@ -88,6 +123,9 @@ wrap_client! {
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(Keys::new())
         }
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(Chrome::new())
+        }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(Page::new())
         }
@@ -125,6 +163,9 @@ wrap_window_delegate! {
         }
 
         fn on_window_created(&self, window: Option<&mut Window>) {
+            if let Some(window) = window.as_ref() {
+                *WINDOW.lock().unwrap() = Some(retain(window));
+            }
             let browser_view = self.browser_view.borrow();
             let (Some(window), Some(browser_view)) = (window, browser_view.as_ref()) else {
                 return;
@@ -135,6 +176,7 @@ wrap_window_delegate! {
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
+            *WINDOW.lock().unwrap() = None;
             *self.browser_view.borrow_mut() = None;
         }
 
@@ -143,7 +185,7 @@ wrap_window_delegate! {
             // process looks hung.
             let browser_view = self.browser_view.borrow();
             match browser_view.as_ref().and_then(|view| view.browser()) {
-                Some(mut browser) => browser.host().map(|h| h.try_close_browser()).unwrap_or(1),
+                Some(browser) => browser.host().map(|h| h.try_close_browser()).unwrap_or(1),
                 None => 1,
             }
         }

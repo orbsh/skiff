@@ -13,11 +13,15 @@ fn main() {
 
     let version = match dist_dir().and_then(|dir| api_version_last(&dir)) {
         Ok(v) => v,
-        Err(e) => {
-            // No CEF on this machine is not an error: a build without `--features window` must work.
-            println!("cargo:warning=skiffd: {e}; CEF_API_VERSION not linked");
+        Err(_) if std::env::var_os("CARGO_FEATURE_WINDOW").is_none() => {
+            // A build without the window feature never loads libcef, so a missing distribution is fine.
             return;
         }
+        Err(e) => panic!(
+            "skiffd: {e}\n\
+             The window feature needs CEF: run this build inside the project's dev shell \
+             (`nix develop`), which exports CEF_PATH."
+        ),
     };
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

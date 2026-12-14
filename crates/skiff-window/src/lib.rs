@@ -35,13 +35,13 @@ use std::path::{Path, PathBuf};
 /// would show up as a garbled switch much later.
 pub(crate) struct MainArgs {
     _strings: Vec<CString>,
-    pointers: Vec<*mut c_char>,
+    _pointers: Vec<*mut c_char>,
     main: cef::MainArgs,
 }
 
 impl MainArgs {
     pub(crate) fn new() -> Self {
-        let mut strings: Vec<CString> = std::env::args()
+        let strings: Vec<CString> = std::env::args()
             .map(|a| CString::new(a).unwrap_or_default())
             .collect();
         // No Ozone switch on purpose: CEF takes an X11 window handle on Linux, so under a Wayland
@@ -49,15 +49,13 @@ impl MainArgs {
         // `--ozone-platform=wayland` would leave nothing to hand CEF.
         // CEF switches a caller wants appended go here — children inherit them, because a child is
         // this binary re-executed with its own `--type=…`.
-        let mut pointers: Vec<*mut c_char> = strings
-            .iter()
-            .map(|s| s.as_ptr().cast_mut())
-            .collect();
+        let mut pointers: Vec<*mut c_char> =
+            strings.iter().map(|s| s.as_ptr().cast_mut()).collect();
         let main = cef::MainArgs {
             argc: pointers.len() as i32,
             argv: pointers.as_mut_ptr(),
         };
-        Self { _strings: strings, pointers, main }
+        Self { _strings: strings, _pointers: pointers, main }
     }
 
     pub(crate) fn as_ref(&self) -> &cef::MainArgs {
