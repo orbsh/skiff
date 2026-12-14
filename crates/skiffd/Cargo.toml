@@ -8,7 +8,14 @@ description = "skiff daemon: store, verbs, windows (CEF) — the process from AD
 name = "skiffd"
 path = "src/main.rs"
 
+[features]
+# Off by default: store, config and socket must be buildable and testable without a 1.9 GB CEF
+# distribution and a message loop. `--features window` is what turns skiffd into a browser.
+default = []
+window = ["dep:skiff-window"]
+
 [dependencies]
+skiff-window = { path = "../skiff-window", optional = true }
 skiff-store = { path = "../skiff-store" }
 serde_json = { workspace = true }
 clap = { workspace = true }

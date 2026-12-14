@@ -32,6 +32,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Boot CEF and enter its message loop (no window yet — proves the renderer starts inside skiffd)
+    #[cfg(feature = "window")]
+    Cef,
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
@@ -43,10 +46,19 @@ enum Cmd {
 }
 
 fn main() -> std::process::ExitCode {
+    // CEF re-executes this binary for each of its child processes (renderer, GPU, utility). Those
+    // children must leave here, before the daemon touches a store or a socket, and return CEF's own
+    // exit code.
+    #[cfg(feature = "window")]
+    if let Some(code) = skiff_window::execute() {
+        return std::process::ExitCode::from(code as u8);
+    }
     let cli = Cli::parse();
     let out = match cli.cmd {
         Cmd::Check => check(),
         Cmd::Run { socket } => run(socket.as_deref()),
+        #[cfg(feature = "window")]
+        Cmd::Cef => cef(),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -55,6 +67,13 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(feature = "window")]
+fn cef() -> Result<(), String> {
+    let cache = data_dir()?.join("cef-cache");
+    println!("booting CEF, cache {}", cache.display());
+    skiff_window::boot(&cache)
 }
 
 fn data_dir() -> Result<PathBuf, String> {
