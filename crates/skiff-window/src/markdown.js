@@ -1,10 +1,10 @@
 // The page as markdown. Ported from mudra's extension (frontend/extension/content.js), because the DOM
 // only exists here: skiffd owns where the file lands and what the frontmatter says, and never parses HTML.
 //
-// This half is deliberately rule-free for now: the content chain, the drop list and the image policy are
-// the built-in defaults. The store's extraction table exists (console → extractor) and will feed these
-// three fields; wiring it is a separate step, and a document with defaults is worth more than a rule editor
-// with no writer behind it.
+// The rules come from the daemon (`/extract_for {url}` → defaults, config file, then the store's
+// `tpl:` / `site:` rows), because the page cannot read the store and the daemon cannot see the DOM. The
+// defaults below are what a page uses if no answer arrives — an export with the built-in selectors is
+// better than a failed export.
 //
 // Why markdown at all, and why here: ADR-0007 -- text does not need off-screen rendering. `document` is
 // already in the tab, so extraction costs a walk, not a second render.
@@ -14,11 +14,21 @@
   const RULES = {
     content: 'article, main, [role=main]',
     drop: 'nav, aside, footer, header, form, .ad, [aria-hidden=true]',
-    images: 'keep',
+    images: 'keep', // keep | drop | link
+    links: 'keep', // keep | strip
     minWidth: 120,
     minHeight: 120,
     maxImages: 200,
     h1: false,
+    meta: 'site', // comma list drawn from author, published, site, url
+    filename: '{title}',
+  }
+
+  function absorb(rules) {
+    if (!rules || typeof rules !== 'object') return
+    for (const key of Object.keys(RULES)) {
+      if (rules[key] !== undefined && rules[key] !== null && rules[key] !== '') RULES[key] = rules[key]
+    }
   }
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'IFRAME', 'SVG', 'CANVAS', 'OBJECT',
@@ -72,7 +82,10 @@
     st.seen.add(src)
     st.images += 1
     const alt = space(el.getAttribute('alt') || '').replace(/[\[\]]/g, '')
-    return `![${alt}](${src})`
+    const mark = `![${alt}](${src})`
+    // `link` keeps the document readable without the picture: the reader can open it, the page does not
+    // carry a hundred inline images.
+    return RULES.images === 'link' ? `[${alt || 'image'}](${src})` : mark
   }
 
   function inlineNode(el, st) {
@@ -86,6 +99,7 @@
       const text = inline(el, st).trim()
       if (!raw || raw.startsWith('#')) return text
       const href = url(raw)
+      if (RULES.links === 'strip') return text
       return href && /^(https?:|mailto:)/i.test(href) ? (text ? `[${text}](${href})` : '') : text
     }
     if (tag === 'CODE') return '`' + space(el.textContent).replace(/`/g, "'") + '`'
@@ -237,7 +251,7 @@
       if (!el) return ''
       return (attr ? el.getAttribute(attr) : el.textContent) || ''
     }
-    return {
+    const found = {
       author: (
         pick('meta[name="author"]', 'content') ||
         pick('meta[property="article:author"]', 'content') ||
@@ -252,7 +266,16 @@
         ''
       ).trim(),
       site: location.hostname,
+      url: location.href,
     }
+    const wanted = String(RULES.meta || '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean)
+    if (!wanted.length) return found
+    const out = {}
+    for (const name of wanted) if (found[name] !== undefined) out[name] = found[name]
+    return out
   }
 
   function pageAsMarkdown() {
@@ -283,9 +306,32 @@
   }
 
   // The export: the page says what it is, skiffd decides where it lands.
+  // One question to the daemon, then convert. The page cannot read the store; the store cannot see the DOM.
+  function askDaemon(verb, extra) {
+    if (!window.__skiff_invoke || !window.__skiff_on_answer) return Promise.resolve(null)
+    const id = 990102
+    return new Promise((resolve) => {
+      let settled = false
+      window.__skiff_on_answer((answerId, answer) => {
+        if (answerId !== id || settled) return
+        settled = true
+        resolve(answer)
+      })
+      window.__skiff_invoke(id, JSON.stringify({ verb, ...extra }))
+      setTimeout(() => {
+        if (!settled) {
+          settled = true
+          resolve(null)
+        }
+      }, 1200)
+    })
+  }
+
   async function exportMarkdown() {
     // The console is the UI, not a document.
     if (location.protocol === 'skiff:') return { ok: false, err: 'the console page is not exported' }
+    const rules = await askDaemon('/extract_for', { url: location.href })
+    if (rules && rules.ok) absorb(rules.rules)
     const got = pageAsMarkdown()
     if (!got.markdown.trim()) return { ok: false, err: 'nothing to export' }
     if (!window.__skiff_invoke || !window.__skiff_on_answer) return { ok: false, err: 'no channel' }
@@ -302,6 +348,7 @@
           title: document.title || location.hostname,
           markdown: got.markdown,
           meta: got.meta,
+          filename: RULES.filename,
         }),
       )
     })

@@ -64,7 +64,11 @@ impl MainArgs {
             argc: pointers.len() as i32,
             argv: pointers.as_mut_ptr(),
         };
-        Self { _strings: strings, _pointers: pointers, main }
+        Self {
+            _strings: strings,
+            _pointers: pointers,
+            main,
+        }
     }
 
     pub(crate) fn as_ref(&self) -> &cef::MainArgs {
@@ -95,16 +99,24 @@ pub(crate) fn dist_dir() -> Result<PathBuf, String> {
         .filter(|p| p.is_dir())
         .collect();
     versions.sort();
-    let newest = versions.pop().ok_or_else(|| format!("{} holds no CEF version", root.display()))?;
-    for candidate in
-        ["cef_linux_x86_64", "cef_linux_arm64", "cef_macos_x86_64", "cef_windows_x86_64"]
-    {
+    let newest = versions
+        .pop()
+        .ok_or_else(|| format!("{} holds no CEF version", root.display()))?;
+    for candidate in [
+        "cef_linux_x86_64",
+        "cef_linux_arm64",
+        "cef_macos_x86_64",
+        "cef_windows_x86_64",
+    ] {
         let dir = newest.join(candidate);
         if dir.join("libcef.so").exists() || dir.join("libcef.dll").exists() {
             return Ok(dir);
         }
     }
-    Err(format!("{} holds no usable CEF distribution", newest.display()))
+    Err(format!(
+        "{} holds no usable CEF distribution",
+        newest.display()
+    ))
 }
 
 pub(crate) fn cef_path(p: &Path) -> cef::CefString {
@@ -144,7 +156,12 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 
     let args = MainArgs::new();
     let mut app = app::app();
-    let code = cef::initialize(Some(args.as_ref()), Some(&settings), Some(&mut app), std::ptr::null_mut());
+    let code = cef::initialize(
+        Some(args.as_ref()),
+        Some(&settings),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    );
     if code != 1 {
         return Err(format!("cef_initialize returned {code}"));
     }

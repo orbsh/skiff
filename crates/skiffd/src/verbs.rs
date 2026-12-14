@@ -9,9 +9,9 @@
 //! src/http.rs`) and what the CLI prints. The console's read verbs were ported from mudrad's control
 //! plane with their shapes unchanged, which is why the console needed nothing but a new transport.
 
-use serde_json::{json, Value};
-use skiff_store::{Page, PageKey, SkiffStore};
+use serde_json::{Value, json};
 use skiff_store::lifecycle::TargetInfo;
+use skiff_store::{Page, PageKey, SkiffStore};
 
 /// URL prefixes the console never shows (`pages.exclude` in the config extends this).
 const BUILTIN_EXCLUSIONS: &[&str] = &[
@@ -98,6 +98,8 @@ impl Verbs {
             // The page's text, on its way to a file. The page walked its own DOM; this side decides where
             // the document lands and what its head says (ADR-0007: no rendering needed for text).
             "/export_md" => self.export_md(req),
+            // The rules for one url: the page cannot read the store, and only the page can walk the DOM.
+            "/extract_for" => self.extract_for(req),
             "/setting_ls" => self.setting_ls(),
             // What the browser process reports about the pages it is showing. These travel on the same
             // channel as the console's verbs because the browser is one of this store's writers: a page
@@ -173,7 +175,12 @@ impl Verbs {
             .and_then(Value::as_str)
             .filter(|c| !c.is_empty())
             .map(str::to_string);
-        let q = req.get("q").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let q = req
+            .get("q")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let keep: Option<std::collections::HashSet<u64>> = if q.is_empty() {
             None
         } else {
@@ -230,7 +237,10 @@ impl Verbs {
 
     /// Built-ins plus `pages.exclude` from the merged config.
     fn exclusions(&self) -> Vec<String> {
-        let mut out: Vec<String> = BUILTIN_EXCLUSIONS.iter().map(|s| (*s).to_string()).collect();
+        let mut out: Vec<String> = BUILTIN_EXCLUSIONS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         if let Some(list) = self
             .config
             .get("pages")
@@ -250,7 +260,11 @@ fn limit(req: &Value) -> usize {
 /// The current context's name. An empty slot is the initial state, and the initial state has a name.
 pub fn ctx_name(store: &SkiffStore) -> Result<String, String> {
     let ctx = store.state_text(0).map_err(err)?;
-    Ok(if ctx.is_empty() { "inbox".to_string() } else { ctx })
+    Ok(if ctx.is_empty() {
+        "inbox".to_string()
+    } else {
+        ctx
+    })
 }
 
 /// One live tag row per tag, in id order, plus parent → row indexes. Rows stay id-ordered (the tree's
@@ -284,7 +298,11 @@ fn build_kid(rows: &ForestRows, by_parent: &KidMap, i: usize, prefix: &str) -> V
     let path = format!("{prefix}::{}", t.name);
     let children: Vec<Value> = by_parent
         .get(&(k.id as i64))
-        .map(|kids| kids.iter().map(|&c| build_kid(rows, by_parent, c, &path)).collect())
+        .map(|kids| {
+            kids.iter()
+                .map(|&c| build_kid(rows, by_parent, c, &path))
+                .collect()
+        })
         .unwrap_or_default();
     json!({
         "id": k.id, "name": t.name, "alias": t.alias, "path": path,
@@ -299,7 +317,11 @@ fn build_root(rows: &ForestRows, by_parent: &KidMap, i: usize) -> Value {
     let (k, t) = &rows[i];
     let children: Vec<Value> = by_parent
         .get(&(k.id as i64))
-        .map(|kids| kids.iter().map(|&c| build_kid(rows, by_parent, c, &t.name)).collect())
+        .map(|kids| {
+            kids.iter()
+                .map(|&c| build_kid(rows, by_parent, c, &t.name))
+                .collect()
+        })
         .unwrap_or_default();
     json!({
         "id": k.id, "name": t.name, "alias": t.alias, "root": true,
@@ -403,7 +425,10 @@ impl Verbs {
             .get("tag_id")
             .and_then(Value::as_u64)
             .ok_or("tag_id required")? as u32;
-        let name = req.get("name").and_then(Value::as_str).ok_or("name required")?;
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("name required")?;
         self.store
             .tag_rename(&skiff_store::TagKey { id }, name)
             .map_err(err)?;
@@ -520,7 +545,11 @@ impl Verbs {
         if let Some(v) = req.get("minWidth").and_then(Value::as_u64) {
             row.min_width = v as u32;
         }
-        if let Some(v) = req.get("h1").and_then(Value::as_bool) {
+        // A console sends a checkbox; a script sends `1`. Both mean the same thing.
+        if let Some(v) = req
+            .get("h1")
+            .and_then(|v| v.as_bool().or_else(|| v.as_u64().map(|n| n != 0)))
+        {
             row.h1 = u8::from(v);
         }
         if let Some(v) = req.get("enabled").and_then(Value::as_bool) {
@@ -599,7 +628,9 @@ impl Verbs {
             .store
             .ad_rule_upsert(&filter, &note, enabled, now_ms())
             .map_err(err)?;
-        Ok(json!({ "id": id, "created": created, "filter": filter, "enabled": enabled, "synced": 0 }))
+        Ok(
+            json!({ "id": id, "created": created, "filter": filter, "enabled": enabled, "synced": 0 }),
+        )
     }
 
     fn adblock_delete(&mut self, req: &Value) -> Result<Value, String> {
@@ -640,7 +671,11 @@ impl Verbs {
         let ids: Vec<u32> = req
             .get("tag_ids")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                    .collect()
+            })
             .unwrap_or_default();
         self.store
             .page_tag_replace(&pk, &ids, now_ms())
@@ -655,9 +690,12 @@ impl Verbs {
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
-        let state = req.get("state").and_then(Value::as_str).ok_or("state required")?;
-        let mark = skiff_store::PageMark::parse(state)
-            .ok_or("state must be unread, read or pinned")?;
+        let state = req
+            .get("state")
+            .and_then(Value::as_str)
+            .ok_or("state required")?;
+        let mark =
+            skiff_store::PageMark::parse(state).ok_or("state must be unread, read or pinned")?;
         self.store.set_mark(page_id, mark, now_ms()).map_err(err)?;
         Ok(json!({ "page_id": page_id, "state": state }))
     }
@@ -763,7 +801,11 @@ impl Verbs {
 impl Verbs {
     /// The newest `tail` rows of the event log, plus its head id.
     fn events(&mut self, req: &Value) -> Result<Value, String> {
-        let tail = req.get("tail").and_then(Value::as_u64).unwrap_or(50).min(500) as usize;
+        let tail = req
+            .get("tail")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .min(500) as usize;
         let head = self.store.event_head().map_err(err)?;
         let from = head.saturating_sub(tail as u64);
         let rows: Vec<Value> = self
@@ -817,19 +859,49 @@ impl Verbs {
         Ok(json!({ "rules": rules }))
     }
 
+    /// The extraction rules for `url`: defaults, the config file, then the store's rows (see
+    /// `extract::rules_for`). The page asks for these before it converts, because the store is not its to
+    /// read and the DOM is not this side's to see.
+    fn extract_for(&self, request: &Value) -> Result<Value, String> {
+        let url = request.get("url").and_then(Value::as_str).unwrap_or("");
+        let rows: Vec<skiff_store::ExtractRule> = self
+            .store
+            .extract_rules_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        Ok(
+            json!({ "ok": true, "url": url, "rules": crate::extract::rules_for(&self.config, url, &rows) }),
+        )
+    }
+
     /// Write one page as markdown under `<data>/md` and answer where it landed.
     ///
     /// `markdown` is the page's own conversion — this side never parses HTML. The answer carries both the
     /// absolute path and a `display` field short enough for a status line.
     fn export_md(&self, request: &Value) -> Result<Value, String> {
-        let url = request.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        let url = request
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let title = request.get("title").and_then(Value::as_str).unwrap_or("");
-        let markdown = request.get("markdown").and_then(Value::as_str).unwrap_or("");
+        let markdown = request
+            .get("markdown")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if markdown.trim().is_empty() {
             return Err("export: empty markdown".into());
         }
         let meta = request.get("meta").cloned().unwrap_or(Value::Null);
-        let (path, display) = crate::export::write(&self.data_dir, url, title, markdown, &meta)?;
+        // The name comes from the rules if the page passed them back, else the title names the file.
+        let pattern = request
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("{title}");
+        let (path, display) =
+            crate::export::write(&self.data_dir, url, title, markdown, &meta, pattern)?;
         Ok(json!({
             "ok": true,
             "path": path.to_string_lossy(),
@@ -919,15 +991,27 @@ impl Verbs {
 
     fn page_open(&mut self, req: &Value) -> Result<Value, String> {
         let inst = self.instance()?;
-        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("").to_string();
-        let url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let target_id = req
+            .get("target_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if url.is_empty() || url == "about:blank" {
             return Ok(json!({ "skipped": "no url yet" }));
         }
         let info = TargetInfo {
             target_id,
             url,
-            title: req.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            title: req
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             opener_id: String::new(),
         };
         let (k, mode) = self
@@ -956,12 +1040,20 @@ impl Verbs {
             .find(|(_, p)| p.target_id == target_id);
         match existing {
             Some((k, row)) => {
-                let url = if url.is_empty() { row.url.clone() } else { url.to_string() };
+                let url = if url.is_empty() {
+                    row.url.clone()
+                } else {
+                    url.to_string()
+                };
                 if row.url != url || (!title.is_empty() && row.title != title) {
                     let info = TargetInfo {
                         target_id: target_id.to_string(),
                         url,
-                        title: if title.is_empty() { row.title.clone() } else { title.to_string() },
+                        title: if title.is_empty() {
+                            row.title.clone()
+                        } else {
+                            title.to_string()
+                        },
                         opener_id: String::new(),
                     };
                     self.store

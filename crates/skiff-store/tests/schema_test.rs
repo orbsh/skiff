@@ -11,8 +11,8 @@
     clippy::panic_in_result_fn
 )]
 
-use skiff_store::*;
 use okm_core::{Document, KeyEncode, Quant};
+use skiff_store::*;
 
 fn open_tmp() -> (tempfile::TempDir, SkiffStore) {
     let dir = tempfile::TempDir::new().expect("tempdir");

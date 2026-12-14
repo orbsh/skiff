@@ -44,7 +44,11 @@ fn asset_path(url: &str) -> String {
         .unwrap_or(url);
     let path = path.trim_start_matches('/');
     let path = path.split(['?', '#']).next().unwrap_or(path);
-    if path.is_empty() { "index.html".to_string() } else { path.to_string() }
+    if path.is_empty() {
+        "index.html".to_string()
+    } else {
+        path.to_string()
+    }
 }
 
 /// The factory skiffd hands CEF once the browser process is up.
@@ -80,7 +84,13 @@ fn missing(path: &str) -> ResourceHandler {
          <body style=\"background:#101418;color:#e8eef6;font:16px sans-serif;padding:48px\">\
          <h1 style=\"font-size:24px\">not in the panel</h1><p style=\"opacity:.7\">{path}</p>"
     );
-    PanelResource::new(404, body.into_bytes(), "text/html".to_string(), true, std::cell::Cell::new(0))
+    PanelResource::new(
+        404,
+        body.into_bytes(),
+        "text/html".to_string(),
+        true,
+        std::cell::Cell::new(0),
+    )
 }
 
 wrap_resource_handler! {

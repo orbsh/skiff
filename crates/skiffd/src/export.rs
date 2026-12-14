@@ -29,10 +29,15 @@ pub fn write(
     title: &str,
     markdown: &str,
     meta: &Value,
+    pattern: &str,
 ) -> Result<(PathBuf, String), String> {
     let dir = data_dir.join(SUBDIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let stem = slug(title, url);
+    let date = civil_date(now_secs());
+    let stem = slug(
+        &crate::extract::filename_for(pattern, title, url, &date),
+        url,
+    );
     let path = dir.join(format!("{stem}.md"));
 
     let mut body = String::new();
@@ -99,6 +104,24 @@ fn slug(title: &str, url: &str) -> String {
 /// YAML-safe: a title is one line, and a quote inside it must not end the string.
 fn yaml(value: &str) -> String {
     value.replace(['\n', '\r'], " ").replace('"', "\\\"")
+}
+
+/// `YYYY-MM-DD`, from the epoch. Twenty lines instead of a dependency: this is the only date this program
+/// prints, and a date crate for one format string is not a trade worth making.
+fn civil_date(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    // Days since the epoch to a civil date by Howard Hinnant's algorithm (the inverse of days_from_civil).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn now_secs() -> u64 {

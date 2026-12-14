@@ -110,7 +110,8 @@ fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
         // names: the page opens where you can see it, or it waits.
         "/tab_open" => {
             let url = value.get("url")?.as_str()?;
-            let foreground = value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
+            let foreground =
+                value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
             crate::app::open_tab_at(browser, url, foreground);
             Some(r#"{"ok":true}"#.to_string())
         }
@@ -326,15 +327,16 @@ pub fn render_handler() -> RenderProcessHandler {
 }
 
 /// Handle a message on the browser side of a `Client`. Returns 1 when it was ours.
-pub fn received(
-    frame: Option<&mut Frame>,
-    message: Option<&mut ProcessMessage>,
-) -> i32 {
-    let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+pub fn received(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>) -> i32 {
+    let (Some(frame), Some(message)) = (frame, message) else {
+        return 0;
+    };
     if userfree_to_string(&message.name()) != MESSAGE {
         return 0;
     }
-    let Some(args) = message.argument_list() else { return 1 };
+    let Some(args) = message.argument_list() else {
+        return 1;
+    };
     let id = args.int(0);
     let request = userfree_to_string(&args.string(1));
     let browser = frame.browser();

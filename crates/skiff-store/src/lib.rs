@@ -1336,8 +1336,8 @@ pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
-pub use __OkmIndex_SiteWidth_by_site as BySite;
 pub use __OkmIndex_Setting_by_key as BySettingKey;
+pub use __OkmIndex_SiteWidth_by_site as BySite;
 pub use __OkmIndex_Tag_by_name as ByTagName;
 pub use __OkmIndex_Tag_by_parent as ByTagParent;
 
@@ -1764,7 +1764,6 @@ impl SkiffStore {
         }
         Ok(out)
     }
-
 
     /// Mark a page row as moved by a write that did not touch it (`/focus_page` records the click in
     /// `history`, which is not a page row).
@@ -2330,7 +2329,10 @@ impl SkiffStore {
 
     // ---- export rules (ns 13): templates and per-site bindings ------------
 
-    pub fn extract_rule_by_key(&self, key: &str) -> StoreResult<Option<(ExtractRuleKey, ExtractRule)>> {
+    pub fn extract_rule_by_key(
+        &self,
+        key: &str,
+    ) -> StoreResult<Option<(ExtractRuleKey, ExtractRule)>> {
         Ok(self
             .extract_rules
             .scan::<ByExtractKey>(key.as_bytes())

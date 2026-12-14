@@ -10,6 +10,7 @@
 
 pub mod config;
 pub mod export;
+pub mod extract;
 pub mod os;
 pub mod verbs;
 pub mod wm;

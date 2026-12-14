@@ -48,12 +48,28 @@ Verified on a test article: the file contains the heading, both lists (the neste
 blockquote, the `rust` fence, the table; the `nav` text, the `footer` text and the `hidden` div are absent,
 and the 1×1 `data:` image never appears.
 
-## The rules table is not wired yet
+## The rules come from the store, the conversion from the page
 
-The store has an extraction table (`tpl:<name>` / `site:<host>`, console → extractor), copied from mudra
-along with the rest. The converter ignores it and uses the built-in defaults. That is deliberate and it is
-the next step: a rule editor with no writer behind it is worse than a writer with defaults, and the defaults
-are what actually works on the pages people read.
+`/extract_for {url}` answers the layered rule for one url — built-in defaults, then the config file's
+`extract { }` group and its per-host entries (broadest suffix first), then the store's managed rows:
+a `site:<host>` row wins over the `tpl:<name>` template it names, and a field a row leaves empty keeps
+whatever the layer below said. That is mudrad's layering, ported unchanged, because it is the part that
+was already right: a file ships defaults, and the hand that can click (the console's extractor view) wins.
+
+The page asks before it converts — it cannot read the store — and the daemon never parses HTML. The same
+split as the file itself, one level up.
+
+What a rule can change: the content chain, the drop list, `images` (`keep | drop | link` — `link` keeps the
+document readable without carrying a hundred inline pictures), `links` (`keep | strip`), the size floors,
+whether the title becomes the document's first `# ` line, which meta fields travel, and the file name
+pattern (`{title}`, `{host}`, `{date}`).
+
+Verified on a served page with two rows set: `tpl:article` (`content: div.body`, `h1: 1`,
+`filename: {date}-{title}`) and `site:127.0.0.1` (`images: drop`, `links: strip`). The file lands as
+`2026-12-14-Rule-check.md`, its body is the `div.body` text only — the header, the outer `article` and the
+footer are gone — the link is reduced to its text, and the document opens with `# Rule check`. A pattern
+that names no token falls back to the title; a `file:` url matches no site row, which is the right answer:
+a local file has no host to have rules about.
 
 ## Not this path
 

@@ -14,8 +14,8 @@
     clippy::panic_in_result_fn
 )]
 
-use skiff_store::*;
 use okm_core::Quant;
+use skiff_store::*;
 
 fn open_tmp() -> (tempfile::TempDir, SkiffStore) {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -44,7 +44,10 @@ fn first_sync_inserts_with_position_and_bumps_epoch_once_per_batch() {
         info("T1", "https://a.test", "A", ""),
         info("T2", "https://b.test", "B", ""),
     ];
-    assert!(s.sync_targets(7, &batch, 1000, true).unwrap(), "a batch moves the store");
+    assert!(
+        s.sync_targets(7, &batch, 1000, true).unwrap(),
+        "a batch moves the store"
+    );
 
     let pages = s.pages_of_instance(7, false).unwrap();
     assert_eq!(pages.len(), 2);
@@ -64,7 +67,10 @@ fn first_sync_inserts_with_position_and_bumps_epoch_once_per_batch() {
     );
 
     // empty batch = no-op
-    assert!(!s.sync_targets(7, &[], 2000, true).unwrap(), "an empty batch moves nothing");
+    assert!(
+        !s.sync_targets(7, &[], 2000, true).unwrap(),
+        "an empty batch moves nothing"
+    );
 }
 
 #[test]
@@ -107,9 +113,7 @@ fn reopen_with_new_target_revives_the_closed_row() {
     s.sync_targets(7, &[info("T-old", "https://a.test", "A", "")], 1000, true)
         .unwrap();
     let (k, _) = s.pages_of_instance(7, false).unwrap().remove(0);
-    s.close_target(7, "T-old", 1500)
-        .unwrap()
-        ;
+    s.close_target(7, "T-old", 1500).unwrap();
     assert!(true);
 
     let (k2, mode) = s
@@ -327,8 +331,14 @@ fn close_target_marks_closed_and_repeat_close_is_silent() {
         .expect("closed row still in the live (non-deleted) list")
         .1;
     assert_eq!(row.closed_at, 1500);
-    assert!(!s.close_target(7, "T1", 1600).unwrap(), "a second close writes nothing");
-    assert!(!s.close_target(7, "T-none", 1700).unwrap(), "an unknown target writes nothing");
+    assert!(
+        !s.close_target(7, "T1", 1600).unwrap(),
+        "a second close writes nothing"
+    );
+    assert!(
+        !s.close_target(7, "T-none", 1700).unwrap(),
+        "an unknown target writes nothing"
+    );
 }
 
 #[test]
@@ -591,7 +601,6 @@ fn context_switch_validates_against_the_situation_tree() {
 
     assert!(s.set_context("work").unwrap(), "a valid leaf writes");
     assert_eq!(s.state_text(state::CURRENT_CONTEXT).unwrap(), "work");
-
 
     assert!(!s.set_context("nope").unwrap()); // not a leaf: silent reject
     assert_eq!(s.state_text(state::CURRENT_CONTEXT).unwrap(), "work");
@@ -857,4 +866,3 @@ fn every_page_and_tag_write_records_the_ids_it_touched() {
     assert!(s.close_page(&pk, 5000).unwrap().is_none());
     assert!(s.take_touched().is_empty());
 }
-

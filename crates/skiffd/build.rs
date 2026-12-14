@@ -59,20 +59,28 @@ fn dist_dir() -> Result<PathBuf, String> {
         .collect();
     versions.sort();
     let newest = versions.pop().ok_or("no CEF version under CEF_PATH")?;
-    for candidate in ["cef_linux_x86_64", "cef_linux_arm64", "cef_macos_x86_64", "cef_windows_x86_64"]
-    {
+    for candidate in [
+        "cef_linux_x86_64",
+        "cef_linux_arm64",
+        "cef_macos_x86_64",
+        "cef_windows_x86_64",
+    ] {
         let dir = newest.join(candidate);
         if dir.join("libcef.so").exists() || dir.join("libcef.dll").exists() {
             return Ok(dir);
         }
     }
-    Err(format!("no usable CEF distribution in {}", newest.display()))
+    Err(format!(
+        "no usable CEF distribution in {}",
+        newest.display()
+    ))
 }
 
 /// `#define CEF_API_VERSION_LAST CEF_API_VERSION_15800` → `15800`.
 fn api_version_last(dist: &Path) -> Result<u32, String> {
     let header = dist.join("include").join("cef_api_versions.h");
-    let text = std::fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
+    let text =
+        std::fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
     text.lines()
         .find_map(|line| {
             line.strip_prefix("#define CEF_API_VERSION_LAST ")

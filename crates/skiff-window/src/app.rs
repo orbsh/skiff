@@ -20,11 +20,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use cef::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::panel;
 
@@ -45,7 +45,6 @@ static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
-
 
 /// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
 type WindowSlot = Rc<RefCell<Option<Window>>>;
@@ -99,7 +98,11 @@ struct Pane {
 
 impl Pane {
     fn new(view: BrowserView, url: &str) -> Self {
-        Pane { view, url: url.to_string(), title: RefCell::new(String::new()) }
+        Pane {
+            view,
+            url: url.to_string(),
+            title: RefCell::new(String::new()),
+        }
     }
 
     fn browser(&self) -> Option<Browser> {
@@ -123,7 +126,10 @@ struct Tab {
 
 impl Tab {
     fn new(view: BrowserView, url: &str) -> Self {
-        Tab { panes: vec![Pane::new(view, url)], focused: Cell::new(0) }
+        Tab {
+            panes: vec![Pane::new(view, url)],
+            focused: Cell::new(0),
+        }
     }
 
     /// The pane that has the keys. Always valid: a tab is never empty (the last pane closes the tab).
@@ -207,19 +213,32 @@ impl Strip {
 
     /// The bounds themselves: equal shares of the window, left to right.
     fn apply_bounds(&self) {
-        let Some(window) = self.window.borrow().as_ref().map(retain) else { return };
+        let Some(window) = self.window.borrow().as_ref().map(retain) else {
+            return;
+        };
         let bounds = window.bounds();
         let (w, h) = (bounds.width.max(1), bounds.height.max(1));
         let tabs = self.tabs.borrow();
-        let Some(tab) = tabs.get(self.active.get()) else { return };
+        let Some(tab) = tabs.get(self.active.get()) else {
+            return;
+        };
         let count = tab.panes.len().max(1) as i32;
         for (i, pane) in tab.panes.iter().enumerate() {
             let mut view = View::from(&pane.view);
             // Equal shares, left to right; the last takes the remainder so the widths add up to the
             // window even when the division is not exact.
             let x = w * i as i32 / count;
-            let width = if i as i32 + 1 == count { w - x } else { w / count };
-            view.set_bounds(Some(&Rect { x, y: 0, width, height: h }));
+            let width = if i as i32 + 1 == count {
+                w - x
+            } else {
+                w / count
+            };
+            view.set_bounds(Some(&Rect {
+                x,
+                y: 0,
+                width,
+                height: h,
+            }));
             // A view's bounds are not the browser's: the browser is told to re-read its view, and a
             // browser that is not told keeps the viewport it had (measured: a pane with 437px of bounds
             // and a page that reported `innerWidth` 0).
@@ -232,7 +251,9 @@ impl Strip {
     /// Which pane of the active tab has the keys. `None` when the index names no pane.
     fn focus_pane(&self, pane: usize) {
         let tabs = self.tabs.borrow();
-        let Some(tab) = tabs.get(self.active.get()) else { return };
+        let Some(tab) = tabs.get(self.active.get()) else {
+            return;
+        };
         if pane >= tab.panes.len() {
             return;
         }
@@ -303,7 +324,12 @@ impl Strip {
     /// The console's tab, made if this strip has none. `Alt+c` is the reason it exists as a function:
     /// the console is not a special window, so finding it is a tab lookup.
     fn console(&self) {
-        if let Some(index) = self.tabs.borrow().iter().position(|t| t.url().starts_with(CONSOLE)) {
+        if let Some(index) = self
+            .tabs
+            .borrow()
+            .iter()
+            .position(|t| t.url().starts_with(CONSOLE))
+        {
             self.show(index);
         } else {
             self.open(CONSOLE, true);
@@ -346,13 +372,7 @@ pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
         strips
             .borrow()
             .iter()
-            .find(|strip| {
-                strip
-                    .tabs
-                    .borrow()
-                    .iter()
-                    .any(|tab| tab.holds(id))
-            })
+            .find(|strip| strip.tabs.borrow().iter().any(|tab| tab.holds(id)))
             .cloned()
     })
 }
@@ -453,7 +473,9 @@ mod session {
 /// `ipc::OMNIBAR`), so this is one call — and until the page reports the session over, its keys are the
 /// page's to read.
 fn session(browser: Option<&mut Browser>, call: &str) -> bool {
-    let Some(frame) = browser.and_then(|b| b.main_frame()) else { return false };
+    let Some(frame) = browser.and_then(|b| b.main_frame()) else {
+        return false;
+    };
     SESSION_OPEN.store(true, Ordering::Relaxed);
     frame.execute_java_script(Some(&CefString::from(call)), None, 0);
     true
@@ -489,7 +511,10 @@ pub fn hint_done() {
 fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     let mut body = serde_json::Map::new();
     body.insert("verb".into(), json!(verb));
-    body.insert("target_id".into(), json!(format!("w{}", browser.identifier())));
+    body.insert(
+        "target_id".into(),
+        json!(format!("w{}", browser.identifier())),
+    );
     more(&mut body);
     let _ = crate::ipc::tell(&Value::Object(body).to_string());
 }
@@ -537,7 +562,10 @@ fn error_page(failed: &str, text: &str, code: Errorcode) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// One keypress worth of scrolling, in CSS pixels.
@@ -565,7 +593,9 @@ fn close(browser: Option<&mut Browser>) -> bool {
 /// Scroll the main frame by `by` pixels. JavaScript rather than a synthesized key event: the page may
 /// have its own scroll container, and `window.scrollBy` is the one call that means "what the user sees".
 fn scroll(browser: Option<&mut Browser>, by: i32) -> bool {
-    let Some(frame) = browser.and_then(|b| b.main_frame()) else { return false };
+    let Some(frame) = browser.and_then(|b| b.main_frame()) else {
+        return false;
+    };
     let code = CefString::from(format!("window.scrollBy(0, {by})").as_str());
     frame.execute_java_script(Some(&code), None, 0);
     true
@@ -923,7 +953,9 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
             // A tab's colour is its first pane's; a tiled tab subdivides into one band per pane, each in
             // that pane's own colour, which is the same rule the console's surfaces follow (ADR-0006).
             let colour_of = |id: i32| {
-                COLOURS.with(|c| c.borrow().get(&id).cloned()).unwrap_or_default()
+                COLOURS
+                    .with(|c| c.borrow().get(&id).cloned())
+                    .unwrap_or_default()
             };
             let panes: Vec<Value> = tab
                 .panes
@@ -954,7 +986,8 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         })
         .collect();
     let mut geometry = serde_json::Map::new();
-    if let Ok(config) = serde_json::from_str::<Value>(&crate::ipc::daemon(r#"{"verb":"/config"}"#)) {
+    if let Ok(config) = serde_json::from_str::<Value>(&crate::ipc::daemon(r#"{"verb":"/config"}"#))
+    {
         let keys = config.get("config");
         for (key, into) in [
             ("stripWidth", "width"),

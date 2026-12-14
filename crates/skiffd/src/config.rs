@@ -150,7 +150,10 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
 /// The flat keys a KDL group spells, as (child name, key). The console's
 /// sections ARE these groups; `setting_reset` walks a section through this.
 pub fn group_keys(group: &str) -> Option<&'static [(&'static str, &'static str)]> {
-    GROUP_TABLES.iter().find(|(g, _)| *g == group).map(|(_, t)| *t)
+    GROUP_TABLES
+        .iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, t)| *t)
 }
 
 /// Settings the extension must never see: they change a launch, not a bar.
@@ -188,7 +191,6 @@ const FLOAT_KEYS: &[&str] = &[
 const BOOL_KEYS: &[&str] = &[
     "thumbnails",
     "hintTextUpper",
-
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
     "consoleRowTagPath",
@@ -245,18 +247,42 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
 /// One line of help under a label, for the keys where the name is not the whole
 /// story. Shown in small grey text; absent means the name speaks for itself.
 const HELP: &[(&str, &str)] = &[
-    ("statusFg", "auto = black or white, chosen from the bar's background"),
-    ("insertFg", "the address line's own pair, so it stays readable while typing"),
+    (
+        "statusFg",
+        "auto = black or white, chosen from the bar's background",
+    ),
+    (
+        "insertFg",
+        "the address line's own pair, so it stays readable while typing",
+    ),
     ("statusBlur", "0 turns the frost off"),
-    ("hintChars", "assigned in this order — the pool decides which keys are cheapest to type"),
+    (
+        "hintChars",
+        "assigned in this order — the pool decides which keys are cheapest to type",
+    ),
     ("hintOpacity", "0.3 glassier, 0.55 more body"),
-    ("hintBlur", "0 turns the frost off; hints have their own radius"),
+    (
+        "hintBlur",
+        "0 turns the frost off; hints have their own radius",
+    ),
     ("hintBorderWidth", "0 removes the ring entirely"),
-    ("pageOverlapPercent", "keep this much of the viewport when paging: 20 = 80% step"),
-    ("pageBreakColor", "amber reads on warm pages; a pale tint disappears"),
-    ("progressColors", "one flat colour at a time, walked left to right"),
+    (
+        "pageOverlapPercent",
+        "keep this much of the viewport when paging: 20 = 80% step",
+    ),
+    (
+        "pageBreakColor",
+        "amber reads on warm pages; a pale tint disappears",
+    ),
+    (
+        "progressColors",
+        "one flat colour at a time, walked left to right",
+    ),
     ("seqTimeout", "how long an opener waits for its second key"),
-    ("thumbWidth", "the capture is scaled to this; the page never is"),
+    (
+        "thumbWidth",
+        "the capture is scaled to this; the page never is",
+    ),
     ("indent", "page-tree indent per nesting level, in em"),
     ("thumbnails", "one webp per page, captured on open"),
     (
@@ -268,11 +294,22 @@ const HELP: &[(&str, &str)] = &[
         "a tag on a page's title line shows its whole path, not just its own name",
     ),
     ("hintTextUpper", "hint labels in capitals"),
-
-    ("stripWidth", "how thin the line is -- the indicator and the scrollbar are the same width"),
-    ("stripLength", "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar"),
-    ("stripInset", "the air between that strip and the window's edges -- one number for both"),
-    ("stripCorner", "round or square ends on the indicator; a one-line scrollbar has no cap"),
+    (
+        "stripWidth",
+        "how thin the line is -- the indicator and the scrollbar are the same width",
+    ),
+    (
+        "stripLength",
+        "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar",
+    ),
+    (
+        "stripInset",
+        "the air between that strip and the window's edges -- one number for both",
+    ),
+    (
+        "stripCorner",
+        "round or square ends on the indicator; a one-line scrollbar has no cap",
+    ),
 ];
 
 /// What control the console should draw for a key. The key decides the control,
@@ -844,7 +881,12 @@ mod tests {
                 && !COLOR_KEYS.contains(&k)
                 && !COLOR_LIST_KEYS.contains(&k)
             {
-                assert_eq!(control_of(k), "text", "{k} holds a string, drawn as {}", control_of(k));
+                assert_eq!(
+                    control_of(k),
+                    "text",
+                    "{k} holds a string, drawn as {}",
+                    control_of(k)
+                );
             }
         }
     }
@@ -1044,7 +1086,11 @@ scroll { stepLines 4 }
         // The alpha is part of the colour, not a second knob: 0.15 read as 0 would
         // erase the bar, and a separate opacity field used to overwrite this one.
         let dir = tempfile::tempdir().unwrap();
-        let default = write(dir.path(), "default.kdl", "status { bg \"oklch(0 0 0 / 0.15)\" }\n");
+        let default = write(
+            dir.path(),
+            "default.kdl",
+            "status { bg \"oklch(0 0 0 / 0.15)\" }\n",
+        );
         let user = write(dir.path(), "user.kdl", "");
         let cfg = load(&default, &user, &no_local()).unwrap();
         assert_eq!(cfg["statusBg"], json!("oklch(0 0 0 / 0.15)"));
@@ -1082,7 +1128,11 @@ scroll { stepLines 4 }
         // bare bool is v1-only, bare-identifier values are v2-only, and
         // v1-fallback retries the WHOLE document.
         let dir = tempfile::tempdir().unwrap();
-        let default = write(dir.path(), "default.kdl", "title {\n    thumbnails true\n}\n");
+        let default = write(
+            dir.path(),
+            "default.kdl",
+            "title {\n    thumbnails true\n}\n",
+        );
         let user = write(dir.path(), "user.kdl", "");
         let cfg = load(&default, &user, &no_local()).unwrap();
         assert_eq!(cfg["thumbnails"], json!(true));

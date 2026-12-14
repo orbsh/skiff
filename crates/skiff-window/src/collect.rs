@@ -78,7 +78,9 @@ thread_local! {
 /// Called from `on_context_initialized` when a collector job is waiting: start the hidden browser.
 pub fn start() -> bool {
     let Some((url, scripts)) = JOB.with(|slot| {
-        slot.borrow().as_ref().map(|job| (job.url.clone(), job.scripts))
+        slot.borrow()
+            .as_ref()
+            .map(|job| (job.url.clone(), job.scripts))
     }) else {
         return false;
     };
@@ -112,7 +114,9 @@ pub fn start() -> bool {
         None,
     );
     if created == 0 {
-        RESULT.with(|slot| *slot.borrow_mut() = Some(Err("browser_host_create_browser failed".into())));
+        RESULT.with(|slot| {
+            *slot.borrow_mut() = Some(Err("browser_host_create_browser failed".into()))
+        });
         quit_message_loop();
     } else {
         // A page that never finishes loading must not hang the daemon.
@@ -156,7 +160,12 @@ fn capture() -> Result<String, String> {
     let (out, size, title, frame) = JOB.with(|slot| {
         let job = slot.borrow();
         let job = job.as_ref().ok_or("no job")?;
-        Ok::<_, String>((job.out.clone(), job.size, job.title.clone(), job.frame.clone()))
+        Ok::<_, String>((
+            job.out.clone(),
+            job.size,
+            job.title.clone(),
+            job.frame.clone(),
+        ))
     })?;
     if frame.is_empty() {
         return Err("the page never painted".to_string());
@@ -236,7 +245,11 @@ fn finish(answer: Result<String, String>) {
         return;
     }
     RESULT.with(|slot| *slot.borrow_mut() = Some(answer));
-    let browser = JOB.with(|slot| slot.borrow_mut().as_mut().and_then(|job| job.browser.take()));
+    let browser = JOB.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|job| job.browser.take())
+    });
     match browser {
         Some(browser) => {
             if let Some(host) = browser.host() {

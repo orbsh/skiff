@@ -301,11 +301,7 @@ impl SkiffStore {
                 changed = true;
             }
         }
-        if changed {
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        if changed { Ok(true) } else { Ok(false) }
     }
 
     /// Sync one batch of CDP targetInfos into the pages table — the port
@@ -419,11 +415,7 @@ impl SkiffStore {
     /// reporting themselves as running: the panel draws open rows live and
     /// closed rows struck through, so a browser that died left its pages
     /// looking alive forever — with the title they were born with.
-    pub fn close_pages_of_instance(
-        &mut self,
-        instance_id: u32,
-        ts: u64,
-    ) -> StoreResult<bool> {
+    pub fn close_pages_of_instance(&mut self, instance_id: u32, ts: u64) -> StoreResult<bool> {
         let open = self.pages_of_instance(instance_id, true)?;
         let mut any = false;
         for (k, mut p) in open {
@@ -435,11 +427,7 @@ impl SkiffStore {
             self.touch_page(k.id);
             any = true;
         }
-        if any {
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        if any { Ok(true) } else { Ok(false) }
     }
 
     /// One CDP targetInfo -> pages row (the port of `page_upsert_by_target`).
@@ -591,12 +579,7 @@ impl SkiffStore {
     ///
     /// One row per url in the context: collecting what is already there says
     /// "I want this", not "another copy of it".
-    pub fn collect_page(
-        &mut self,
-        instance_id: u32,
-        url: &str,
-        ts: u64,
-    ) -> StoreResult<u64> {
+    pub fn collect_page(&mut self, instance_id: u32, url: &str, ts: u64) -> StoreResult<u64> {
         let rows = self.pages_of_instance(instance_id, false)?;
         if let Some((k, _)) = rows.iter().find(|(_, p)| p.url == url) {
             return Ok(k.id);

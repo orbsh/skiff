@@ -16,8 +16,8 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use skiffd::config;
-use skiffd::verbs::{ctx_name, Verbs};
 use skiffd::os::platform;
+use skiffd::verbs::{Verbs, ctx_name};
 
 /// The default layer, inside the binary. A daemon whose config depends on where its executable sits
 /// is a daemon that breaks the first time it is moved (or run through a symlink, or from a store
@@ -114,7 +114,11 @@ fn window(url: &str) -> Result<(), String> {
     // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
     // shared across threads or locked.
     let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
-    skiff_window::run(&cache, url, Box::new(move |request| verbs.borrow_mut().dispatch(request)))
+    skiff_window::run(
+        &cache,
+        url,
+        Box::new(move |request| verbs.borrow_mut().dispatch(request)),
+    )
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -168,10 +172,16 @@ fn open_store() -> Result<skiff_store::SkiffStore, String> {
 /// holder is a child that outlived its parent.
 #[allow(unsafe_code)]
 fn seal_store_fds(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else { return };
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+        return;
+    };
     for entry in entries.flatten() {
-        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
-        let Ok(target) = std::fs::read_link(entry.path()) else { continue };
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        let Ok(target) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
         if !target.starts_with(dir) {
             continue;
         }
@@ -189,7 +199,9 @@ fn check() -> Result<(), String> {
     }
 
     let cfg = load_config()?;
-    let keys = get(&cfg, &["keys"]).and_then(Value::as_object).map_or(0, |m| m.len());
+    let keys = get(&cfg, &["keys"])
+        .and_then(Value::as_object)
+        .map_or(0, |m| m.len());
     println!("config: {keys} keys bound");
     for (label, path) in [
         ("user", config::user_config_path()),
@@ -209,7 +221,11 @@ fn check() -> Result<(), String> {
 
 fn trim(s: &str, n: usize) -> String {
     let t: String = s.chars().take(n).collect();
-    if s.chars().count() > n { format!("{t}…") } else { t }
+    if s.chars().count() > n {
+        format!("{t}…")
+    } else {
+        t
+    }
 }
 
 fn run(socket: Option<&Path>) -> Result<(), String> {
@@ -229,7 +245,8 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         }
     }
     let mut verbs = Verbs::new(open_store()?, load_config()?, data_dir()?);
-    let listener = UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
+    let listener =
+        UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
     for conn in listener.incoming() {
         let mut s = conn.map_err(|e| e.to_string())?;
