@@ -122,10 +122,10 @@ default {
     // both move. They differ in length only: the scrollbar is as long as what it scrolls, in one
     // colour; the indicator's length is fixed, it is centred, and it grows both ways.
     strip {
-        width 6                          // px — both the indicator bar and the scrollbar
-        inset 4                          // px between that strip and the window's edge — both
-        length 120                       // px — the indicator bar; fixed, more tabs make thinner bands
-        corner "round"                   // round | square — the ends of both
+        width 3                          // px — one line, both the indicator and the scrollbar
+        inset 4                          // px between that line and the window's edge — both
+        length 120                       // px — the indicator; fixed, more tabs make thinner bands
+        corner "round"                   // round | square — the indicator's ends; a line has no cap
     }
 
     console {

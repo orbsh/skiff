@@ -237,7 +237,7 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("thumbWidth", 120.0, 1200.0, 10.0),
     ("thumbQuality", 0.0, 100.0, 1.0),
     ("indent", 0.0, 4.0, 0.1),
-    ("stripWidth", 2.0, 24.0, 1.0),
+    ("stripWidth", 1.0, 24.0, 1.0),
     ("stripInset", 0.0, 32.0, 1.0),
     ("stripLength", 24.0, 480.0, 4.0),
 ];
@@ -269,10 +269,10 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("hintTextUpper", "hint labels in capitals"),
 
-    ("stripWidth", "how thin the tab indicator is; the scrollbar's width is the same number"),
+    ("stripWidth", "how thin the line is -- the indicator and the scrollbar are the same width"),
     ("stripLength", "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar"),
     ("stripInset", "the air between that strip and the window's edges -- one number for both"),
-    ("stripCorner", "round or square ends: the same on the indicator bar and the scrollbar"),
+    ("stripCorner", "round or square ends on the indicator; a one-line scrollbar has no cap"),
 ];
 
 /// What control the console should draw for a key. The key decides the control,

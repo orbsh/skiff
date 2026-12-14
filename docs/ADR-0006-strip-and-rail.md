@@ -34,7 +34,7 @@ strip's model does not assume one view per tab forever.
 
 The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
 
-- width: the same as the scrollbar's — thin, 4–5 px by default, configurable;
+- width: the same as the scrollbar's — **one line**, 3 px by default, configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
   and both are that same width;
 - **one bar, fixed length** (configurable, default 120 px), vertically centred. Its interior is divided
@@ -42,10 +42,11 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - the bar never shrinks and never scrolls. More tabs means **thinner bands**, not a shorter bar: the
   indicator's job is to answer "how many, and which" at a glance, and a bar that changes length answers
   neither;
-- a hairline separates adjacent bands, and the whole bar carries one ring. Both exist because a band is
-  filled with the page's own colour and on the page you are looking at that colour *is* its
-  background — without the ring and the dividers, pale bands merge into the page and the indicator
-  disappears exactly where it matters;
+- every band carries a **one-pixel inset outline whose colour is chosen from the band**: dark edge on a
+  pale band, light edge on a dark one. That edge is what makes the indicator visible, because a band is
+  filled with the page's own colour and on the page you are looking at that colour *is* its background.
+  There is no ring around the bar itself: at three pixels a ring on the outside doubles the width of the
+  thing it is meant to frame;
 - **hovering a band shows its name**, not a picture: a five-pixel band cannot show a page, and the
   tooltip answers "which tab" precisely.
 
@@ -82,10 +83,12 @@ in from the edge by the same amount as the scrollbar does on the other side.
 ## The scrollbar is the same strip
 
 The scrollbar is drawn too (`scroll.js`), for the same reason and in the same place: the platform's own
-bar cannot be six pixels wide, cannot be inset, and its corners are not ours to shape. So the native one
-is removed — `display:none` on the pseudo-element is what actually takes it away in this engine, because
-`scrollbar-width` alone left a white track sitting exactly where the thumb belongs — and a `position:fixed`
-thumb is drawn against the viewport: length proportional to the content, one colour, no track.
+bar cannot be three pixels wide, cannot be inserted, and its corners are not ours to shape. So the native
+one is removed — `display:none` on the pseudo-element is what actually takes it away in this engine,
+because `scrollbar-width` alone left a white track sitting exactly where the line belongs — and a
+`position:fixed` line is drawn against the viewport: length proportional to the content, one colour, no
+track, **no caps and no border**. At three pixels a rounded end is a rounding nobody can see, and a border
+around a line is only a thicker line; `corner` is the indicator's key alone.
 
 It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.
 The differences are the two the numbers do not express: the scrollbar's length follows what it scrolls,
