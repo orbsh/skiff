@@ -9,20 +9,36 @@
 //!
 //! Which also retires an earlier idea: no winit. CEF Views already creates real OS windows, and a
 //! window we do not have to hand a handle to is a window CEF can own end to end.
+//!
+//! More than one window exists from the start (`S`, `Alt+s`, `/window_open`): each window carries its own
+//! `Rc<RefCell<Option<Window>>>` slot, so a title arriving on one client reaches the window that client
+//! belongs to. The process ends when the last one goes.
 
-use std::cell::RefCell;
-use std::sync::{Mutex, OnceLock};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use cef::*;
 
 use crate::panel;
 
-/// Set once by `run`, read on CEF's UI thread in `on_context_initialized`.
+/// Set once by `run`: the URL the first window opens.
 static URL: OnceLock<String> = OnceLock::new();
 
-fn url() -> &'static str {
-    URL.get().map(String::as_str).unwrap_or("about:blank")
-}
+/// Key flags as CEF defines them (`cef_event_flags_t`); the binding exposes no enum for these.
+const SHIFT_DOWN: u32 = 1 << 1;
+const ALT_DOWN: u32 = 1 << 3;
+
+/// Windows alive in this process. The last one closing ends the message loop.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// A hint session is open: the keys its labels use (`s`, `d`, …) belong to the page until it says
+/// otherwise. Cleared by `/hint_done`, by a new load, or by the next key that starts a session.
+static HINT_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
+type WindowSlot = Rc<RefCell<Option<Window>>>;
 
 /// A second owned reference to a CEF window.
 ///
@@ -37,13 +53,6 @@ fn retain(window: &Window) -> Window {
     cef::rc::ConvertReturnValue::wrap_result(raw)
 }
 
-/// The one window this slice opens, reachable from handlers that CEF gives only a `Browser`.
-///
-/// `DisplayHandler::on_title_change` is the case that forces it: the title arrives addressed to the
-/// browser, while `set_title` lives on the window, and CEF exposes no "window for this browser view"
-/// lookup. Cleared in `on_window_destroyed` so a late title cannot touch a dead window.
-static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
-
 wrap_keyboard_handler! {
     struct Keys;
 
@@ -57,23 +66,55 @@ wrap_keyboard_handler! {
         ) -> i32 {
             let Some(event) = event else { return 0 };
             // RAWKEYDOWN is the pre-IME press. Swallowing CHAR as well would eat the key entirely.
-            if event.type_ != KeyEventType::RAWKEYDOWN || event.modifiers != 0 {
+            if event.type_ != KeyEventType::RAWKEYDOWN {
                 return 0;
             }
-            // Returns 1 for keys skiff owns: the page never sees them.
-            match event.character as u8 {
+            let alt = event.modifiers & ALT_DOWN != 0;
+            // Ctrl and Meta stay the page's (and the compositor's); Alt is ours because swarm mode needs a
+            // second way to say "new window".
+            if event.modifiers & !(ALT_DOWN | SHIFT_DOWN) != 0 {
+                return 0;
+            }
+            // While hints are up, their labels are the page's to read: `s`, `d` and `e` would otherwise
+            // never reach the listener that is choosing a link.
+            if HINT_OPEN.load(Ordering::Relaxed) {
+                return 0;
+            }
+            let key = event.character as u8;
+            match key {
+                // New window: the shift form, and Alt as the compositor-friendly spelling of it.
+                b'S' | b'O' => i32::from(hint(browser, true)),
+                b's' | b'o' if alt => i32::from(hint(browser, true)),
+                b'a' | b'A' => 0,
+                b's' | b'o' => i32::from(hint(browser, false)),
                 b'z' => i32::from(close(browser)),
                 b'e' => i32::from(scroll(browser, -SCROLL)),
                 b'd' => i32::from(scroll(browser, SCROLL)),
-                // The address bar has no UI yet; the key is claimed so muscle memory is trained once.
-                b'a' => {
-                    println!("a: address bar not built yet");
-                    1
-                }
                 _ => 0,
             }
         }
     }
+}
+
+/// Start a hint session in the page. The script itself is installed with the page's context
+/// (`ipc::HINTS`), so this is one call, and the page's own keys can read the labels.
+fn hint(browser: Option<&mut Browser>, new_window: bool) -> bool {
+    let Some(frame) = browser.and_then(|b| b.main_frame()) else { return false };
+    HINT_OPEN.store(true, Ordering::Relaxed);
+    let mode = if new_window { "new" } else { "here" };
+    let code = CefString::from(format!("window.__skiff_hint && window.__skiff_hint({mode:?})").as_str());
+    frame.execute_java_script(Some(&code), None, 0);
+    true
+}
+
+/// The page says its hint session ended (a link was taken, or Escape).
+pub fn hint_done() {
+    HINT_OPEN.store(false, Ordering::Relaxed);
+}
+
+/// The page asked for another window (a hint taken in "new" mode).
+pub fn open_window_at(url: &str) {
+    open_window(url);
 }
 
 /// The page shown when a load fails, as a `data:` URL so it needs no scheme handler yet.
@@ -121,11 +162,13 @@ fn scroll(browser: Option<&mut Browser>, by: i32) -> bool {
 }
 
 wrap_display_handler! {
-    struct Chrome;
+    struct Chrome {
+        window: WindowSlot,
+    }
 
     impl DisplayHandler {
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
-            if let (Some(title), Some(window)) = (title, WINDOW.lock().unwrap().as_ref()) {
+            if let (Some(title), Some(window)) = (title, self.window.borrow().as_ref()) {
                 window.set_title(Some(title));
             }
         }
@@ -139,6 +182,16 @@ wrap_load_handler! {
     struct Page;
 
     impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            // A hint session cannot outlive the page it was drawn on.
+            HINT_OPEN.store(false, Ordering::Relaxed);
+        }
+
         fn on_load_error(
             &self,
             _browser: Option<&mut Browser>,
@@ -165,21 +218,25 @@ wrap_life_span_handler! {
 
     impl LifeSpanHandler {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            // One window for now: when its browser goes, the process has nothing left to do.
-            quit_message_loop();
+            // The last window closing is the process having nothing left to do.
+            if LIVE.fetch_sub(1, Ordering::SeqCst) == 1 {
+                quit_message_loop();
+            }
         }
     }
 }
 
 wrap_client! {
-    struct SkiffClient;
+    struct SkiffClient {
+        window: WindowSlot,
+    }
 
     impl Client {
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(Keys::new())
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Chrome::new())
+            Some(Chrome::new(self.window.clone()))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(Page::new())
@@ -210,6 +267,8 @@ wrap_browser_view_delegate! {
 wrap_window_delegate! {
     struct SkiffWindow {
         browser_view: RefCell<Option<BrowserView>>,
+        window: WindowSlot,
+        registered: Cell<bool>,
     }
 
     impl ViewDelegate {
@@ -238,10 +297,9 @@ wrap_window_delegate! {
             1
         }
 
-
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window.as_ref() {
-                *WINDOW.lock().unwrap() = Some(retain(window));
+                *self.window.borrow_mut() = Some(retain(window));
             }
             let browser_view = self.browser_view.borrow();
             let (Some(window), Some(browser_view)) = (window, browser_view.as_ref()) else {
@@ -250,10 +308,13 @@ wrap_window_delegate! {
             let mut view = View::from(browser_view);
             window.add_child_view(Some(&mut view));
             window.show();
+            if !self.registered.replace(true) {
+                LIVE.fetch_add(1, Ordering::SeqCst);
+            }
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            *WINDOW.lock().unwrap() = None;
+            *self.window.borrow_mut() = None;
             *self.browser_view.borrow_mut() = None;
         }
 
@@ -314,7 +375,8 @@ wrap_browser_process_handler! {
             let scheme = CefString::from(panel::SCHEME);
             register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
 
-            open_window();
+            let url = URL.get().map(String::as_str).unwrap_or("about:blank").to_string();
+            open_window(&url);
         }
     }
 }
@@ -324,9 +386,11 @@ pub fn app() -> App {
     SkiffApp::new()
 }
 
-fn open_window() {
-    let mut client = SkiffClient::new();
-    let url = CefString::from(url());
+/// One window showing `target`. Called on CEF's UI thread, which is where a browser may be created.
+pub fn open_window(target: &str) {
+    let slot: WindowSlot = Rc::new(RefCell::new(None));
+    let mut client = SkiffClient::new(slot.clone());
+    let url = CefString::from(target);
     let settings = BrowserSettings::default();
 
     let mut view_delegate = SkiffBrowserView::new();
@@ -339,7 +403,8 @@ fn open_window() {
         Some(&mut view_delegate),
     );
 
-    let mut window_delegate = SkiffWindow::new(RefCell::new(browser_view));
+    let mut window_delegate =
+        SkiffWindow::new(RefCell::new(browser_view), slot, Cell::new(false));
     window_create_top_level(Some(&mut window_delegate));
 }
 

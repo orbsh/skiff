@@ -131,7 +131,31 @@ fn socket_path(cfg: &Value, given: Option<&Path>) -> Result<PathBuf, String> {
 
 fn open_store() -> Result<skiff_store::SkiffStore, String> {
     let dir = data_dir()?.join("store");
-    skiff_store::SkiffStore::open(&dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))
+    let store = skiff_store::SkiffStore::open(&dir)
+        .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
+    seal_store_fds(&dir);
+    Ok(store)
+}
+
+/// Close the store's descriptors across `exec`.
+///
+/// CEF creates its helper processes by forking this one and exec'ing itself. A fork copies every open
+/// descriptor, and only `FD_CLOEXEC` keeps it from surviving the exec — which fjall does not set. The
+/// copies then hold the store's lock with no browser left to release it: the next `skiffd` is told
+/// `FjallError: Locked` by a process nobody started, and nothing in `ps` looks guilty because the
+/// holder is a child that outlived its parent.
+#[allow(unsafe_code)]
+fn seal_store_fds(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else { return };
+    for entry in entries.flatten() {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
+        let Ok(target) = std::fs::read_link(entry.path()) else { continue };
+        if !target.starts_with(dir) {
+            continue;
+        }
+        // SAFETY: `fd` is this process's own descriptor and the flag change cannot fail destructively.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
 }
 
 fn check() -> Result<(), String> {

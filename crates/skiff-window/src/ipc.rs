@@ -40,9 +40,33 @@ thread_local! {
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
+/// The hint script, compiled in. It is installed in every page context together with `__skiff_invoke`,
+/// because the hints need that function to ask for a window and to report that the session ended.
+pub const HINTS: &str = include_str!("hint.js");
+
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
     INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
+}
+
+/// Verbs the browser process must answer itself: a page cannot make a window, and only the browser
+/// knows when a hint session is over. Everything else goes to skiffd's dispatcher.
+///
+/// `None` means "not mine" — the request carries on to `answer`.
+fn browser_command(request: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(request).ok()?;
+    match value.get("verb")?.as_str()? {
+        "/hint_done" => {
+            crate::app::hint_done();
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        "/window_open" => {
+            let url = value.get("url")?.as_str()?;
+            crate::app::open_window_at(url);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        _ => None,
+    }
 }
 
 fn answer(request: &str) -> String {
@@ -145,6 +169,9 @@ wrap_render_process_handler! {
                     return;
             };
             global.set_value_bykey(Some(&name), Some(&mut function), cef::sys::cef_v8_propertyattribute_t::V8_PROPERTY_ATTRIBUTE_NONE.into());
+            // Hints live with the page: installed once per context, not re-parsed on every keypress.
+            let hints = CefString::from(HINTS);
+            frame.execute_java_script(Some(&hints), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }
@@ -191,7 +218,7 @@ pub fn received(
     let Some(args) = message.argument_list() else { return 1 };
     let id = args.int(0);
     let request = userfree_to_string(&args.string(1));
-    let reply = answer(&request);
+    let reply = browser_command(&request).unwrap_or_else(|| answer(&request));
     let script = format!(
         "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",
         js_literal(&reply)
