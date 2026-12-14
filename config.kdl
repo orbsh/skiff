@@ -117,11 +117,15 @@ default {
         textUpper false                  // hint label text in capitals (a / sd / jk → A / SD / JK)
     }
 
-    // The console's own rail: the strip of surface names down one edge. Its two
-    // switches are its own group because they are the chrome, not the page.
-    rail {
-        upper true                       // labels in capitals (page / tag / hook …)
-        right false                      // on the right edge — its labels then read downward
+    // The gutter. The page indicator and the scrollbar are one strip seen twice, so their width, the
+    // air between them and the window's edges, and their end shape are one place — change it here and
+    // both move. They differ in length only: the scrollbar is as long as what it scrolls, in one
+    // colour; the indicator's length is fixed, it is centred, and it grows both ways.
+    strip {
+        width 6                          // px — both the indicator bar and the scrollbar
+        inset 4                          // px between that strip and the window's edge — both
+        length 120                       // px — the indicator bar; fixed, more tabs make thinner bands
+        corner "round"                   // round | square — the ends of both
     }
 
     console {

@@ -696,6 +696,62 @@ pub fn App() -> impl IntoView {
         keys.forget(); // one page, one listener
     }
 
+    // The console's surfaces, published to the rail: name, colour, and the one that is current.
+    // Seven bands need seven colours, and they are the console's own identity, so they are declared
+    // here rather than guessed at by the rail.
+    {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            const BANDS: [(&str, &str); 7] = [
+                ("page", "#7f8fa6"),
+                (tag::VIEW, "#8f7fbf"),
+                (hook::VIEW, "#5f9ea0"),
+                (adblock::VIEW, "#c0885f"),
+                (event::VIEW, "#6f9f6f"),
+                (extractor::VIEW, "#b06f8f"),
+                (setting::VIEW, "#8a919b"),
+            ];
+            if let Some(win) = web_sys::window() {
+                let bands = js_sys::Array::new();
+                for (name, colour) in BANDS {
+                    let band = js_sys::Object::new();
+                    let _ = js_sys::Reflect::set(&band, &"name".into(), &wasm_bindgen::JsValue::from_str(name));
+                    let _ = js_sys::Reflect::set(&band, &"colour".into(), &wasm_bindgen::JsValue::from_str(colour));
+                    bands.push(&band);
+                }
+                let _ = js_sys::Reflect::set(&win, &"__skiff_sections".into(), &bands);
+
+                let set_v = set_view;
+                let on_pick = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(move |name: wasm_bindgen::JsValue| {
+                    if let Some(name) = name.as_string() {
+                        set_v.set(name);
+                    }
+                });
+                let _ = js_sys::Reflect::set(&win, &"__skiff_set_view".into(), on_pick.as_ref());
+                on_pick.forget(); // one page, one handler
+
+                let view_now = view;
+                Effect::new(move |_| {
+                    let current = view_now.get();
+                    let Some(win) = web_sys::window() else { return };
+                    let _ = js_sys::Reflect::set(
+                        &win,
+                        &"__skiff_view".into(),
+                        &wasm_bindgen::JsValue::from_str(&current),
+                    );
+                    // The rail polls too; this is the fast path that moves the bright band at once.
+                    let poke = js_sys::Reflect::get(&win, &"__skiff_rail_poke".into());
+                    if let Ok(poke) = poke {
+                        if let Some(poke) = poke.dyn_ref::<js_sys::Function>() {
+                            let _ = poke.call0(&wasm_bindgen::JsValue::NULL);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     // ---- load path ----
     // /forest: shaped tree + contexts + current in one round trip; the
     // derived indexes (JS indexTagTree's byId/allLeaves/rankRoots
@@ -852,9 +908,6 @@ pub fn App() -> impl IntoView {
         ui.theme.apply();
         chip_leaf.set(!ui.tag_path_full);
         row_leaf.set(!ui.row_tag_path_full);
-        // config.kdl `rail.upper` / `rail.right`: keywords on the root, the stylesheet reads them
-        http::apply_side_case(ui.upper);
-        http::apply_rail_side(ui.right);
     });
 
     // ---- derived page tree ----
@@ -1133,28 +1186,14 @@ pub fn App() -> impl IntoView {
         hover_end,
     };
 
-    // header: one row. The surface switch, the tree's own controls (context
-    // select, sort toggle, count) and the filter chips share the line — the
-    // chips used to get a row of their own, which is a whole line of a
+    // header: one row. The tree's own controls (context select, sort toggle, count) and the filter
+    // chips share the line — the chips used to get a row of their own, which is a whole line of a
     // 16px-tall bar spent on nothing.
-    // The surface switch is a left sidebar: three words that never change, so
-    // they cost a column instead of a row of the working area. Their text runs
-    // bottom-to-top (`vertical-lr` turned 180°) — the direction a sheet fed
-    // into a printer reads, not the one a book spine does.
-    let side = view! {
-        <nav class="side">
-            <ViewTab name="page" label="page" view=view set_view=set_view />
-            <ViewTab name=tag::VIEW label="tag" view=view set_view=set_view />
-            <ViewTab name=hook::VIEW label="hook" view=view set_view=set_view />
-            <ViewTab name=adblock::VIEW label="adblock" view=view set_view=set_view />
-            <ViewTab name=event::VIEW label="event" view=view set_view=set_view />
-            // one table per page: adblock has its own, export has this one, and
-            // settings — the presentation half of config.kdl — sits last
-            <ViewTab name=extractor::VIEW label="extractor" view=view set_view=set_view />
-            <ViewTab name=setting::VIEW label="setting" view=view set_view=set_view />
-        </nav>
-    };
-
+    //
+    // The surface switch is NOT here: the console's surfaces are bands in the window's indicator bar,
+    // which the rail draws, because a page is the only surface CEF lets us paint on (ADR-0006). The
+    // page publishes what it can be (`__skiff_sections`) and takes the click back
+    // (`__skiff_set_view`); the rail is injected into this same page, so no IPC is involved.
     // the filter row belongs to the tree; the other two surfaces carry
     // their own header inside their view, so an empty strip here would be
     // a border with nothing under it
@@ -1941,7 +1980,6 @@ pub fn App() -> impl IntoView {
             // stopped by the menu's own handler
             set_menu.set(None);
         }>
-            {side}
             <div class="col">
                 {hdr}
                 {main}

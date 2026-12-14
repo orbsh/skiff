@@ -53,6 +53,20 @@ pub const COLOUR: &str = include_str!("colour.js");
 /// The strip itself, drawn by the page it belongs to.
 pub const RAIL: &str = include_str!("rail.js");
 
+/// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
+pub const CHANNEL: &str = r#"
+(() => {
+  if (window.__skiff_on_answer) return
+  const listeners = []
+  window.__skiff_on_answer = (listener) => { listeners.push(listener) }
+  window.__skiff_resolve = (id, payload) => {
+    for (const listener of listeners) {
+      try { listener(id, payload) } catch (e) { /* one consumer's bug is not another's */ }
+    }
+  }
+})()
+"#;
+
 /// A collector renders a page nobody looks at: the hints, the omnibar, the rail and the colour probe
 /// are all chrome for a reader, so a collect run installs none of them.
 static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -227,6 +241,13 @@ wrap_render_process_handler! {
             if COLLECTING.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
+            // The channel's delivery half, installed before any page script runs. It is a registry
+            // rather than a single function because more than one consumer lives in a page: the
+            // console parks its own promises, the rail parks its own, and whichever of them assigns
+            // `window.__skiff_resolve` last would otherwise own every answer. A page that wants
+            // answers registers with `__skiff_on_answer`.
+            let prelude = CefString::from(CHANNEL);
+            frame.execute_java_script(Some(&prelude), None, 0);
             // Hints live with the page: installed once per context, not re-parsed on every keypress.
             let hints = CefString::from(HINTS);
             frame.execute_java_script(Some(&hints), None, 0);

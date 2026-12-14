@@ -32,6 +32,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         "strip",
         &[
             ("width", "stripWidth"),
+            ("inset", "stripInset"),
             ("length", "stripLength"),
             ("corner", "stripCorner"),
         ],
@@ -72,7 +73,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         // The panel's rail: the strip of surface names down one edge. It is its own
         // group — two switches about the chrome, nothing a page ever sees.
         "rail",
-        &[("upper", "railUpper"), ("right", "railRight")],
+        &[],
     ),
     (
         // The console's own theme: the page it draws itself on. Colours only —
@@ -170,6 +171,7 @@ const INT_KEYS: &[&str] = &[
     "thumbQuality",
     "seqTimeout",
     "stripWidth",
+    "stripInset",
     "stripLength",
 ];
 
@@ -186,8 +188,7 @@ const FLOAT_KEYS: &[&str] = &[
 const BOOL_KEYS: &[&str] = &[
     "thumbnails",
     "hintTextUpper",
-    "railUpper",
-    "railRight",
+
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
     "consoleRowTagPath",
@@ -236,7 +237,8 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("thumbWidth", 120.0, 1200.0, 10.0),
     ("thumbQuality", 0.0, 100.0, 1.0),
     ("indent", 0.0, 4.0, 0.1),
-    ("stripWidth", 2.0, 16.0, 1.0),
+    ("stripWidth", 2.0, 24.0, 1.0),
+    ("stripInset", 0.0, 32.0, 1.0),
     ("stripLength", 24.0, 480.0, 4.0),
 ];
 
@@ -266,11 +268,11 @@ const HELP: &[(&str, &str)] = &[
         "a tag on a page's title line shows its whole path, not just its own name",
     ),
     ("hintTextUpper", "hint labels in capitals"),
-    ("railUpper", "the console's rail in capitals"),
-    ("railRight", "the rail on the right edge, reading downward"),
+
     ("stripWidth", "how thin the tab indicator is; the scrollbar's width is the same number"),
     ("stripLength", "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar"),
-    ("stripCorner", "round or square ends on the indicator bar and the scrollbar"),
+    ("stripInset", "the air between that strip and the window's edges -- one number for both"),
+    ("stripCorner", "round or square ends: the same on the indicator bar and the scrollbar"),
 ];
 
 /// What control the console should draw for a key. The key decides the control,

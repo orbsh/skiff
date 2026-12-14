@@ -56,16 +56,28 @@ recognises, and the tile is what the cursor is over. That thumbnail is not a liv
 has no pixels to grab (ADR-0007), so it is a collected render of the page, which means hovering a tile
 costs one capture the first time and nothing after.
 
-The console is not a special case in any of this. Its pages open as ordinary tabs and share the one bar
-like every other tab; the console's own rotated `PAGE/TAG/HOOK/…` column is a page-level navigation, not
-a window-level indicator, and the bar does not try to replace it.
+**A tab's own surfaces subdivide its band.** The console used to carry a rotated column of words down
+one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`); that column is gone. The
+page publishes what it can be — name and colour, seven of them — and the rail divides the console's band
+into seven sub-bands, the current one bright, the rest dimmed. Hovering names the surface, lowercase,
+because those words have always been lowercase. A click sets the surface: the rail is injected into the
+console's own page, so the click is a call in that page, not a message.
+
+The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
+from, so it has to be legible at six pixels. It is, one band per surface, and the alternative — one
+column of words per window — was costing a column of the working area for seven fixed words.
 
 Both the rail segments and the scrollbar may be **rounded or square**, configured independently
 (`corner = round | square`, or a radius per surface). This is a taste knob, not a semantic one: the
 layout does not change with it.
 
-The numbers are config keys, in the `strip` group: `width`, `length`, `corner`. The rail reads them
-from the daemon's config when it draws; the defaults above are what it uses when a key is absent.
+The numbers are config keys, in the `strip` group: `width` (6), `inset` (4), `length` (120), `corner`
+(`round` | `square`). The first two and the last are the **gutter** -- indicator and scrollbar are one
+strip seen twice, so they share width, the air between the strip and the window's edges, and end shape;
+only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+
+`inset` exists because a strip glued to the window edge reads as a frame, not as a control: the bar sits
+in from the edge by the same amount as the scrollbar does on the other side.
 
 ### Drawn by the page, not by the window
 

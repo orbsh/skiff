@@ -36,17 +36,6 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* Zero padding, and that is the exception the rule allows: a tab's background has to
    reach the column's edge (a 2px inset of rail colour read as a false separator — see
    the seam note above). */
-.side { display: flex; flex-direction: column; align-items: stretch; gap: 1px; padding: 0;
-        background: var(--bg); flex: 0 0 auto; order: var(--side-order, 0); }
-/* the rail is a strip of labels, not a column of buttons: at 4px of side padding
-   the rotated text still has room to breathe, and 16px of rail width goes back
-   to the list it is a rail for (measured: 45px -> 29px). */
-.side .b { padding: 3px 2px; border: none; border-radius: 0; background: var(--chip); text-align: center; }
-/* The rail's case is configuration, not a decision: `hint.upper` writes one keyword
-   onto the root and the labels follow (a vertical run of capitals needs the 12px
-   band of the rail, which is why they are small and loose). */
-.side .b.v { writing-mode: var(--side-wm, vertical-lr); transform: var(--side-rot, rotate(180deg));
-              text-transform: var(--side-tt, none); }
 .col { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
 
 /* ---- the header bar: one shape for every surface ----
@@ -434,9 +423,6 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    tried and rejected: a full-height strip of --line pulled the eye off the list
    it is a rail for. */
 .b.v { color: var(--muted); }
-.side .b.v.on { background: var(--bg); color: var(--sel); font-weight: 600; }
-.side .b.v:hover { background: var(--panel); }
-
 /* ---- view header (count + filter chips) + error line ---- */
 /* each log surface's own controls: it is the first child of the scrolling
    area, so it sticks to the top edge instead of scrolling away with the rows */

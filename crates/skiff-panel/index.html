@@ -15,12 +15,14 @@
       (() => {
         const pending = new Map()
         let seq = 0
-        window.__skiff_resolve = (id, payload) => {
+        // The channel's registry: the renderer installs `__skiff_on_answer`, and registering leaves
+        // the other consumers in this page (the rail) their own answers.
+        window.__skiff_on_answer((id, payload) => {
           const settle = pending.get(id)
           if (!settle) return
           pending.delete(id)
           settle(JSON.stringify(payload))
-        }
+        })
         window.__skiff_request = (request) =>
           new Promise((resolve, reject) => {
             if (typeof window.__skiff_invoke !== 'function') {

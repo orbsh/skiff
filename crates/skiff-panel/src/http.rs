@@ -29,10 +29,6 @@ pub struct Ui {
     pub thumbnails: bool,
     /// one nesting level of the page tree, in em
     pub indent: f64,
-    /// the side rail's labels in capitals (config.kdl `rail.upper`)
-    pub upper: bool,
-    /// the rail on the right edge instead of the left (config.kdl `rail.right`)
-    pub right: bool,
     /// the console's own colours (config.kdl `console { }`)
     pub theme: Theme,
     /// a tag names itself by its whole path (config.kdl `actions.tagPath`);
@@ -100,14 +96,6 @@ const THEME_VARS: &[(&str, &str)] = &[
 /// back to the file — the property is removed, so the stylesheet's own palette
 /// answers again instead of a stale inline value.
 pub fn apply_theme_push(patch: &serde_json::Map<String, serde_json::Value>) {
-    // One key in this push is not a colour. The rail's case sets a keyword on the
-    // root, and `false`/`null` both mean the file's answer — the stylesheet's `none`.
-    if let Some(v) = patch.get("railUpper") {
-        apply_side_case(v.as_bool().unwrap_or(false));
-    }
-    if let Some(v) = patch.get("railRight") {
-        apply_rail_side(v.as_bool().unwrap_or(false));
-    }
     let Some(root) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.document_element())
@@ -162,28 +150,11 @@ fn root_prop(name: &str, value: Option<&str>) {
     }
 }
 
-/// The side rail in capitals (`hint.upper`). One keyword on the root; the stylesheet
-/// owns the shape — `.side .b.v` reads `var(--side-tt, none)`.
-pub fn apply_side_case(on: bool) {
-    root_prop("--side-tt", on.then_some("uppercase"));
-}
-
-/// The rail's edge (`hint.right`). Two things move with it, and neither is taste: the
-/// flex order puts the strip after the column, and the glyph rotation follows the side
-/// — a right rail reads downward (clockwise), a left one upward (counter-clockwise).
-pub fn apply_rail_side(right: bool) {
-    root_prop("--side-order", right.then_some("1"));
-    root_prop("--side-wm", right.then_some("vertical-rl"));
-    root_prop("--side-rot", right.then_some("none"));
-}
-
 impl Default for Ui {
     fn default() -> Self {
         Ui {
             thumbnails: false,
             indent: 1.4,
-            upper: true,
-            right: false,
             theme: Theme::default(),
             // the short name: a strip of `situation::work` chips is a paragraph
             tag_path_full: false,
@@ -199,10 +170,6 @@ pub async fn ui() -> Ui {
         thumbnails: bool,
         #[serde(default = "default_indent")]
         indent: f64,
-        #[serde(default)]
-        railUpper: bool,
-        #[serde(default)]
-        railRight: bool,
         #[serde(default)]
         consoleBg: String,
         #[serde(default)]
@@ -254,8 +221,7 @@ pub async fn ui() -> Ui {
         .map(|w| Ui {
             thumbnails: w.config.thumbnails,
             indent: w.config.indent,
-            upper: w.config.railUpper,
-            right: w.config.railRight,
+
             tag_path_full: wants_full_path(Some(&w.config.consoleTagPath)),
             row_tag_path_full: wants_full_path(Some(&w.config.consoleRowTagPath)),
             theme: Theme {
