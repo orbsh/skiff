@@ -42,6 +42,9 @@ CLI and talks to it over a local socket. Why the windows are not a separate serv
 - `docs/ADR-0001-own-the-renderer.md` — CEF in-process, and what it costs.
 - `docs/ADR-0002-one-process.md` — why the daemon is the process and the main window is not the service.
 - `docs/ADR-0003-window-modes.md` — swarm / integrated / mixed, and the hint matrix.
+- `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one
+  handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP
+  notifies, the store carries standing policy).
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 
 ## Status

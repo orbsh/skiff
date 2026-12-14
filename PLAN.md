@@ -43,8 +43,11 @@
 判据：一个 CGI 扩展能拦导航（allow/deny/redirect 三态都验）；页面文本能喂给外部脚本；`compose` 的 verbs 与 mudra 一致（`/open`、`/brief`、`/exec_js` 形态）。
 
 - [ ] `OnBeforeBrowse` → induction 子进程的 `skiff:before_navigate`，200ms 预算，失败放行
+- [ ] 两载体一词汇：stdio（决策，可答）/ http（通知，答不读），`config.kdl` 一张注册表（ADR-0004）
 - [ ] 页面文本出口：`CefFrame::GetSource` / 注入提取 → 管道喂 runner（AI 摘要、brief）
-- [ ] 本地 HTTP/WS 面：`/open`、`/brief`、`/exec_js`、事件流（page_open/page_close/tag_set）
+- [ ] 对外面：一张处理表两个监听——`$XDG_RUNTIME_DIR/skiffd.sock`（CLI 与本地程序）与可关的
+      `127.0.0.1:<port>` HTTP/JSON（事件流走 WS 升级）；动词 `/open`、`/brief`、`/exec_js` 两边同一实现
+      （ADR-0004）
 - [ ] store 的 AdRule（ns 10）→ `OnBeforeResourceLoad` 内存匹配并 `RV_CANCEL`
 - [ ] `rbw` 填密：按键 → 取当前 host 凭证 → 注入密码框
 
