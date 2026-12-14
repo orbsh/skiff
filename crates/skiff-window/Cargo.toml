@@ -15,8 +15,10 @@ cef = "158.1.0"
 rust-embed = { version = "8", features = ["include-exclude"] }
 # Answers are JSON on the wire (and string literals in the injected script).
 serde_json.workspace = true
-# Thumbnails: the collector's frames are RGBA, and a PNG is what the store keeps.
-png = "0.17"
+# Thumbnails: the collector's frames are RGBA. WebP is what the store keeps — a thumbnail's job is
+# bytes-per-look, and a lossy WebP is a fifth of the PNG. `libwebp-sys2` vendors the C sources, so the
+# dev shell needs a C compiler (it has clang) and not a system libwebp.
+webp = "0.3"
 
 [lints]
 workspace = true

@@ -53,6 +53,15 @@ pub const COLOUR: &str = include_str!("colour.js");
 /// The strip itself, drawn by the page it belongs to.
 pub const RAIL: &str = include_str!("rail.js");
 
+/// A collector renders a page nobody looks at: the hints, the omnibar, the rail and the colour probe
+/// are all chrome for a reader, so a collect run installs none of them.
+static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set before CEF starts; read by every renderer context.
+pub fn set_collecting(on: bool) {
+    COLLECTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
     INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
@@ -215,6 +224,9 @@ wrap_render_process_handler! {
                     return;
             };
             global.set_value_bykey(Some(&name), Some(&mut function), cef::sys::cef_v8_propertyattribute_t::V8_PROPERTY_ATTRIBUTE_NONE.into());
+            if COLLECTING.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             // Hints live with the page: installed once per context, not re-parsed on every keypress.
             let hints = CefString::from(HINTS);
             frame.execute_java_script(Some(&hints), None, 0);

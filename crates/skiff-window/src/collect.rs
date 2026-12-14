@@ -56,6 +56,8 @@ pub fn run(cache_dir: &std::path::Path, url: &str, out: &std::path::Path) -> Res
             done: false,
         });
     });
+    // Before CEF starts: a collector renders no chrome, so no page script is installed in its context.
+    crate::ipc::set_collecting(true);
     crate::boot_windowless(cache_dir)?;
     // The loop has ended; whatever the collector wrote is the answer.
     let answer = RESULT.with(|slot| slot.borrow_mut().take());
@@ -144,7 +146,7 @@ fn capture() -> Result<String, String> {
         return Err("the page never painted".to_string());
     }
     let colour = dominant(&frame);
-    write_png(&out, size.0, size.1, &frame)?;
+    write_webp(&out, size.0, size.1, &frame)?;
     Ok(serde_json::json!({
         "ok": true,
         "title": title,
@@ -191,21 +193,17 @@ fn dominant(rgba: &[u8]) -> String {
     }
 }
 
-fn write_png(path: &std::path::Path, width: i32, height: i32, rgba: &[u8]) -> Result<(), String> {
+/// A thumbnail's job is bytes per look: lossy WebP at 80, which is a fifth of what the same frame
+/// costs as PNG and indistinguishable at strip size.
+const THUMB_QUALITY: f32 = 80.0;
+
+fn write_webp(path: &std::path::Path, width: i32, height: i32, rgba: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let writer = std::io::BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, width as u32, height as u32);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    // The frame is the size we asked for; a PNG that is 1.15 MB of raw bytes is not a thumbnail, so
-    // the encoder is asked to work a little.
-    encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(rgba).map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
+    let encoder = webp::Encoder::from_rgba(rgba, width as u32, height as u32);
+    let encoded = encoder.encode(THUMB_QUALITY);
+    std::fs::write(path, &*encoded).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())
 }
 

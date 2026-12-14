@@ -37,21 +37,35 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - width: the same as the scrollbar's — thin, 4–5 px by default, configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
   and both are that same width;
-- segments are vertically centred, each 1–2 rem tall (configurable), separated by a gap equal to the
-  scrollbar's width (4–5 px);
-- when the vertical room runs out — by default the middle two thirds of the height — the segments
-  shrink to fit rather than overflow or scroll;
-- hovering a segment shows a **thumbnail** of that page: the rail is deliberately weakened to an
-  indicator, so the thumbnail is where a tab becomes recognisable;
-- each page supplies a **dominant colour**, and that colour is its segment.
+- **one bar, fixed length** (configurable, default 120 px), vertically centred. Its interior is divided
+  into **bands**, one per tab, each in its page's own colour;
+- the bar never shrinks and never scrolls. More tabs means **thinner bands**, not a shorter bar: the
+  indicator's job is to answer "how many, and which" at a glance, and a bar that changes length answers
+  neither;
+- a hairline separates adjacent bands, and the whole bar carries one ring. Both exist because a band is
+  filled with the page's own colour and on the page you are looking at that colour *is* its
+  background — without the ring and the dividers, pale bands merge into the page and the indicator
+  disappears exactly where it matters;
+- **hovering a band shows its name**, not a picture: a five-pixel band cannot show a page, and the
+  tooltip answers "which tab" precisely.
+
+A tab that holds several **tiled pages** uses the same bar: its band subdivides into sub-bands, one per
+tile, each in that tile's theme colour, still without shrinking. Hovering there shows a thumbnail of the
+**whole window** together with the title of the tile under the cursor — the window is the unit a reader
+recognises, and the tile is what the cursor is over. That thumbnail is not a live grab: a native window
+has no pixels to grab (ADR-0007), so it is a collected render of the page, which means hovering a tile
+costs one capture the first time and nothing after.
+
+The console is not a special case in any of this. Its pages open as ordinary tabs and share the one bar
+like every other tab; the console's own rotated `PAGE/TAG/HOOK/…` column is a page-level navigation, not
+a window-level indicator, and the bar does not try to replace it.
 
 Both the rail segments and the scrollbar may be **rounded or square**, configured independently
 (`corner = round | square`, or a radius per surface). This is a taste knob, not a semantic one: the
 layout does not change with it.
 
-The four numbers are config keys, in the `strip` group: `width`, `segment`, `gap`, `corner`. The rail
-reads them from the daemon's config when it draws; the defaults above are what it uses when a key is
-absent.
+The numbers are config keys, in the `strip` group: `width`, `length`, `corner`. The rail reads them
+from the daemon's config when it draws; the defaults above are what it uses when a key is absent.
 
 ### Drawn by the page, not by the window
 

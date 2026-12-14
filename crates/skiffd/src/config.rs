@@ -32,8 +32,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         "strip",
         &[
             ("width", "stripWidth"),
-            ("segment", "stripSegment"),
-            ("gap", "stripGap"),
+            ("length", "stripLength"),
             ("corner", "stripCorner"),
         ],
     ),
@@ -171,8 +170,7 @@ const INT_KEYS: &[&str] = &[
     "thumbQuality",
     "seqTimeout",
     "stripWidth",
-    "stripSegment",
-    "stripGap",
+    "stripLength",
 ];
 
 /// Flat keys that are real numbers but not whole ones.
@@ -239,8 +237,7 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("thumbQuality", 0.0, 100.0, 1.0),
     ("indent", 0.0, 4.0, 0.1),
     ("stripWidth", 2.0, 16.0, 1.0),
-    ("stripSegment", 8.0, 64.0, 1.0),
-    ("stripGap", 0.0, 16.0, 1.0),
+    ("stripLength", 24.0, 480.0, 4.0),
 ];
 
 /// One line of help under a label, for the keys where the name is not the whole
@@ -272,9 +269,8 @@ const HELP: &[(&str, &str)] = &[
     ("railUpper", "the console's rail in capitals"),
     ("railRight", "the rail on the right edge, reading downward"),
     ("stripWidth", "how thin the tab indicator is; the scrollbar's width is the same number"),
-    ("stripSegment", "one tab's height, before the room runs out"),
-    ("stripGap", "the space between segments"),
-    ("stripCorner", "round or square ends on the indicators and the scrollbar"),
+    ("stripLength", "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar"),
+    ("stripCorner", "round or square ends on the indicator bar and the scrollbar"),
 ];
 
 /// What control the console should draw for a key. The key decides the control,

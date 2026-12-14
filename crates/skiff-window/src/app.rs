@@ -768,8 +768,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         let keys = config.get("config");
         for (key, into) in [
             ("stripWidth", "width"),
-            ("stripSegment", "segment"),
-            ("stripGap", "gap"),
+            ("stripLength", "length"),
             ("stripCorner", "corner"),
         ] {
             if let Some(value) = keys.and_then(|k| k.get(key)) {
