@@ -56,11 +56,12 @@
   }
 
   function follow(item, mode) {
-    if (mode === 'new') {
-      // A page cannot make a window; the browser process can. Ask it, and let the answer be silent —
-      // the caller here is a keypress, not a console.
+    // A page can neither make a tab nor a window; the browser process does both. `tab` is the main
+    // window's strip, `window` is a swarm window of its own (ADR-0006).
+    if (mode === 'tab' || mode === 'window') {
       if (window.__skiff_invoke) {
-        window.__skiff_invoke(0, JSON.stringify({ verb: '/window_open', url: item.href }))
+        const verb = mode === 'tab' ? '/tab_open' : '/window_open'
+        window.__skiff_invoke(0, JSON.stringify({ verb, url: item.href }))
         return
       }
       window.open(item.href, '_blank')

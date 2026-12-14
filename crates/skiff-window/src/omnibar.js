@@ -41,9 +41,10 @@
     const url = target(field.value)
     close()
     if (!url) return
-    if (mode === 'new') {
+    if (mode === 'tab' || mode === 'window') {
       if (window.__skiff_invoke) {
-        window.__skiff_invoke(0, JSON.stringify({ verb: '/window_open', url }))
+        const verb = mode === 'tab' ? '/tab_open' : '/window_open'
+        window.__skiff_invoke(0, JSON.stringify({ verb, url }))
         return
       }
       window.open(url, '_blank')
@@ -63,7 +64,7 @@
     field.type = 'text'
     field.spellcheck = false
     field.autocomplete = 'off'
-    field.placeholder = mode === 'new' ? 'open in a new window' : 'open'
+    field.placeholder = mode === 'tab' ? 'open in a new tab' : mode === 'window' ? 'open in a new window' : 'open'
     field.style.cssText = STYLE + ';pointer-events:auto'
     root.appendChild(field)
     document.documentElement.appendChild(root)

@@ -56,16 +56,25 @@ pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
 /// knows when a page-key session (hints, the omnibar) is over. Everything else goes to skiffd's dispatcher.
 ///
 /// `None` means "not mine" — the request carries on to `answer`.
-fn browser_command(request: &str) -> Option<String> {
+fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(request).ok()?;
     match value.get("verb")?.as_str()? {
         "/session_done" => {
             crate::app::hint_done();
             Some(r#"{"ok":true}"#.to_string())
         }
+        // A window of its own: swarm mode, one page, no strip.
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
             crate::app::open_window_at(url);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A tab in the strip this page belongs to. `background` is the fourth destination ADR-0006
+        // names: the page opens where you can see it, or it waits.
+        "/tab_open" => {
+            let url = value.get("url")?.as_str()?;
+            let foreground = value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
+            crate::app::open_tab_at(browser, url, foreground);
             Some(r#"{"ok":true}"#.to_string())
         }
         _ => None,
@@ -76,7 +85,7 @@ fn browser_command(request: &str) -> Option<String> {
 /// takes. The browser itself uses it to report the pages it holds (`/page_open`, `/page_title`,
 /// `/page_close`), so the store is written by the thing that knows.
 pub fn tell(request: &str) -> String {
-    match browser_command(request) {
+    match browser_command(request, None) {
         Some(answer) => answer,
         None => answer(request),
     }
@@ -233,7 +242,8 @@ pub fn received(
     let Some(args) = message.argument_list() else { return 1 };
     let id = args.int(0);
     let request = userfree_to_string(&args.string(1));
-    let reply = browser_command(&request).unwrap_or_else(|| answer(&request));
+    let browser = frame.browser();
+    let reply = browser_command(&request, browser.as_ref()).unwrap_or_else(|| answer(&request));
     let script = format!(
         "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",
         js_literal(&reply)

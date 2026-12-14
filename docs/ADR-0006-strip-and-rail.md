@@ -1,0 +1,103 @@
+# ADR-0006 — The window is a strip of tabs, the strip is a rail
+
+Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
+claim that the page is the chrome still holds, and this is what it means once a window holds several
+pages.
+
+## The window
+
+A window holds a **strip** of tabs. A tab is a browser view: its own browser, its own history, its own
+scroll position. Switching tabs hides one view and shows another — nothing reloads, because a tab that
+reloads is a bookmark.
+
+The **console is a tab like any other**, at the internal address `skiff://panel/`. It is not a special
+window, not a side panel, not a modal: it can be closed, reopened, and found again from any page. Two
+things follow, and both are the point:
+
+- the console's location is an address (`skiff://panel/`), not a role — anything that can open a page
+  can open the console;
+- a key that finds the console is a tab lookup, not a mode switch.
+
+The console's `PAGE` view keeps showing **every row**, not only the open ones. It is the archive with a
+marker on what happens to be open; hiding closed rows would make it a task switcher, which is not what
+it is for.
+
+Pages opened from the console or a hint land in the strip, the console included. **Swarm windows are the
+exception**: one page, one window, no strip (ADR-0003's tiling is why it exists). A swarm page still
+appears in the console's `PAGE` view like any other page — it is a page the browser holds, just not one
+this window's strip keeps.
+
+An eventual tab may hold **several tiles** (a split inside a tab). Not implemented; recorded here so the
+strip's model does not assume one view per tab forever.
+
+## The rail
+
+The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
+
+- width: the same as the scrollbar's — thin, 4–5 px by default, configurable;
+- the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
+  and both are that same width;
+- segments are vertically centred, each 1–2 rem tall (configurable), separated by a gap equal to the
+  scrollbar's width (4–5 px);
+- when the vertical room runs out — by default the middle two thirds of the height — the segments
+  shrink to fit rather than overflow or scroll;
+- hovering a segment shows a **thumbnail** of that page: the rail is deliberately weakened to an
+  indicator, so the thumbnail is where a tab becomes recognisable;
+- each page supplies a **dominant colour**, and that colour is its segment.
+
+Both the rail segments and the scrollbar may be **rounded or square**, configured independently
+(`corner = round | square`, or a radius per surface). This is a taste knob, not a semantic one: the
+layout does not change with it.
+
+### Where the colours and thumbnails come from
+
+This is the one part that cannot be faked. CEF in native-window (non-OSR) mode gives the browser process
+no access to the page's pixels: the public headers in 158.0.7 expose no screenshot and no bitmap, so
+neither a dominant colour nor a thumbnail can be computed from what we hold.
+
+Two honest paths, and they are not equivalent:
+
+1. **Page-side heuristics** (chosen for the first implementation): a script in every page reports
+   `meta[name=theme-color]`, else the computed background of the body and of the largest visible block,
+   else the average of the first large image through a canvas (same-origin only). Cheap, no rendering
+   change, and wrong often enough that the colour must be treated as a hint.
+2. **Windowless rendering** (the exact path): render each tab off-screen, own the bitmap, and compute
+   both the dominant colour and the thumbnail from real pixels. Exact by construction, and it means
+   drawing the window ourselves — the whole reason this project exists, but a large change.
+
+The first is implemented; the second stays on the table. Nothing in the rail's layout depends on which
+one supplies the colour.
+
+## Keys
+
+Single keys belong to the page (`s`, `d`, `e`, and the hint labels). Everything about the strip or the
+console therefore rides on `Alt`:
+
+| key | meaning |
+| --- | --- |
+| `Alt+c` | the console's tab — focus it, or open it in this window |
+| `Alt+k` / `Alt+j` | next / previous tab, wrapping |
+| `z` | close this tab; the last tab closes the window |
+
+The same modifier settles the four destinations a hint (or an omnibar entry) can have, without a mode
+switch:
+
+| | this tab | new tab, this window | swarm window |
+| --- | --- | --- | --- |
+| hint | `s` | `S` | `Alt+s` |
+| omnibar | `o` | `O` | `Alt+o` |
+
+Background variants (`Alt+Shift`… ) are not bound yet; the four cells above are the foreground four.
+
+## Consequences
+
+- A window's title is the **visible** tab's title. A background tab announcing one must not rename the
+  window its neighbour is showing.
+- Closing a tab is `try_close_browser`, and the strip removes it in `on_before_close` — a page can also
+  go away without anyone pressing `z` (a download, a crashed renderer), and the strip has to agree with
+  what exists either way.
+- The process ends with the last **window**, not the last browser: a window with two tabs closing both
+  must not quit twice.
+- CEF allows one *Chrome style* browser view per window. A strip is many views by definition, so both the
+  window and the views declare `alloy` runtime style — the only style in which a window may hold several
+  browsers.

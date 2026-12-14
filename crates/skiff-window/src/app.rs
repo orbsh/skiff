@@ -10,9 +10,13 @@
 //! Which also retires an earlier idea: no winit. CEF Views already creates real OS windows, and a
 //! window we do not have to hand a handle to is a window CEF can own end to end.
 //!
-//! More than one window exists from the start (`S`, `Alt+s`, `/window_open`): each window carries its own
-//! `Rc<RefCell<Option<Window>>>` slot, so a title arriving on one client reaches the window that client
-//! belongs to. The process ends when the last one goes.
+//! A window holds a **strip** of tabs, and a tab is a browser view: the console is one tab among them,
+//! because the console is a page (ADR-0006). Switching is `set_visible` — every tab keeps its browser
+//! alive and its scroll position, which is the whole difference between a tab and a reload. `z` closes
+//! the tab; the last one closing closes the window; the process ends with the last window.
+//!
+//! Windows also exist *outside* a strip (swarm mode, `Alt+s`): one page, one window, no tabs. Same
+//! objects — a strip of one whose strip nothing draws.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,8 +43,17 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// by a load, or by the next session.
 static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// The console's address. It is a page like any other, so it is also an ordinary tab.
+pub const CONSOLE: &str = "skiff://panel/";
+
 /// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
 type WindowSlot = Rc<RefCell<Option<Window>>>;
+
+thread_local! {
+    /// Every strip in this process. A keypress arrives with a browser, and the browser finds its strip
+    /// here — which is also how `Alt+c` knows which window to put the console in.
+    static STRIPS: RefCell<Vec<Rc<Strip>>> = const { RefCell::new(Vec::new()) };
+}
 
 /// A second owned reference to a CEF window.
 ///
@@ -51,9 +64,144 @@ type WindowSlot = Rc<RefCell<Option<Window>>>;
 fn retain(window: &Window) -> Window {
     let raw = ImplWindow::get_raw(window);
     // SAFETY: `raw` is a live CEF window for at least the duration of the callback that handed it over.
-    unsafe { cef::rc::Rc::add_ref(&*raw) };
+    unsafe { cef::rc::Rc::add_ref(&*raw) }
     cef::rc::ConvertReturnValue::wrap_result(raw)
 }
+
+// ================= the strip =================
+
+/// One tab: the view (which owns the browser) and the address it was opened with.
+///
+/// The address is kept because "is the console in this strip" has to be answerable without asking the
+/// browser, and because a tab created in the background is never loaded by the code that made it.
+struct Tab {
+    view: BrowserView,
+    url: String,
+}
+
+/// One window's tabs, in strip order. `active` is the index that is visible.
+struct Strip {
+    window: WindowSlot,
+    tabs: RefCell<Vec<Tab>>,
+    active: Cell<usize>,
+}
+
+impl Strip {
+    /// The strip that holds this browser.
+    fn index_of(&self, browser: &Browser) -> Option<usize> {
+        let id = browser.identifier();
+        self.tabs.borrow().iter().position(|tab| {
+            tab.view.browser().map(|b| b.identifier()) == Some(id)
+        })
+    }
+
+    /// Nothing but the chosen tab is visible. A hidden tab keeps its browser, its history and its
+    /// scroll position — that is the point of a tab.
+    fn show(&self, index: usize) {
+        let tabs = self.tabs.borrow();
+        if index >= tabs.len() {
+            return;
+        }
+        for (i, tab) in tabs.iter().enumerate() {
+            let view = View::from(&tab.view);
+            view.set_visible(i32::from(i == index));
+        }
+        if let Some(browser) = tabs[index].view.browser() {
+            if let Some(host) = browser.host() {
+                host.set_focus(1);
+            }
+        }
+        self.active.set(index);
+    }
+
+    /// A new tab, added to the window if the window exists yet. Returns its index.
+    fn open(&self, url: &str, foreground: bool) -> Option<usize> {
+        let view = make_view(&self.window, url)?;
+        if let Some(window) = self.window.borrow().as_ref() {
+            let mut child = View::from(&view);
+            window.add_child_view(Some(&mut child));
+            child.set_visible(0);
+        }
+        let mut tabs = self.tabs.borrow_mut();
+        tabs.push(Tab { view, url: url.to_string() });
+        let index = tabs.len() - 1;
+        drop(tabs);
+        if foreground {
+            self.show(index);
+        }
+        Some(index)
+    }
+
+    /// The console's tab, made if this strip has none. `Alt+c` is the reason it exists as a function:
+    /// the console is not a special window, so finding it is a tab lookup.
+    fn console(&self) {
+        if let Some(index) = self.tabs.borrow().iter().position(|t| t.url.starts_with(CONSOLE)) {
+            self.show(index);
+        } else {
+            self.open(CONSOLE, true);
+        }
+    }
+
+    /// Step through the strip, wrapping. Direction is `+1` (next) or `-1` (previous).
+    fn step(&self, by: isize) {
+        let len = self.tabs.borrow().len();
+        if len < 2 {
+            return;
+        }
+        let now = self.active.get() as isize;
+        let next = (now + by).rem_euclid(len as isize) as usize;
+        self.show(next);
+    }
+
+    fn count(&self) -> usize {
+        self.tabs.borrow().len()
+    }
+}
+
+/// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
+fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
+    let id = browser.identifier();
+    STRIPS.with(|strips| {
+        strips
+            .borrow()
+            .iter()
+            .find(|strip| {
+                strip
+                    .tabs
+                    .borrow()
+                    .iter()
+                    .any(|tab| tab.view.browser().map(|b| b.identifier()) == Some(id))
+            })
+            .cloned()
+    })
+}
+
+/// Paper, not ink. CEF's C++ `CefBrowserSettings` defaults the background to white, but this binding's
+/// `Default` zeroes the struct — and a zero colour is transparent black, so every page that does not
+/// paint its own background (and every gap before the first paint) showed the window's black.
+fn paper() -> BrowserSettings {
+    let mut settings = BrowserSettings::default();
+    settings.background_color = 0xFFFF_FFFF;
+    settings
+}
+
+/// A browser view for `url`, owned by nothing yet: the caller adds it to a window or to a strip.
+fn make_view(window: &WindowSlot, url: &str) -> Option<BrowserView> {
+    let mut client = SkiffClient::new(window.clone());
+    let target = CefString::from(url);
+    let settings = paper();
+    let mut view_delegate = SkiffBrowserView::new();
+    browser_view_create(
+        Some(&mut client),
+        Some(&target),
+        Some(&settings),
+        None,
+        None,
+        Some(&mut view_delegate),
+    )
+}
+
+// ================= keys =================
 
 wrap_keyboard_handler! {
     struct Keys;
@@ -72,8 +220,8 @@ wrap_keyboard_handler! {
                 return 0;
             }
             let alt = event.modifiers & ALT_DOWN != 0;
-            // Ctrl and Meta stay the page's (and the compositor's); Alt is ours because swarm mode needs a
-            // second way to say "new window".
+            // Ctrl and Meta stay the page's (and the compositor's); Alt is ours because the strip needs
+            // keys that no page can claim.
             if event.modifiers & !(ALT_DOWN | SHIFT_DOWN) != 0 {
                 return 0;
             }
@@ -83,14 +231,17 @@ wrap_keyboard_handler! {
                 return 0;
             }
             let key = event.character as u8;
-            // Two families, four destinations. `s` follows a link you can see; `o` opens one you can
-            // name. Shift (or Alt) puts it in a window of its own — the same pair of meanings mudra had,
-            // with `a`/`A` left free because the omnibar is not a one-handed key (ADR-0005).
+            // Two families, three destinations (ADR-0006). `s` follows a link you can see, `o` opens
+            // one you can name. Shift puts it in a new tab of this window, Alt in a window of its own —
+            // which is what makes swarm mode a modifier rather than a mode switch.
             match key {
-                b'S' => i32::from(session(browser, session::HINT_NEW)),
-                b's' if alt => i32::from(session(browser, session::HINT_NEW)),
-                b'O' => i32::from(session(browser, session::OMNIBAR_NEW)),
-                b'o' if alt => i32::from(session(browser, session::OMNIBAR_NEW)),
+                b'c' if alt => i32::from(console(browser)),
+                b'k' if alt => i32::from(step_tab(browser, 1)),
+                b'j' if alt => i32::from(step_tab(browser, -1)),
+                b'S' => i32::from(session(browser, session::HINT_TAB)),
+                b's' if alt => i32::from(session(browser, session::HINT_WINDOW)),
+                b'O' => i32::from(session(browser, session::OMNIBAR_TAB)),
+                b'o' if alt => i32::from(session(browser, session::OMNIBAR_WINDOW)),
                 b's' => i32::from(session(browser, session::HINT)),
                 b'o' => i32::from(session(browser, session::OMNIBAR)),
                 b'z' => i32::from(close(browser)),
@@ -102,12 +253,14 @@ wrap_keyboard_handler! {
     }
 }
 
-/// The four things a page session can be.
+/// The three places a page session can send what it found, plus the two in-place ones.
 mod session {
     pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
-    pub const HINT_NEW: &str = "window.__skiff_hint && window.__skiff_hint(\"new\")";
+    pub const HINT_TAB: &str = "window.__skiff_hint && window.__skiff_hint(\"tab\")";
+    pub const HINT_WINDOW: &str = "window.__skiff_hint && window.__skiff_hint(\"window\")";
     pub const OMNIBAR: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")";
-    pub const OMNIBAR_NEW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"new\")";
+    pub const OMNIBAR_TAB: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")";
+    pub const OMNIBAR_WINDOW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")";
 }
 
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
@@ -120,14 +273,33 @@ fn session(browser: Option<&mut Browser>, call: &str) -> bool {
     true
 }
 
+fn console(browser: Option<&mut Browser>) -> bool {
+    match browser.and_then(|b| strip_of(&b)) {
+        Some(strip) => {
+            strip.console();
+            true
+        }
+        None => false,
+    }
+}
+
+fn step_tab(browser: Option<&mut Browser>, by: isize) -> bool {
+    match browser.and_then(|b| strip_of(&b)) {
+        Some(strip) => {
+            strip.step(by);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The page says its hint session ended (a link was taken, or Escape).
 pub fn hint_done() {
     SESSION_OPEN.store(false, Ordering::Relaxed);
 }
 
-/// The page asked for another window (a hint taken in "new" mode).
 /// Tell the daemon about this browser's page. The target id is CEF's own browser identifier: unique
-/// inside the process, stable for the life of the browser, and the only name a window has here.
+/// inside the process, stable for the life of the browser, and the only name a tab has here.
 fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     let mut body = serde_json::Map::new();
     body.insert("verb".into(), json!(verb));
@@ -136,8 +308,22 @@ fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<
     let _ = crate::ipc::tell(&Value::Object(body).to_string());
 }
 
+/// A window of its own: swarm mode. The page is alone in it, which is the mode's promise.
 pub fn open_window_at(url: &str) {
     open_window(url);
+}
+
+/// A tab in the window this browser belongs to. Called from the page (a hint taken with `Shift`), so it
+/// arrives knowing which browser asked.
+pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool) {
+    match browser.and_then(strip_of) {
+        Some(strip) => {
+            strip.open(url, foreground);
+        }
+        // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
+        // window request rather than nothing.
+        None => open_window(url),
+    }
 }
 
 /// The page shown when a load fails, as a `data:` URL so it needs no scheme handler yet.
@@ -171,8 +357,23 @@ fn escape(s: &str) -> String {
 /// One keypress worth of scrolling, in CSS pixels.
 const SCROLL: i32 = 120;
 
+/// `z`: close the tab you are looking at. The last tab closing closes the window, which is what makes
+/// one key enough for both modes.
 fn close(browser: Option<&mut Browser>) -> bool {
-    browser.and_then(|b| b.host()).map(|host| host.try_close_browser()).is_some()
+    let Some(browser) = browser else { return false };
+    match strip_of(&browser) {
+        Some(strip) => {
+            let last = strip.count() <= 1;
+            let closed = browser.host().map(|h| h.try_close_browser()).unwrap_or(0) != 0;
+            if last && closed {
+                if let Some(window) = strip.window.borrow().as_ref() {
+                    window.close();
+                }
+            }
+            closed
+        }
+        None => false,
+    }
 }
 
 /// Scroll the main frame by `by` pixels. JavaScript rather than a synthesized key event: the page may
@@ -192,13 +393,18 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             let Some(title) = title else { return };
-            if let Some(window) = self.window.borrow().as_ref() {
-                window.set_title(Some(title));
-            }
-            // The store learns titles from us: chromium announces one, and a page that sets its
-            // title late would otherwise keep whatever it was born with.
-            if let Some(browser) = browser {
-                report(&browser, "/page_title", |body| {
+            // The window's title is the visible tab's title. A background tab announcing one must not
+            // rename the window its neighbour is showing.
+            if let Some(browser) = browser.as_ref() {
+                if let Some(strip) = strip_of(browser) {
+                    if strip.index_of(browser) != Some(strip.active.get()) {
+                        return;
+                    }
+                }
+                if let Some(window) = self.window.borrow().as_ref() {
+                    window.set_title(Some(title));
+                }
+                report(browser, "/page_title", |body| {
                     body.insert("title".into(), json!(title.to_string()));
                 });
             }
@@ -259,12 +465,23 @@ wrap_life_span_handler! {
 
     impl LifeSpanHandler {
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser {
-                report(&browser, "/page_close", |_| {});
-            }
-            // The last window closing is the process having nothing left to do.
-            if LIVE.fetch_sub(1, Ordering::SeqCst) == 1 {
-                quit_message_loop();
+            let Some(browser) = browser else { return };
+            report(&browser, "/page_close", |_| {});
+            // The tab leaves the strip here rather than in `close`: a page can also go away by
+            // navigating to a download, or by the window being destroyed, and the strip has to agree
+            // with what exists either way.
+            if let Some(strip) = strip_of(&browser) {
+                let id = browser.identifier();
+                let mut tabs = strip.tabs.borrow_mut();
+                if let Some(index) = tabs
+                    .iter()
+                    .position(|tab| tab.view.browser().map(|b| b.identifier()) == Some(id))
+                {
+                    tabs.remove(index);
+                    let active = strip.active.get();
+                    let next = if index <= active && active > 0 { active - 1 } else { active };
+                    strip.active.set(next.min(tabs.len().saturating_sub(1)));
+                }
             }
         }
     }
@@ -305,13 +522,19 @@ wrap_browser_view_delegate! {
 
     impl ViewDelegate {}
 
-    impl BrowserViewDelegate {}
+    impl BrowserViewDelegate {
+        // A window may hold only one *Chrome style* browser view (CEF says so out loud when you try),
+        // and a strip is many views by definition. Alloy is the runtime style that allows it — CEF
+        // defaults to Chrome style "unless Alloy is specifically requested" (browser_view_impl.cc).
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            RuntimeStyle::from(cef::sys::cef_runtime_style_t::CEF_RUNTIME_STYLE_ALLOY)
+        }
+    }
 }
 
 wrap_window_delegate! {
     struct SkiffWindow {
-        browser_view: RefCell<Option<BrowserView>>,
-        window: WindowSlot,
+        strip: Rc<Strip>,
         registered: Cell<bool>,
     }
 
@@ -324,6 +547,11 @@ wrap_window_delegate! {
     impl PanelDelegate {}
 
     impl WindowDelegate {
+        // The window and the views inside it must agree: Alloy window, Alloy browser views, many views.
+        fn window_runtime_style(&self) -> RuntimeStyle {
+            RuntimeStyle::from(cef::sys::cef_runtime_style_t::CEF_RUNTIME_STYLE_ALLOY)
+        }
+
         // Frameless. The compositor still gets a real window (ADR-0003 needs one to tile it).
         fn is_frameless(&self, _window: Option<&mut Window>) -> i32 {
             1
@@ -343,35 +571,36 @@ wrap_window_delegate! {
 
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window.as_ref() {
-                *self.window.borrow_mut() = Some(retain(window));
+                *self.strip.window.borrow_mut() = Some(retain(window));
             }
-            let browser_view = self.browser_view.borrow();
-            let (Some(window), Some(browser_view)) = (window, browser_view.as_ref()) else {
-                return;
-            };
-            let mut view = View::from(browser_view);
+            let Some(window) = window else { return };
             // The same argument as the browser surface: the window is paper until the page paints.
             window.set_background_color(0xFFFF_FFFF);
-            window.add_child_view(Some(&mut view));
+            // Every tab is a child of the window; the widget's fill layout sizes the visible one.
+            for tab in self.strip.tabs.borrow().iter() {
+                let mut child = View::from(&tab.view);
+                child.set_visible(0);
+                window.add_child_view(Some(&mut child));
+            }
             window.show();
+            self.strip.show(self.strip.active.get());
             if !self.registered.replace(true) {
                 LIVE.fetch_add(1, Ordering::SeqCst);
             }
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            *self.window.borrow_mut() = None;
-            *self.browser_view.borrow_mut() = None;
+            *self.strip.window.borrow_mut() = None;
+            let strip = self.strip.clone();
+            STRIPS.with(|strips| strips.borrow_mut().retain(|s| !Rc::ptr_eq(s, &strip)));
+            if LIVE.fetch_sub(1, Ordering::SeqCst) == 1 {
+                quit_message_loop();
+            }
         }
 
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
-            // The browser decides whether the window may go; without this the close is ignored and the
-            // process looks hung.
-            let browser_view = self.browser_view.borrow();
-            match browser_view.as_ref().and_then(|view| view.browser()) {
-                Some(browser) => browser.host().map(|h| h.try_close_browser()).unwrap_or(1),
-                None => 1,
-            }
+            // The window closes; the browsers inside it close with the views they live in.
+            1
         }
     }
 }
@@ -434,27 +663,14 @@ pub fn app() -> App {
 
 /// One window showing `target`. Called on CEF's UI thread, which is where a browser may be created.
 pub fn open_window(target: &str) {
-    let slot: WindowSlot = Rc::new(RefCell::new(None));
-    let mut client = SkiffClient::new(slot.clone());
-    let url = CefString::from(target);
-    // Paper, not ink. CEF's C++ `CefBrowserSettings` defaults this to white, but this binding's
-    // `Default` zeroes the struct — and a zero colour is transparent black, so every page that does not
-    // paint its own background (and every gap before the first paint) showed the window's black.
-    let mut settings = BrowserSettings::default();
-    settings.background_color = 0xFFFF_FFFF;
-
-    let mut view_delegate = SkiffBrowserView::new();
-    let browser_view = browser_view_create(
-        Some(&mut client),
-        Some(&url),
-        Some(&settings),
-        None,
-        None,
-        Some(&mut view_delegate),
-    );
-
-    let mut window_delegate =
-        SkiffWindow::new(RefCell::new(browser_view), slot, Cell::new(false));
+    let strip = Rc::new(Strip {
+        window: Rc::new(RefCell::new(None)),
+        tabs: RefCell::new(Vec::new()),
+        active: Cell::new(0),
+    });
+    STRIPS.with(|strips| strips.borrow_mut().push(strip.clone()));
+    strip.open(target, true);
+    let mut window_delegate = SkiffWindow::new(strip, Cell::new(false));
     window_create_top_level(Some(&mut window_delegate));
 }
 
