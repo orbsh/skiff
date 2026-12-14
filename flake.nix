@@ -17,7 +17,7 @@
       cefRuntime = with pkgs; [
         alsa-lib atk at-spi2-core cairo cups dbus expat
         glib gtk3 libdrm libgbm libxkbcommon libx11 libxcb libxcomposite libxdamage libxext
-        libxfixes libxrandr libxrender nspr nss pango systemd
+        libxfixes libxrandr libxrender libglvnd mesa nspr nss pango systemd
       ];
     in {
       devShells.${system}.default = pkgs.mkShell {

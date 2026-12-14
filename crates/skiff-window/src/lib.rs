@@ -1,62 +1,74 @@
-//! The window layer: CEF's app object, its handlers, and the browsers skiffd owns.
+//! The window layer: CEF's object graph, its handlers, and the browsers skiffd owns.
 //!
-//! First slice (2026-12-14): CEF boots inside `skiffd`. Two functions, checked by compiling and by
-//! running, not by reading the bindings:
+//! First slice (2026-12-14): CEF boots inside `skiffd`. Two entry points, checked by compiling and by
+//! running rather than by reading the bindings:
 //!
 //! - [`execute`] diverts CEF's own subprocesses (`--type=renderer`, `gpu-process`, …) at the very top
 //!   of `main`. CEF re-executes this binary for each child, and every child must leave through here
-//!   before the daemon does anything else — otherwise a renderer opens a second store.
+//!   before the daemon opens a store or binds a socket.
 //! - [`boot`] builds `Settings` (paths inside the distribution the sys crate downloaded, a cache
-//!   directory, no sandbox for a dev build) and enters the message loop.
+//!   directory, no sandbox in a dev build) and enters the message loop.
+//!
+//! The command line is ours, not `cef::args::Args`'s: CEF's switches have to be appended before
+//! `execute_process`, and this cef-rs release leaves `_cef_app_t.size` at zero when it builds an app
+//! through `wrap_app!`, so libcef aborts with `CefApp_0_CToCpp called with invalid version -1` the
+//! moment it is handed one. Building `MainArgs` ourselves is both smaller and the only way to switch
+//! Ozone to Wayland without an app object.
 //!
 //! What is **not** here yet, and why: a CEF Views window cannot be created from these bindings —
-//! `Window` and `BrowserView` exist as wrappers, but this version exposes no
-//! `cef_window_create_top_level`. cef-rs expects the embedder to own the native window and hand CEF a
-//! child handle (`WindowInfo::set_as_child(parent, bounds)`), so the next slice brings a windowing
-//! crate (winit) to own the frame and lets the browser render into it. That is also where
-//! `OnPreKeyEvent` starts to matter: keys reach the browser through the embedder's window, so the
-//! interception point is settled there rather than guessed at here.
+//! `Window` and `BrowserView` exist as wrappers, but no `cef_window_create_top_level` is exposed. cef-rs
+//! expects the embedder to own the native window and hand CEF a child handle
+//! (`WindowInfo::set_as_child(parent, bounds)`), so the next slice brings a windowing crate (winit) to
+//! own the frame and lets the browser render into it. Keys reach the browser through that window, which
+//! is where `OnPreKeyEvent` is settled — not guessed at here.
 
+use std::ffi::CString;
+use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 
-// The generated wrappers (wrap_app! and friends) are #[macro_export] at the crate root; a glob import
-// is what brings them into scope.
-use cef::*;
-
-// The app object is where CEF asks the embedder to tune its own command line — before any subprocess
-// starts, which is why `execute` builds one too.
-wrap_app! {
-    struct SkiffApp;
-    impl App {
-        fn on_before_command_line_processing(
-            &self,
-            _process_type: Option<&cef::CefString>,
-            command_line: Option<&mut cef::CommandLine>,
-        ) {
-            let Some(cmd) = command_line else { return };
-            // This session is Wayland. CEF's Ozone layer defaults to X11 and exits with "Missing X
-            // server or $DISPLAY" before it ever shows a window, so the switch has to be appended
-            // here — the one place CEF consults us while the command line is still mutable.
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                cmd.append_switch_with_value(
-                    Some(&cef::CefString::from("ozone-platform")),
-                    Some(&cef::CefString::from("wayland")),
-                );
-            }
-        }
-    }
+/// `argv` handed to CEF, with the switches this process needs.
+///
+/// The strings are kept alive in the same struct as the pointer array that points at them: CEF keeps
+/// the pointer for the life of the process, so dropping either half early is a use-after-free that
+/// would show up as a garbled switch much later.
+struct MainArgs {
+    _strings: Vec<CString>,
+    pointers: Vec<*mut c_char>,
+    main: cef::MainArgs,
 }
 
-fn app() -> cef::App {
-    SkiffApp::new()
+impl MainArgs {
+    fn new() -> Self {
+        let mut strings: Vec<CString> = std::env::args()
+            .map(|a| CString::new(a).unwrap_or_default())
+            .collect();
+        // This session is Wayland and CEF's Ozone layer defaults to X11, where it exits with
+        // "Missing X server or $DISPLAY" before any window exists. A switch appended here is seen by
+        // every child too, because children are this binary re-executed with their own `--type=…`.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            strings.push(CString::new("--ozone-platform=wayland").unwrap_or_default());
+        }
+        let mut pointers: Vec<*mut c_char> = strings
+            .iter()
+            .map(|s| s.as_ptr().cast_mut())
+            .collect();
+        let main = cef::MainArgs {
+            argc: pointers.len() as i32,
+            argv: pointers.as_mut_ptr(),
+        };
+        Self { _strings: strings, pointers, main }
+    }
+
+    fn as_ref(&self) -> &cef::MainArgs {
+        &self.main
+    }
 }
 
 /// CEF's own convention: `execute_process` returns -1 in the process that must continue as the
 /// browser process, and anything else is a subprocess's exit code, which `main` returns verbatim.
 pub fn execute() -> Option<i32> {
-    let args = cef::args::Args::new();
-    let mut app = app();
-    let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+    let args = MainArgs::new();
+    let code = cef::execute_process(Some(args.as_ref()), None, std::ptr::null_mut());
     if code == -1 { None } else { Some(code) }
 }
 
@@ -104,17 +116,10 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
     settings.locales_dir_path = cef_path(&dist.join("locales"));
     settings.root_cache_path = cef_path(cache_dir);
     settings.log_severity = cef::LogSeverity::ERROR;
-    let log = cache_dir.join("cef.log");
-    settings.log_file = cef_path(&log);
+    settings.log_file = cef_path(&cache_dir.join("cef.log"));
 
-    let args = cef::args::Args::new();
-    let mut app = app();
-    let code = cef::initialize(
-        Some(args.as_main_args()),
-        Some(&settings),
-        Some(&mut app),
-        std::ptr::null_mut(),
-    );
+    let args = MainArgs::new();
+    let code = cef::initialize(Some(args.as_ref()), Some(&settings), None, std::ptr::null_mut());
     if code != 1 {
         return Err(format!("cef_initialize returned {code}"));
     }

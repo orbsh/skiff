@@ -31,7 +31,9 @@
       158.0.7；crates.io 没有 151.x，而本机 nixpkgs 的 `cef-binary` 是 151.3.16（`NIX_CEF_BINARY=1` 因此
       对不上）。两条路：(a) 让 `cef-dll-sys` 下 158.0.7 到 `CEF_PATH`（一次约 1GB）；(b) 把 nixpkgs 的
       `cef-binary` 覆写到 158.0.7 继续用 `NIX_CEF_BINARY`
-- [ ] `cef-rs` 依赖 + `cef_execute_process` 放在 `main()` 最顶端
+- [x] CEF 能在 `skiffd` 里起来 — 2026-12-14：`cef 158.1.1+158.0.7`；`execute()` 在 `main` 最顶分流子进程，`boot()` 设 resolve/locales/cache 后进 `run_message_loop`。实测（`skiffd cef`）进程活到被 `timeout 25` 杀掉（exit 124），即消息循环在跑
+  - 两个坑记在案：① 本 cef-rs 的 `wrap_app!` 不设 `_cef_app_t.size`，`cef_initialize` 拿到它会 FATAL `invalid version -1` → 改为自己拼 `MainArgs`（顺便得到命令行控制权）；② 本会话 `WAYLAND_DISPLAY` 在 agent shell 里为空，CEF 因此默认 X11 并退出，必须显式传 `WAYLAND_DISPLAY=wayland-1`
+- [ ] 窗口：本版绑定没有 `cef_window_create_top_level`，Views 窗口造不出来；cef-rs 要求嵌入者自己持有原生窗口并给它子窗口句柄（`WindowInfo::set_as_child`）→ 下一片接 winit 做窗口骨架
 - [ ] 无框窗口；`OnStatusMessage` 空实现
 - [ ] `OnPreKeyEvent`：先接 `z`（关页）、`e`/`d`（滚动）、`a`（地址栏呼出占位）
 - [ ] `OnLoadError`：内置错误页，键位与地址栏可用
