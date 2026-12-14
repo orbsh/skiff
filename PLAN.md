@@ -42,6 +42,8 @@
 - [x] epoch 退役 — 2026-12-14：它原本是「库的单调计数器 + 每次写都 bump + 推送帧携带它」，给客户端判断"我漏了帧没有"（`on_stale` 走全量重读）。skiff 是单进程，没人推送，写的人也正好是通知的人（写后 resync 重读），于是它只剩两样东西：每次改动多写一行 State、`status` 里一个没人读的数字。现在写的返回值就是它本来要表达的意思：可能不动的返回 `bool`（true=写了），必写的返回 `()`；slot 6 保留（slot id 只追加，旧库里还有），面板侧的 push 残骸（`Delta.epoch`、`on_stale`）一并删掉
 - [x] 页面级写面里的 store 那一半 — 2026-12-14：`/set_tags`（整组替换）、`/set_state`、`/set_rank`、`/mark_done`、`/brief_done`、`/delete`、`/close`（只关行）。实测含拒绝：关一扇已关的页 → `page N is not open`；删一个 pinned 页 → `unpin it first`；坏 axis → 说出两个合法值
 - [x] 另外五个面的读 — 2026-12-14：`/events`（最新 tail 行 + head）、`/hook_list`、`/adblock_list`、`/extract_rule_ls`、`/setting_ls`（41 键，control/range/help 由 key 决定）。实测真库：head 1304；其余三张表为空（库本来没有）。**未做 UI 点击验证**，只核对了动词与面板反序列化结构
+- [x] 浏览器自己写库 — 2026-12-14：窗口经同一条 IPC 通道报告它持有的页（`/page_open` 于 `on_load_start`、`/page_title` 于 `on_title_change`、`/page_close` 于 `on_before_close`），target id 用 CEF 的 `browser.identifier()`（`w<n>`，进程内唯一、生命周期稳定）；instance 行在第一页时创建（一进程一 instance，窗口是它的 target）。两个顺序坑当场修掉：标题报告不带 url（按 target 找行）、空标题不等于空（`on_load_end` 那条会擦掉刚写下的标题，已删）。隔离库实测：row `paper`、opens 1、关窗后 closed，日志里 `page_open`+`page_close` 都在
+- [ ] 打开着的 console 不会自动看到新页（没有推送）；下一次读（切面/重启）才有
 - [ ] 剩下的页面动词要窗口：`/reopen`（造窗）、`/focus_page`（激活某扇窗）、`/shot`（渲染取图）、`/nav`、`/close` 的"让真 target 走"那一半 —— 等 P3 的窗口盘点
 - [ ] 面板的 rail 仍显示 mudra 时代的固定动作名（SETTING/EXTRACTOR/…），skiff 里应是标签森林的根，跟写面一起重做
 - [ ] 推送面（delta 帧）没有生产者：`remote::Link` 的 `on_delta`/`on_config`/`on_resync` 现在注册了也永远不触发，等 store 写路径有观察者再定帧
