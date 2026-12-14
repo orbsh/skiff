@@ -32,8 +32,8 @@
   - 坑② 本会话 `WAYLAND_DISPLAY` 在 agent shell 里为空，CEF 因此默认 X11 并退出，必须显式传 `WAYLAND_DISPLAY=wayland-1`
 - [x] 窗口：走 CEF Views，不需要 winit — 2026-12-14：`window_create_top_level` 与 `browser_view_create` 都存在（名字不是 `cef_window_create_top_level`），CEF 自己造 OS 窗口。`WindowDelegate` 造框、`is_frameless → 1` 去掉边框，`BrowserView` 从 `on_window_created` 装进去；造窗时机是从 `initialize` 之后往 `ThreadId::UI` post 一个 task（UI 线程只在初始化完成后才跑任务）。实测：niri 里出现一个 XWayland 窗口，`data:` URL 渲染出页面（截图确认），进程活到窗口关闭
 - [x] 标题同步 — 2026-12-14：`DisplayHandler::on_title_change` → `Window::set_title`（挂在 `display_handler` 上，`on_status_message` 保持默认空实现即静默状态栏）。窗口句柄存在 `static WINDOW: Mutex<Option<Window>>`：标题按 `Browser` 送达而 `set_title` 在 `Window` 上，CEF 没有「哪扇窗属于这个 view」的查询；持有引用要自己加计数（`cef::rc::Rc::add_ref` + `ConvertReturnValue::wrap_result`），`on_window_destroyed` 里清空。实测 niri 显示 `Title: "skiff title test"`
-- [ ] `OnPreKeyEvent`：先接 `z`（关页）、`e`/`d`（滚动）、`a`（地址栏呼出占位）
-- [ ] `OnLoadError`：内置错误页，键位与地址栏可用（现在只打印 `ERR_NAME_NOT_RESOLVED` 之类）
+- [x] `OnPreKeyEvent`：`z` 关页、`e`/`d` 滚动、`a` 认键但只打印（地址栏还没有 UI）— 2026-12-14 实测：`d` `d` `e` 令标题里的 `scrollY` 走 0 → 120 → 240 → 120（页内脚本把 `scrollY` 写进 `document.title`，niri 读标题即可观测）；随后 `z` 关窗、进程自行退出。滚动用 `frame.execute_java_script("window.scrollBy(0, ±120)")`，不发合成按键——页面自己的滚动容器才算「用户看到的位置」；只吃 `RAWKEYDOWN`（连 `CHAR` 一起吃会把键吞掉）
+- [x] `OnLoadError`：内置错误页 — 2026-12-14：`data:text/html;charset=utf-8,` + 百分号编码，画错误码、失败 URL、`z closes this page`；键挂在窗口上而非页面上，所以错误页里 `z` 照样有效。实测 `file:///nonexistent/missing.html` → 标题变 `ERR_FILE_NOT_FOUND`、正文三行齐全（截图确认）
 - [ ] 渲染进程的 DNS 解析：本环境里 `https://example.org` 报 `ERR_NAME_NOT_RESOLVED` 而 `data:` URL 正常，先查是不是 CEF 没走系统解析/代理
 - [ ] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板静态服务 9299 与 WS 9300）
 

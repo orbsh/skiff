@@ -48,7 +48,7 @@ wrap_keyboard_handler! {
     impl KeyboardHandler {
         fn on_pre_key_event(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             event: Option<&KeyEvent>,
             _os_event: Option<&mut cef::sys::_XEvent>,
             _is_keyboard_shortcut: Option<&mut i32>,
@@ -58,15 +58,64 @@ wrap_keyboard_handler! {
             if event.type_ != KeyEventType::RAWKEYDOWN || event.modifiers != 0 {
                 return 0;
             }
+            // Returns 1 for keys skiff owns: the page never sees them.
             match event.character as u8 {
-                b'z' | b'e' | b'd' => {
-                    println!("key: {}", event.character as u8 as char);
-                    1 // handled: the page never sees it
+                b'z' => i32::from(close(browser)),
+                b'e' => i32::from(scroll(browser, -SCROLL)),
+                b'd' => i32::from(scroll(browser, SCROLL)),
+                // The address bar has no UI yet; the key is claimed so muscle memory is trained once.
+                b'a' => {
+                    println!("a: address bar not built yet");
+                    1
                 }
                 _ => 0,
             }
         }
     }
+}
+
+/// The page shown when a load fails, as a `data:` URL so it needs no scheme handler yet.
+fn error_page(failed: &str, text: &str, code: Errorcode) -> String {
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><title>{text}</title>\
+         <body style=\"background:#101418;color:#e8eef6;font:16px sans-serif;padding:48px\">\
+         <h1 style=\"font-size:28px;font-weight:600\">{text}</h1>\
+         <p style=\"opacity:.75;word-break:break-all\">{failed}</p>\
+         <p style=\"opacity:.5\">{code:?}</p>\
+         <p style=\"opacity:.5;margin-top:32px\">z closes this page</p></body>",
+        text = escape(text),
+        failed = escape(failed),
+    );
+    let mut url = String::from("data:text/html;charset=utf-8,");
+    for byte in html.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(byte as char)
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// One keypress worth of scrolling, in CSS pixels.
+const SCROLL: i32 = 120;
+
+fn close(browser: Option<&mut Browser>) -> bool {
+    browser.and_then(|b| b.host()).map(|host| host.try_close_browser()).is_some()
+}
+
+/// Scroll the main frame by `by` pixels. JavaScript rather than a synthesized key event: the page may
+/// have its own scroll container, and `window.scrollBy` is the one call that means "what the user sees".
+fn scroll(browser: Option<&mut Browser>, by: i32) -> bool {
+    let Some(frame) = browser.and_then(|b| b.main_frame()) else { return false };
+    let code = CefString::from(format!("window.scrollBy(0, {by})").as_str());
+    frame.execute_java_script(Some(&code), None, 0);
+    true
 }
 
 wrap_display_handler! {
@@ -91,16 +140,20 @@ wrap_load_handler! {
         fn on_load_error(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             error_code: Errorcode,
             error_text: Option<&CefString>,
             failed_url: Option<&CefString>,
         ) {
-            // mudra showed chromium's error page, which has no keyboard. Here the error is data;
-            // drawing our own page is the next slice, so print it for now.
+            // mudra showed chromium's error page, which has no keyboard of its own. Here the error is
+            // data, drawn in this window: the keyboard handler belongs to the window, not the page, so
+            // `z` keeps working on a page that failed to load.
+            let Some(frame) = frame else { return };
             let text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed = failed_url.map(CefString::to_string).unwrap_or_default();
             println!("load error {error_code:?} {text} — {failed}");
+            let page = CefString::from(error_page(&failed, &text, error_code).as_str());
+            frame.load_url(Some(&page));
         }
     }
 }
