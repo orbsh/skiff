@@ -66,6 +66,20 @@ enum Cmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// File a link without opening it: a row now, title and picture in the background
+    Save {
+        /// The page to file
+        url: String,
+        /// A title the caller already knows (an agent writing a brief)
+        #[arg(long)]
+        title: Option<String>,
+        /// Do not take a picture: a brief or a digest has nothing to look at
+        #[arg(long)]
+        no_thumb: bool,
+        /// Situation leaf (default: the store's current ctx)
+        #[arg(long)]
+        ctx: Option<String>,
+    },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
@@ -87,6 +101,7 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let out = match cli.cmd {
         Cmd::Check => check(),
+        Cmd::Save { url, title, no_thumb, ctx } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
         Cmd::Run { socket } => run(socket.as_deref()),
         #[cfg(feature = "window")]
         Cmd::Cef => cef(),
@@ -166,6 +181,13 @@ fn window(url: &str) -> Result<(), String> {
         url,
         Box::new(move |request| verbs.borrow_mut().dispatch(request)),
     )
+}
+
+fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Result<(), String> {
+    let mut store = open_store()?;
+    let answer = skiffd::save::save(&mut store, &data_dir()?, url, title, no_thumb, ctx)?;
+    println!("{answer}");
+    Ok(())
 }
 
 fn data_dir() -> Result<PathBuf, String> {

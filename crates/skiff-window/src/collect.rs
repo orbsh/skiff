@@ -245,6 +245,14 @@ fn finish(answer: Result<String, String>) {
         return;
     }
     RESULT.with(|slot| *slot.borrow_mut() = Some(answer));
+    // Out of the callback and into a task: closing a browser from inside its own load handler is
+    // re-entrancy CEF answers with a trap (measured: SIGTRAP the first time a page failed to load).
+    let mut end = End::new();
+    post_delayed_task(ThreadId::UI, Some(&mut end), 0);
+}
+
+/// The teardown itself: close the browser, or end the loop when there is nothing to close.
+fn end_now() {
     let browser = JOB.with(|slot| {
         slot.borrow_mut()
             .as_mut()
@@ -257,6 +265,15 @@ fn finish(answer: Result<String, String>) {
             }
         }
         None => quit_message_loop(),
+    }
+}
+
+wrap_task! {
+    struct End {}
+    impl Task {
+        fn execute(&self) {
+            end_now();
+        }
     }
 }
 

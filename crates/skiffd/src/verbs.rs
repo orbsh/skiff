@@ -100,6 +100,8 @@ impl Verbs {
             "/export_md" => self.export_md(req),
             // The rules for one url: the page cannot read the store, and only the page can walk the DOM.
             "/extract_for" => self.extract_for(req),
+            // File a link without opening it: a row now, a picture from a child process.
+            "/collect" => self.collect_link(req),
             "/setting_ls" => self.setting_ls(),
             // What the browser process reports about the pages it is showing. These travel on the same
             // channel as the console's verbs because the browser is one of this store's writers: a page
@@ -857,6 +859,23 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "rules": rules }))
+    }
+
+    /// Save a link: one row in the store, then a title and a picture from the collector child.
+    ///
+    /// This is mudra's `collect`, and it is the flow that makes a browser a place links live rather than a
+    /// place they get read. The row is written before anything is rendered, so a slow page still means a
+    /// saved link.
+    fn collect_link(&mut self, request: &Value) -> Result<Value, String> {
+        let url = request.get("url").and_then(Value::as_str).unwrap_or("");
+        let title = request.get("title").and_then(Value::as_str);
+        let no_thumb = request
+            .get("no_thumb")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let ctx = request.get("ctx").and_then(Value::as_str);
+        let data_dir = self.data_dir.clone();
+        crate::save::save(&mut self.store, &data_dir, url, title, no_thumb, ctx)
     }
 
     /// The extraction rules for `url`: defaults, the config file, then the store's rows (see

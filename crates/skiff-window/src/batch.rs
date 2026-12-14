@@ -160,7 +160,9 @@ fn finish() {
         None => Err("no queue".to_string()),
     };
     RESULT.with(|slot| *slot.borrow_mut() = Some(out));
-    quit_message_loop();
+    // Leaving the loop from inside a browser callback is re-entrancy CEF traps on; a task is the way out.
+    let mut end = EndQueue::new();
+    post_delayed_task(ThreadId::UI, Some(&mut end), 0);
 }
 
 /// The page finished loading: ask it to export itself, then move on. The export travels the ordinary
@@ -251,6 +253,15 @@ wrap_task! {
                     host.close_browser(1);
                 }
             }
+        }
+    }
+}
+
+wrap_task! {
+    struct EndQueue {}
+    impl Task {
+        fn execute(&self) {
+            quit_message_loop();
         }
     }
 }

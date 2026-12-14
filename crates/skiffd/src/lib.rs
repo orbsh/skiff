@@ -11,6 +11,7 @@
 pub mod config;
 pub mod export;
 pub mod extract;
+pub mod save;
 pub mod os;
 pub mod verbs;
 pub mod wm;
