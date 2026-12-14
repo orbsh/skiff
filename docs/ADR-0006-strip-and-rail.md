@@ -49,6 +49,24 @@ Both the rail segments and the scrollbar may be **rounded or square**, configure
 (`corner = round | square`, or a radius per surface). This is a taste knob, not a semantic one: the
 layout does not change with it.
 
+The four numbers are config keys, in the `strip` group: `width`, `segment`, `gap`, `corner`. The rail
+reads them from the daemon's config when it draws; the defaults above are what it uses when a key is
+absent.
+
+### Drawn by the page, not by the window
+
+CEF Views offers no paint hook — `CefViewDelegate` has layout and size, no drawing — so a native rail
+is not on the table. The rail is therefore an **injected overlay**: `rail.js` runs in every page's
+context, pins a 5px column of segments to the page's own left edge, asks the browser process what tabs
+exist (`/rail_state`) and tells it what was clicked (`/rail_activate`). Three consequences worth
+naming:
+
+- it cannot be displaced by a layout, because it is `position: fixed` in the page's own compositor;
+- every page shows it, so there is no window without a strip, in either mode;
+- each segment carries a **hairline ring**. The fill is the page's dominant colour, and on the page you
+  are looking at that colour *is* the background — without a ring the indicator is invisible exactly
+  where it matters most.
+
 ### Where the colours and thumbnails come from
 
 This is the one part that cannot be faked. CEF in native-window (non-OSR) mode gives the browser process

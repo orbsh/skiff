@@ -46,6 +46,7 @@ static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
+
 /// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
 type WindowSlot = Rc<RefCell<Option<Window>>>;
 
@@ -53,6 +54,11 @@ thread_local! {
     /// Every strip in this process. A keypress arrives with a browser, and the browser finds its strip
     /// here — which is also how `Alt+c` knows which window to put the console in.
     static STRIPS: RefCell<Vec<Rc<Strip>>> = const { RefCell::new(Vec::new()) };
+
+    /// The colour each page says it is, by browser id. The rail reads it; the page writes it (the
+    /// browser process cannot see pixels, so the page is the only thing that can look at itself).
+    static COLOURS: RefCell<std::collections::HashMap<i32, String>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 /// A second owned reference to a CEF window.
@@ -77,10 +83,13 @@ fn retain(window: &Window) -> Window {
 struct Tab {
     view: BrowserView,
     url: String,
+    /// The title the page last announced. The rail shows it on hover, and asking the browser for it
+    /// would be a round trip into a renderer for a string we were already told.
+    title: RefCell<String>,
 }
 
 /// One window's tabs, in strip order. `active` is the index that is visible.
-struct Strip {
+pub struct Strip {
     window: WindowSlot,
     tabs: RefCell<Vec<Tab>>,
     active: Cell<usize>,
@@ -112,6 +121,23 @@ impl Strip {
             }
         }
         self.active.set(index);
+        self.notify();
+    }
+
+    /// Poke the rail, which then asks `/rail_state`: the rail knows how to draw, the browser knows what
+    /// there is to draw. Only the visible tab needs poking — a hidden page's rail is not on screen.
+    fn notify(&self) {
+        let index = self.active.get();
+        let frame = self
+            .tabs
+            .borrow()
+            .get(index)
+            .and_then(|tab| tab.view.browser())
+            .and_then(|browser| browser.main_frame());
+        if let Some(frame) = frame {
+            let code = CefString::from("window.__skiff_rail_poke && window.__skiff_rail_poke()");
+            frame.execute_java_script(Some(&code), None, 0);
+        }
     }
 
     /// A new tab, added to the window if the window exists yet. Returns its index.
@@ -123,11 +149,13 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab { view, url: url.to_string() });
+        tabs.push(Tab { view, url: url.to_string(), title: RefCell::new(String::new()) });
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
             self.show(index);
+        } else {
+            self.notify();
         }
         Some(index)
     }
@@ -159,7 +187,7 @@ impl Strip {
 }
 
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
-fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
+pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
     let id = browser.identifier();
     STRIPS.with(|strips| {
         strips
@@ -397,6 +425,10 @@ wrap_display_handler! {
             // rename the window its neighbour is showing.
             if let Some(browser) = browser.as_ref() {
                 if let Some(strip) = strip_of(browser) {
+                    if let Some(index) = strip.index_of(browser) {
+                        *strip.tabs.borrow()[index].title.borrow_mut() = title.to_string();
+                    }
+                    strip.notify();
                     if strip.index_of(browser) != Some(strip.active.get()) {
                         return;
                     }
@@ -434,6 +466,11 @@ wrap_load_handler! {
                 return;
             }
             let url = crate::ipc::userfree_to_string(&frame.url());
+            // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
+            // went to, and writing them into the store would put our own chrome in the archive.
+            if url.starts_with("skiff://") {
+                return;
+            }
             report(&browser, "/page_open", |body| {
                 body.insert("url".into(), json!(url));
             });
@@ -472,6 +509,7 @@ wrap_life_span_handler! {
             // with what exists either way.
             if let Some(strip) = strip_of(&browser) {
                 let id = browser.identifier();
+                strip.notify();
                 let mut tabs = strip.tabs.borrow_mut();
                 if let Some(index) = tabs
                     .iter()
@@ -576,7 +614,9 @@ wrap_window_delegate! {
             let Some(window) = window else { return };
             // The same argument as the browser surface: the window is paper until the page paints.
             window.set_background_color(0xFFFF_FFFF);
-            // Every tab is a child of the window; the widget's fill layout sizes the visible one.
+            // Every tab is a child of the window; the widget's fill layout sizes the visible one. The
+            // rail is not a child at all: it is drawn by the visible page (`rail.js`), because CEF Views
+            // has no paint hook and a page is the only surface skiff owns.
             for tab in self.strip.tabs.borrow().iter() {
                 let mut child = View::from(&tab.view);
                 child.set_visible(0);
@@ -676,4 +716,75 @@ pub fn open_window(target: &str) {
 
 pub fn set_url(url: &str) {
     let _ = URL.set(url.to_string());
+}
+
+// ================= the rail's two verbs, and the page's colour =================
+
+/// What the rail should draw: one entry per tab, in strip order, plus the geometry the config asks for.
+///
+/// The rail is a page, so this is an answer to a page; the geometry comes from the daemon's config
+/// (the browser process holds no config of its own) and is passed through only when a key is set — the
+/// rail has defaults for everything.
+pub fn rail_state(browser: Option<&Browser>) -> String {
+    let Some(strip) = browser.and_then(strip_of) else {
+        return r#"{"ok":false,"err":"no strip"}"#.to_string();
+    };
+    let active = strip.active.get();
+    let tabs: Vec<Value> = strip
+        .tabs
+        .borrow()
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let colour = tab
+                .view
+                .browser()
+                .map(|b| b.identifier())
+                .and_then(|id| COLOURS.with(|c| c.borrow().get(&id).cloned()))
+                .unwrap_or_default();
+            json!({
+                "index": index,
+                "title": tab.title.borrow().clone(),
+                "colour": colour,
+                "active": index == active,
+            })
+        })
+        .collect();
+    let mut geometry = serde_json::Map::new();
+    if let Ok(config) = serde_json::from_str::<Value>(&crate::ipc::daemon(r#"{"verb":"/config"}"#)) {
+        let keys = config.get("config");
+        for (key, into) in [
+            ("stripWidth", "width"),
+            ("stripSegment", "segment"),
+            ("stripGap", "gap"),
+            ("stripCorner", "corner"),
+        ] {
+            if let Some(value) = keys.and_then(|k| k.get(key)) {
+                if !value.is_null() {
+                    geometry.insert(into.to_string(), value.clone());
+                }
+            }
+        }
+    }
+    json!({ "ok": true, "tabs": tabs, "geometry": geometry }).to_string()
+}
+
+/// A segment was clicked: show that tab.
+pub fn rail_activate(browser: Option<&Browser>, index: u64) {
+    if let Some(strip) = browser.and_then(strip_of) {
+        strip.show(index as usize);
+    }
+}
+
+/// A page says what colour it is. Recorded by browser id and the rail is poked — a colour arrives
+/// after the tab that owns it, so this is also the moment a new segment can finally be drawn right.
+pub fn page_colour(browser: Option<&Browser>, colour: &str) {
+    let Some(browser) = browser else { return };
+    let id = browser.identifier();
+    COLOURS.with(|c| {
+        c.borrow_mut().insert(id, colour.to_string());
+    });
+    if let Some(strip) = strip_of(browser) {
+        strip.notify();
+    }
 }

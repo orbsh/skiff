@@ -27,6 +27,17 @@ use serde_json::{Value, json};
 /// are ignored (forward compatibility, same as Python).
 const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
     (
+        // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its four
+        // numbers are the whole of its design, and all four are geometry.
+        "strip",
+        &[
+            ("width", "stripWidth"),
+            ("segment", "stripSegment"),
+            ("gap", "stripGap"),
+            ("corner", "stripCorner"),
+        ],
+    ),
+    (
         // The strip's group is spelled the way its keys are: someone who knows
         // `statusFg` reads `status { fg … }` and never has to learn a second name.
         "status",
@@ -159,6 +170,9 @@ const INT_KEYS: &[&str] = &[
     "thumbWidth",
     "thumbQuality",
     "seqTimeout",
+    "stripWidth",
+    "stripSegment",
+    "stripGap",
 ];
 
 /// Flat keys that are real numbers but not whole ones.
@@ -224,6 +238,9 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("thumbWidth", 120.0, 1200.0, 10.0),
     ("thumbQuality", 0.0, 100.0, 1.0),
     ("indent", 0.0, 4.0, 0.1),
+    ("stripWidth", 2.0, 16.0, 1.0),
+    ("stripSegment", 8.0, 64.0, 1.0),
+    ("stripGap", 0.0, 16.0, 1.0),
 ];
 
 /// One line of help under a label, for the keys where the name is not the whole
@@ -254,6 +271,10 @@ const HELP: &[(&str, &str)] = &[
     ("hintTextUpper", "hint labels in capitals"),
     ("railUpper", "the console's rail in capitals"),
     ("railRight", "the rail on the right edge, reading downward"),
+    ("stripWidth", "how thin the tab indicator is; the scrollbar's width is the same number"),
+    ("stripSegment", "one tab's height, before the room runs out"),
+    ("stripGap", "the space between segments"),
+    ("stripCorner", "round or square ends on the indicators and the scrollbar"),
 ];
 
 /// What control the console should draw for a key. The key decides the control,

@@ -47,6 +47,12 @@ pub const HINTS: &str = include_str!("hint.js");
 /// The omnibar, installed the same way and for the same reason.
 pub const OMNIBAR: &str = include_str!("omnibar.js");
 
+/// The page's guess at its own dominant colour, for the strip's segments.
+pub const COLOUR: &str = include_str!("colour.js");
+
+/// The strip itself, drawn by the page it belongs to.
+pub const RAIL: &str = include_str!("rail.js");
+
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
     INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
@@ -77,6 +83,19 @@ fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
             crate::app::open_tab_at(browser, url, foreground);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // The rail: a page in its own column, asking what to draw and telling what was clicked.
+        "/rail_state" => Some(crate::app::rail_state(browser)),
+        "/rail_activate" => {
+            let index = value.get("index")?.as_u64()?;
+            crate::app::rail_activate(browser, index);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A page reporting the colour it thinks it is.
+        "/page_color" => {
+            let colour = value.get("colour")?.as_str()?;
+            crate::app::page_colour(browser, colour);
+            Some(r#"{"ok":true}"#.to_string())
+        }
         _ => None,
     }
 }
@@ -89,6 +108,11 @@ pub fn tell(request: &str) -> String {
         Some(answer) => answer,
         None => answer(request),
     }
+}
+
+/// The daemon's own verbs, for the browser side of the process.
+pub fn daemon(request: &str) -> String {
+    answer(request)
 }
 
 fn answer(request: &str) -> String {
@@ -196,6 +220,10 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&hints), None, 0);
             let omnibar = CefString::from(OMNIBAR);
             frame.execute_java_script(Some(&omnibar), None, 0);
+            let colour = CefString::from(COLOUR);
+            frame.execute_java_script(Some(&colour), None, 0);
+            let rail = CefString::from(RAIL);
+            frame.execute_java_script(Some(&rail), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }
