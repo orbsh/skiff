@@ -226,6 +226,19 @@ wrap_window_delegate! {
             1
         }
 
+        // These have to be said out loud: this binding's defaults are 0 for every `can_*`, while CEF's
+        // own default is true. A window that says it cannot be resized advertises min == max in
+        // WM_NORMAL_HINTS, and a tiling compositor floats exactly those (niri did) — the window was
+        // never a dialog, it just refused to be resized.
+        fn can_resize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_maximize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window.as_ref() {
                 *WINDOW.lock().unwrap() = Some(retain(window));
