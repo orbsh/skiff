@@ -68,6 +68,16 @@ Two corrections to the design brief this ADR came with:
   API surface, and this CLI cannot forward it (`clap` rejects unknown arguments). Left untested rather
   than claimed.
 
+## A collector renders no chrome, and the flag has to cross a process boundary
+
+Hints, omnibar, rail and scrollbar are for a reader; a screenshot wants none of them. The obvious
+implementation — a process-static set before boot — does not work, and the way it fails is instructive:
+page scripts run in a **renderer child**, which never sees a static in the browser process. The flag rides
+on the browser's `extra_info` dictionary instead and is read in `RenderProcessHandler::on_browser_created`,
+the renderer's own first callback. `skiffd collect --scripts` flips it, which is how the rail and the
+scrollbar get inspected without a window manager in the way — and that path is worth keeping, because
+screenshotting a real window through a compositor proved unreliable in ways the render itself is not.
+
 ## Cost
 
 A capture is a full second render of that page: 1280×900, 4.6 MB of RGBA in one frame. For a store of

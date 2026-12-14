@@ -26,6 +26,8 @@ struct Job {
     url: String,
     out: std::path::PathBuf,
     size: (i32, i32),
+    /// Keep the page's chrome (hints, rail, scrollbar) — a preview of what a tab would draw.
+    scripts: bool,
     browser: Option<Browser>,
     title: String,
     /// The last composited frame, RGBA, `size.0 * size.1 * 4` bytes.
@@ -42,13 +44,19 @@ thread_local! {
 
 /// Ask for one off-screen render. Returns once the page has been captured (or failed), with the JSON
 /// line the CLI prints.
-pub fn run(cache_dir: &std::path::Path, url: &str, out: &std::path::Path) -> Result<String, String> {
+pub fn run(
+    cache_dir: &std::path::Path,
+    url: &str,
+    out: &std::path::Path,
+    scripts: bool,
+) -> Result<String, String> {
     let size = (1280, 900);
     JOB.with(|slot| {
         *slot.borrow_mut() = Some(Job {
             url: url.to_string(),
             out: out.to_path_buf(),
             size,
+            scripts,
             browser: None,
             title: String::new(),
             frame: Vec::new(),
@@ -56,8 +64,6 @@ pub fn run(cache_dir: &std::path::Path, url: &str, out: &std::path::Path) -> Res
             done: false,
         });
     });
-    // Before CEF starts: a collector renders no chrome, so no page script is installed in its context.
-    crate::ipc::set_collecting(true);
     crate::boot_windowless(cache_dir)?;
     // The loop has ended; whatever the collector wrote is the answer.
     let answer = RESULT.with(|slot| slot.borrow_mut().take());
@@ -71,7 +77,9 @@ thread_local! {
 
 /// Called from `on_context_initialized` when a collector job is waiting: start the hidden browser.
 pub fn start() -> bool {
-    let Some(url) = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.url.clone())) else {
+    let Some((url, scripts)) = JOB.with(|slot| {
+        slot.borrow().as_ref().map(|job| (job.url.clone(), job.scripts))
+    }) else {
         return false;
     };
 
@@ -87,12 +95,20 @@ pub fn start() -> bool {
     settings.background_color = 0xFFFF_FFFF;
     settings.windowless_frame_rate = 30;
 
+    // A collector renders no chrome unless asked: the flag travels with the browser into its renderer
+    // (a static in this process would never be seen there), and `--scripts` is how the rail and the
+    // scrollbar get inspected without a window manager in the way.
+    let mut extra_info = dictionary_value_create();
+    if let Some(info) = extra_info.as_mut() {
+        let key = CefString::from(crate::ipc::BARE_KEY);
+        info.set_int(Some(&key), if scripts { 0 } else { 1 });
+    }
     let created = browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
         Some(&url),
         Some(&settings),
-        None,
+        extra_info.as_mut(),
         None,
     );
     if created == 0 {

@@ -47,9 +47,12 @@ enum Cmd {
     Collect {
         /// The page to render
         url: String,
-        /// Where the PNG goes
+        /// Where the image goes
         #[arg(long)]
         out: PathBuf,
+        /// Keep the page scripts (hints, rail, scrollbar): a preview of what a tab would draw
+        #[arg(long)]
+        scripts: bool,
     },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
@@ -78,7 +81,7 @@ fn main() -> std::process::ExitCode {
         #[cfg(feature = "window")]
         Cmd::Window { url } => window(url.as_deref().unwrap_or("about:blank")),
         #[cfg(feature = "window")]
-        Cmd::Collect { url, out } => collect(&url, &out),
+        Cmd::Collect { url, out, scripts } => collect(&url, &out, scripts),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -97,9 +100,9 @@ fn cef() -> Result<(), String> {
 }
 
 #[cfg(feature = "window")]
-fn collect(url: &str, out: &Path) -> Result<(), String> {
+fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
-    let answer = skiff_window::collect(&cache, url, out)?;
+    let answer = skiff_window::collect(&cache, url, out, scripts)?;
     println!("{answer}");
     Ok(())
 }

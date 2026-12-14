@@ -53,6 +53,9 @@ pub const COLOUR: &str = include_str!("colour.js");
 /// The strip itself, drawn by the page it belongs to.
 pub const RAIL: &str = include_str!("rail.js");
 
+/// The scrollbar's half of the gutter: same numbers as the rail, length proportional to the content.
+pub const SCROLL: &str = include_str!("scroll.js");
+
 /// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
 pub const CHANNEL: &str = r#"
 (() => {
@@ -67,14 +70,16 @@ pub const CHANNEL: &str = r#"
 })()
 "#;
 
-/// A collector renders a page nobody looks at: the hints, the omnibar, the rail and the colour probe
-/// are all chrome for a reader, so a collect run installs none of them.
-static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A collector renders a page nobody looks at: the hints, the omnibar, the rail and the scrollbar are
+/// all chrome for a reader, so a collect run installs none of them.
+///
+/// The flag cannot be a process-static set by the browser process -- page scripts run in a *renderer*
+/// child, which never sees that static. It rides on the browser's `extra_info` instead and is read in
+/// `on_browser_created`, which is the renderer's own first callback.
+static BARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Set before CEF starts; read by every renderer context.
-pub fn set_collecting(on: bool) {
-    COLLECTING.store(on, std::sync::atomic::Ordering::Relaxed);
-}
+/// The key a browser's `extra_info` carries when it wants a page with no chrome.
+pub const BARE_KEY: &str = "bare";
 
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
@@ -222,6 +227,18 @@ wrap_render_process_handler! {
     struct Renderer;
 
     impl RenderProcessHandler {
+        fn on_browser_created(
+            &self,
+            _browser: Option<&mut Browser>,
+            extra_info: Option<&mut DictionaryValue>,
+        ) {
+            let Some(info) = extra_info else { return };
+            let key = CefString::from(BARE_KEY);
+            if info.has_key(Some(&key)) == 1 && info.int(Some(&key)) == 1 {
+                BARE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
         fn on_context_created(
             &self,
             _browser: Option<&mut Browser>,
@@ -238,7 +255,7 @@ wrap_render_process_handler! {
                     return;
             };
             global.set_value_bykey(Some(&name), Some(&mut function), cef::sys::cef_v8_propertyattribute_t::V8_PROPERTY_ATTRIBUTE_NONE.into());
-            if COLLECTING.load(std::sync::atomic::Ordering::Relaxed) {
+            if BARE.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
             // The channel's delivery half, installed before any page script runs. It is a registry
@@ -257,6 +274,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&colour), None, 0);
             let rail = CefString::from(RAIL);
             frame.execute_java_script(Some(&rail), None, 0);
+            let scroll = CefString::from(SCROLL);
+            frame.execute_java_script(Some(&scroll), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }

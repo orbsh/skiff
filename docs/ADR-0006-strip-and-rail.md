@@ -79,6 +79,19 @@ only `length` is the indicator's own, and the scrollbar's length is whatever it 
 `inset` exists because a strip glued to the window edge reads as a frame, not as a control: the bar sits
 in from the edge by the same amount as the scrollbar does on the other side.
 
+## The scrollbar is the same strip
+
+The scrollbar is drawn too (`scroll.js`), for the same reason and in the same place: the platform's own
+bar cannot be six pixels wide, cannot be inset, and its corners are not ours to shape. So the native one
+is removed — `display:none` on the pseudo-element is what actually takes it away in this engine, because
+`scrollbar-width` alone left a white track sitting exactly where the thumb belongs — and a `position:fixed`
+thumb is drawn against the viewport: length proportional to the content, one colour, no track.
+
+It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.
+The differences are the two the numbers do not express: the scrollbar's length follows what it scrolls,
+and its colour carries no information, where the indicator's length is fixed and its bands carry the
+identity of their pages.
+
 ### Drawn by the page, not by the window
 
 CEF Views offers no paint hook — `CefViewDelegate` has layout and size, no drawing — so a native rail

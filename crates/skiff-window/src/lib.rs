@@ -162,8 +162,8 @@ mod panel;
 ///
 /// No window is created, nothing takes focus, and the render shares this process's session — which is
 /// the whole point (ADR-0007).
-pub fn collect(cache_dir: &Path, url: &str, out: &Path) -> Result<String, String> {
-    collect::run(cache_dir, url, out)
+pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result<String, String> {
+    collect::run(cache_dir, url, out, scripts)
 }
 
 /// Open one frameless window on `url` and run CEF's message loop until it closes.
