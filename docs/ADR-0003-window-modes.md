@@ -1,0 +1,52 @@
+# ADR: swarm and integrated windows, mixed, with four hint destinations
+
+Date: 2026-12-14  Status: **Accepted** — design only.
+
+## Context
+
+mudra has exactly one window mode: a page is a window, tiled by niri, placed on a workspace, its width
+remembered. That is right for reading a flood — a column per page, one keystroke to the next — and wrong
+for the long tail: checking three things, comparing two pages, keeping one open while scrolling another.
+A normal browser is better at the long tail, and mudra cannot become one, because its windows are
+chromium `--app` windows it can only place, not design.
+
+With CEF the window is ours, so both shapes can exist in one program — and the choice belongs to the
+moment a link is followed, not to a global setting.
+
+## Decision
+
+Two window modes, mixable at runtime:
+
+- **swarm** — one window per page. The WM is asked for workspaces, focus and column width through the
+  `wm.rs` capability interface (niri today). This is a *capability*, not a dependency: with no WM the
+  windows still open, they just do not tile.
+- **integrated** — one main window with pages as tabs: one CEF browser per tab, stacked inside the
+  window, with the tab strip drawn by the console's leptos code. The console is the main window's
+  fixed first tab and cannot be closed by `x`.
+
+The console is the main window in both modes. Swarm windows are siblings of it, not children of a tab.
+
+Hints choose the destination, each with a foreground and a background form:
+
+    hint          open in place                       (mudra: hint)
+    hintTab       open as a tab in the main window     (foreground: switch to it)
+    hintTabBg     ... without switching
+    hintSwarm     open as its own window, focused      (mudra: hintNew)
+    hintSwarmBg   ... without taking focus
+
+Background means what it says in both cases: the page is created, recorded and loaded, and nothing is
+raised. A background tab is marked unread; a background swarm window is created unfocused and left for
+the WM to place.
+
+## Consequences
+
+- One browser per tab, N per window: memory is bounded by a policy, not by hope. Tabs that have been
+  idle for a configurable time are dropped (navigation discarded, row kept) and reload on activation.
+- A tab can be promoted to a swarm window and a swarm window can be collapsed into a tab; both are
+  window operations, so the page's identity in the store does not change.
+- The hint UI is ours in both modes (an injected leptos layer), so a hint's label, size and key are the
+  same whether the target is a tab or a window.
+- The WM path stays the only place that knows about workspaces. Integrated mode works without any WM
+  cooperation at all, which is what makes the WM dependency a fallback rather than a requirement.
+- Keymap grows by four entries (`hintTab`, `hintTabBg`, `hintSwarm`, `hintSwarmBg`); mudra's `hint` and
+  `hintNew` keep their meanings and their keys.

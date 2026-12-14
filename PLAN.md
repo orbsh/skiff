@@ -1,0 +1,55 @@
+# skiff — implementation plan
+
+设计源：本仓 `docs/`（`ADR-0001-own-the-renderer.md`、`ADR-0002-one-process.md`、`ADR-0003-window-modes.md`、`MIGRATION.md`），mudra 仓 `docs/SCHEMA.md`、`docs/EXTENSIONS.md`、`docs/KEYS.md`、`PLAN.md`（迁移来源的行为记录）。本文件是索引：哪些落了、哪些还开着、每项"算完成"的判据是什么。
+
+## 前置（2026-12-14）
+
+- [x] 立项与命名 — skiff / `skiffd` / `skiff://panel/` / `window.__skiff_invoke` / `skiff:before_navigate` — 见 `docs/ideas` 前身（mudra `docs/ideas/skiff-cef.md`）与 README
+- [x] 架构文档 — 三种形态（swarm / 集成 / 混合）、四态 hint、单进程裁决 — `docs/ADR-0001..0003`
+- [ ] 名字占位：远端 `orbsh/skiff`、`iffy.me:infra/skiff`（用户手工建仓）
+
+## P1 — 把 mudra 搬过来（能用的直接复制）
+
+判据：`cargo test --workspace` 全绿；用复制过来的 store 打一条新页面，console 能列出来。
+
+- [ ] 复制 crate：`mudra-store` → `skiff-store`、`tag-forest`、`mudra-panel` → `skiff-panel`（改包名与 feature 名，代码不动）
+- [ ] 复制 `crates/mudrad` 的非浏览器部分：`control.rs` 动词面、`store`、召回索引、`config.rs`、`os.rs`、`wm.rs`
+- [ ] 复制数据：`~/.local/share/mudra/store` → `~/.local/share/skiff/store`；`md/`、`extensions/`、`profiles/` 同样搬；`~/.config/mudra/{config.kdl,local.kdl,adblock.txt}` → `~/.config/skiff/`
+- [ ] 砍掉：`spawn.rs`（外部进程与锁）、`cdp/`（tungstenite 客户端、轮询）、`frontend/`（MV3 扩展）、`extensions/adblock/`、`mudra-cli` 的 `targets`/`reopen` 一类进程动词
+- [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）
+
+## P2 — CEF 底座（窗口 / 键 / 错误页，最小可用）
+
+判据：一个无框窗口能开网页；`OnStatusMessage` 静默；`z`/`e`/`d` 在任意页面（含 404）生效；断网走内置错误页且键位仍可用。
+
+- [ ] `cef-rs` 依赖 + 各平台 CEF 预编译包；`cef_execute_process` 放在 `main()` 最顶端
+- [ ] 无框窗口；`OnStatusMessage` 空实现
+- [ ] `OnPreKeyEvent`：先接 `z`（关页）、`e`/`d`（滚动）、`a`（地址栏呼出占位）
+- [ ] `OnLoadError`：内置错误页，键位与地址栏可用
+- [ ] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板静态服务 9299 与 WS 9300）
+
+## P3 — 窗口模式与 hint 四态
+
+判据：同一条链接能落在四处（原地 / 主窗口标签前 / 主窗口标签背 / 独立窗口前后），console 始终是主窗口，swarm 窗口在 niri 下能分到 workspace 并记住列宽。
+
+- [ ] 集成模式的标签条（leptos 画，一个窗口 N 个 browser，见 ADR-0003）
+- [ ] swarm 模式：每页一窗；`wm.rs` 绑 CEF 窗口句柄（`OnAfterCreated` 取 handle）
+- [ ] 混合：主窗口可容纳标签，也可把标签"弹"成 swarm 窗口，反之收回来
+- [ ] hint 四态：`hint` / `hintTab` / `hintTabBg` / `hintSwarm` / `hintSwarmBg`，键位按 mudra 的 `hint`/`hintNew` 扩展
+- [ ] 后台模式：不抢焦点（`OnAfterCreated` 里不 focus）、标签背景态不进前台
+
+## P4 — 扩展与外部集成（保持现有模式）
+
+判据：一个 CGI 扩展能拦导航（allow/deny/redirect 三态都验）；页面文本能喂给外部脚本；`compose` 的 verbs 与 mudra 一致（`/open`、`/brief`、`/exec_js` 形态）。
+
+- [ ] `OnBeforeBrowse` → induction 子进程的 `skiff:before_navigate`，200ms 预算，失败放行
+- [ ] 页面文本出口：`CefFrame::GetSource` / 注入提取 → 管道喂 runner（AI 摘要、brief）
+- [ ] 本地 HTTP/WS 面：`/open`、`/brief`、`/exec_js`、事件流（page_open/page_close/tag_set）
+- [ ] store 的 AdRule（ns 10）→ `OnBeforeResourceLoad` 内存匹配并 `RV_CANCEL`
+- [ ] `rbw` 填密：按键 → 取当前 host 凭证 → 注入密码框
+
+## P5 — 收尾
+
+- [ ] flake 打包：`libcef.so`、`locales/`、`icudtl.dat` 布局与校验；`WAYLAND_DISPLAY` 自动加 `--ozone-platform=wayland`
+- [ ] systemd user 单元 `skiffd`，替代 `mudrad`
+- [ ] `docs/SCHEMA.md`、`docs/KEYS.md`、`docs/EXTENSIONS.md` 从 mudra 复制并去掉扩展段落
