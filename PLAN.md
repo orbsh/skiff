@@ -58,6 +58,7 @@
 - [ ] DOM → Markdown **不需要 OSR**（结论已写进 ADR-0007；本轮把落点做出来了）：`execute_java_script` / `frame.get_source` 在可见标签里就有；readability + HTML→MD 是本地纯文本处理，AI 摘要走外部 HTTP。下一步：`/collect` 动词（取 HTML → 转 MD → 落库）
 - [ ] 缩略图存哪/什么格式：现在 PNG（无 C 编解码器），终态大概率 WebP（mudra 用的那个），要转码器不要渲染器
 - [x] **批量导出落地** — 2026-12-14：`skiffd md <url>…` / `--from-store [--limit N]`；一页一个**无窗口**浏览器（`browser_host_create_browser` + 空 `WindowInfo`），按序排队，**导出落到 verbs 的那一刻就关**（不是定时关），加载超 30s / 导出超 10s 记错误并跳过。规则由浏览器侧 `/extract_for` 算好推进页面（`__skiff_rules`），再 `__skiff_export_now()` 一条消息完成——页面侧那版在两条消息之间 await，在队列里就是会挂（实测三页全部无导出）。实测三页：`{"errors":[],"ok":3,"requested":3}`，三个文件内容正确
+- [x] **保存链接（外部打开流程）** — 2026-12-14，ADR-0010：`skiffd save <url> [--title] [--no-thumb] [--ctx]` 与动词 `/collect`。先落**行**（`collect_page`：closed 行、无 target、列表末尾），再让**子进程** `skiffd collect` 出图到 `<data>/thumbs/<page id>.webp`，标题从采集结果回填（调用方给的标题优先）。子进程不碰 store，所以父进程持锁时不会抢锁。实测：`{"ok":true,"page_id":1,"title":"Batch two","thumb":"…/1.webp","colour":"#040404"}`，`skiffd check` → `#1 Batch two`；`/collect` 带 title 保留调用方的标题，`no_thumb` 只落行
 - [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
 
 ## P3 — 窗口模式与 hint 四态
