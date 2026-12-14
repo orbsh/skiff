@@ -318,6 +318,8 @@ wrap_window_delegate! {
                 return;
             };
             let mut view = View::from(browser_view);
+            // The same argument as the browser surface: the window is paper until the page paints.
+            window.set_background_color(0xFFFF_FFFF);
             window.add_child_view(Some(&mut view));
             window.show();
             if !self.registered.replace(true) {
@@ -403,7 +405,11 @@ pub fn open_window(target: &str) {
     let slot: WindowSlot = Rc::new(RefCell::new(None));
     let mut client = SkiffClient::new(slot.clone());
     let url = CefString::from(target);
-    let settings = BrowserSettings::default();
+    // Paper, not ink. CEF's C++ `CefBrowserSettings` defaults this to white, but this binding's
+    // `Default` zeroes the struct — and a zero colour is transparent black, so every page that does not
+    // paint its own background (and every gap before the first paint) showed the window's black.
+    let mut settings = BrowserSettings::default();
+    settings.background_color = 0xFFFF_FFFF;
 
     let mut view_delegate = SkiffBrowserView::new();
     let browser_view = browser_view_create(
