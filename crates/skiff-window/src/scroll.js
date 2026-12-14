@@ -1,6 +1,6 @@
 // Skiff's scrollbar: the other half of the gutter (ADR-0006).
 //
-// One line. No track, no caps, no ring: at three pixels a rounded end is a rounding nobody can see, and a
+// One line. No track, no caps, no ring: at four pixels a rounded end is a rounding nobody can see, and a
 // border around a line is only a thicker line. The indicator wears the bands, the ring and the optional
 // round ends; the scrollbar carries no information beyond "there is more, and you are here", so it stays
 // a line.
@@ -8,12 +8,12 @@
 // It shares the gutter's width and inset with the indicator, because they are one strip seen twice.
 //
 // Drawn in the page for the same reason the rail is: a native CEF window gives no paint hook, so a page is
-// the only surface skiff can draw on. And the platform's own bar cannot be three pixels wide, cannot be
+// the only surface skiff can draw on. And the platform's own bar cannot be four pixels wide, cannot be
 // inset, and its corners are not ours to shape.
 (() => {
   if (window.__skiff_scroll) return
 
-  const cfg = { width: 3, inset: 4, colour: 'rgba(0,0,0,.40)' }
+  const cfg = { width: 4, inset: 4, colour: 'rgba(0,0,0,.40)' }
 
   function mount() {
     // The native bar goes. `display:none` on the pseudo-element is what actually removes it in this

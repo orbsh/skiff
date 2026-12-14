@@ -34,7 +34,7 @@ strip's model does not assume one view per tab forever.
 
 The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
 
-- width: the same as the scrollbar's — **one line**, 3 px by default, configurable;
+- width: the same as the scrollbar's — **one line**, 4 px by default, configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
   and both are that same width;
 - **one bar, fixed length** (configurable, default 120 px), vertically centred. Its interior is divided
@@ -82,11 +82,11 @@ in from the edge by the same amount as the scrollbar does on the other side.
 ## The scrollbar is the same strip
 
 The scrollbar is drawn too (`scroll.js`), for the same reason and in the same place: the platform's own
-bar cannot be three pixels wide, cannot be inserted, and its corners are not ours to shape. So the native
+bar cannot be four pixels wide, cannot be inserted, and its corners are not ours to shape. So the native
 one is removed — `display:none` on the pseudo-element is what actually takes it away in this engine,
 because `scrollbar-width` alone left a white track sitting exactly where the line belongs — and a
 `position:fixed` line is drawn against the viewport: length proportional to the content, one solid colour,
-no track, **no caps and no border**. At three pixels a rounded end is a rounding nobody can see, and a border
+no track, **no caps and no border**. At four pixels a rounded end is a rounding nobody can see, and a border
 around a line is only a thicker line; `corner` is the indicator's key alone.
 
 It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.

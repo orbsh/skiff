@@ -19,7 +19,7 @@
   // Width, inset and corner are the gutter's numbers: the scrollbar wears the same three
   // (`stripWidth`, `stripInset`, `stripCorner`), because they are one strip seen twice. Only the
   // length is the indicator's own.
-  const cfg = { width: 3, inset: 4, length: 120, corner: 'round' }
+  const cfg = { width: 4, inset: 4, length: 120, corner: 'round' }
 
   let seq = 0
   const pending = new Map()
