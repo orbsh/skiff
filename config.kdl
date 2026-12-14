@@ -1,0 +1,169 @@
+// skiff config (KDL v2).
+//
+// Two halves, and the split is the point. The blocks OUTSIDE `default` decide a
+// LAUNCH or a rule — proxy, search URL, extraction, extensions, the server port.
+// No running browser can be told about them, so they are the machine owner's.
+//
+// The blocks INSIDE `default` are what the console edits: every key the extension
+// reads on a /config sync. The file states what each one is worth before anyone
+// overrides it; the store holds what this person made it, and the console's reset
+// icon per section hands a section back to exactly these numbers. Both layers are
+// read at daemon start, so editing this file is a restart, not a live edit — the
+// store is the live layer.
+//
+// Layers, later wins: `default` ← ~/.config/skiff/local.kdl ← the store.
+// `local.kdl` belongs to one machine and must not be committed (the deployed tree
+// is a git worktree, so edits there show up as repository changes).
+
+browser {
+    // Every window is started with --proxy-server=<this>. One value for all
+    // contexts on purpose: which backend a request takes is sing-box's job, and
+    // a rule system here would duplicate it while being impossible to constrain
+    // from outside. Empty/absent = direct.
+    // proxy "127.0.0.1:7890"
+
+    // What the address line does with text that is not an address: `{q}` is the
+    // URL-encoded query. This is the only "what does Enter mean" knob — the rule
+    // itself is Chrome's: a scheme, or one token naming a host (a dot,
+    // localhost, an IP, a :port) opens; anything else searches.
+    search "https://www.google.com/search?q={q}"
+}
+
+// Chrome's own surfaces (chrome://, chrome-extension://, devtools://, about:)
+// never enter the page list — that is hard-wired, because they are browser
+// furniture, not reading material. Extra prefixes go here, one line:
+// pages {
+//     exclude "https://vault.bitwarden.com"
+// }
+
+// How a page becomes a markdown document (`m`, or `:exportMd`). The selectors are
+// applied in the page; the daemon owns the directory, the file name and the
+// frontmatter. One group, not two: a host's selectors and the name of the file
+// they produce only make sense together, and splitting them would let the two
+// halves of one rule drift apart.
+// A child node with a block is a per-host rule: its name is the host (or a
+// host suffix, longest match wins), and only the fields it names override the
+// globals below — a site that sets `images` keeps the global `drop`.
+extract {
+    // No `dir` = `<data>/md`, next to `thumbs/`. A `dir` here (or in local.kdl)
+    // overrides it; ~ and relative paths resolve against HOME.
+    frontmatter true                        // title/url/exported block at the top of each file
+    content "article, main, [role=main]"    // where the article starts; first match wins, body is the floor
+    drop "nav, aside, footer, header, form, .ad, [aria-hidden=true]" // removed inside that region
+    images "keep"                           // keep (remote image links) | drop
+    minWidth 120                            // px, natural size; smaller images are dropped (0 = no floor)
+    minHeight 120
+    maxImages 200
+    // "mp.weixin.qq.com" {
+    //     content "#js_content"
+    //     drop ".qr_code_pc, .rich_media_tool"
+    //     images "drop"
+    // }
+}
+
+extensions {
+    // name is what the session logs call it; the schema (what it listens to)
+    // comes from the script's own hello. Two spellings:
+    //   name "path/to/guest"                                    defaults
+    //   name {
+    //       cmd "path/to/guest"
+    //       idle_ttl 60          // seconds; 0 = never reap
+    //       resident true        // start at boot, never reap
+    //   }
+    // `cmd` may be absolute, `~/…` (against HOME), or RELATIVE — a relative one
+    // is resolved against the directory of the config file that declares it.
+    // Nothing is started at boot unless it says `resident true`: a delivery
+    // (an event, a verdict) starts the guest, and `idle_ttl` seconds after the
+    // last one it reaps itself. `resident` is for a guest the 200ms navigation
+    // verdict has to consult — that budget cannot pay for a cold start. A guest
+    // that declares the verdict event is kept warm regardless.
+    bwfill {
+        cmd "scripts/guests/bw_fill.py"
+        idle_ttl 60
+    }
+}
+
+server {
+    port 8899
+}
+
+// ---- the console's half: the defaults a section is reset to ----
+default {
+    status {
+        font "12px monospace"     // status bar font
+        height 16                 // status bar height px
+        fg "oklch(0.51 0 0)"      // dark gray by default; "auto" = black or white, picked from bg's luminance
+        bg "oklch(0 0 0 / 0.1)"   // normal mode; the alpha is part of the colour (0.55 for a heavier strip)
+        insertFg "auto"
+        insertBg "oklch(0.931 0 0 / 0.1)"
+        blur 12                   // frosted-glass radius px (the strip, command panel and hint labels); 0 = off
+        // The bar's left half: the page's own controls — the mark, the two
+        // ratings, the tags — the same three the console's row carries, so a
+        // page can be rated while it is read instead of from the list. They
+        // make the bar a full-width strip (controls left, status right); false
+        // keeps the corner chip with the status alone.
+        actions true
+    }
+
+    hint {
+        fg "auto"                        // "auto" = black/white, picked from bg's luminance
+        bg "oklch(0.277 0 0)"            // gruvbox dark gray — dark tint + blur is what reads as glass; its alpha is `opacity`
+        borderColor "oklch(0.277 0 0 / 0.45)" // the ring that gives a translucent label an edge; same hue, more alpha
+        borderWidth 1                    // ring thickness px; 0 = no ring at all
+        blur 12                          // frost radius px for the labels (the bar has its own `bar { blur }`)
+        chars "asdfghjkl;qwertyuiopzxcv" // character pool; assignment follows this order
+        fontSize 14                      // hint label font size px — read at a glance over page text
+        opacity 0.42                     // hint label alpha: the page shows through the frost (0.3 glassier, 0.55 more body)
+        textUpper false                  // hint label text in capitals (a / sd / jk → A / SD / JK)
+    }
+
+    // The console's own rail: the strip of surface names down one edge. Its two
+    // switches are its own group because they are the chrome, not the page.
+    rail {
+        upper true                       // labels in capitals (page / tag / hook …)
+        right false                      // on the right edge — its labels then read downward
+    }
+
+    console {
+        bg "oklch(0.956 0.055 96.2)"  // the page
+        fg "oklch(0.344 0.007 48.5)"  // body text
+        panel "oklch(0.922 0.055 92.5)" // cards and popovers
+        chip "oklch(0.894 0.057 89.2)" // resting pills and buttons
+        line "oklch(0.825 0.051 85.1)" // hairlines and borders
+        muted "oklch(0.619 0.029 67.3)" // second-rank text, counts
+    }
+
+    actions {
+        tagPath false // the filter strip's chips show the whole path, not just the name
+    }
+
+    command {
+        bg "oklch(0.956 0.055 96.2)" // command panel hue: gruvbox light yellow
+        fg "oklch(0.344 0.007 48.5)" // command panel text: gruvbox dark gray
+        opacity 0.62                 // panel alpha; lower = more frost, higher = more colour
+        scrollbar 2                  // candidate list scrollbar width px (thumb only, no track)
+    }
+
+    progress {
+        height 2                   // page-load bar thickness px; 0 = no bar
+        colors "oklch(0.832 0.159 83), oklch(0.765 0.158 110.8)" // stops, comma separated: one flat colour at a time, walks yellow -> green
+    }
+
+    sequence {
+        timeout 1200 // ms a sequence opener waits for its second key (y → yy / yt)
+    }
+
+    scroll {
+        stepLines 1                         // lines per scroll key (h/j/k/l)
+        overlapPercent 20                   // share of the viewport kept when paging a whole page (SPC/pageUp): 20% = 80% step; half-page is 50% by construction
+        markColor "oklch(0.725 0.143 77.7)" // the page-break marker's hue (amber: a pale tint disappears on warm pages); alpha is fixed
+    }
+
+    title {
+        rowTagPath false // a page's tag capsules show the whole path, not just the name
+        thumbnails true    // hover preview in the console: the daemon keeps one webp per page
+        thumbWidth 420     // preview width px — the capture is scaled, the page never is
+        thumbQuality 72    // webp quality (0-100)
+        indent 1.4         // page-tree indent per nesting level, in em
+    }
+}

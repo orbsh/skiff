@@ -16,7 +16,9 @@
 - [x] okm 始终跟随最新（用户裁决 2026-12-14）：workspace 一律 `branch = "main"`，rev 只由 Cargo.lock 钉；升级到 `4ae9a539` 后同一个 store 仍读得出来（141 页、epoch 5461 不变），布局若变了就随那次提交做 `/export` → `/import`，不因为怕转换而停在上游
 - [x] 复制数据：`~/.local/share/skiff/{store,md,extensions}`（261M / 24K / 111M）、`~/.config/skiff/{config.kdl,local.kdl,adblock.txt}`；`profiles/` 不搬（chromium 格式）。实测 `skiffd check`：**141 页在开、epoch 5461、ctx inbox**
 - [x] `skiffd` 骨架：`check`（读库自查）与 `run`（unix socket，一行 JSON 一答：`status` / `pages`），实测三答正常、未知动词被拒 — 2026-12-14
-- [ ] 复制 `crates/mudrad` 的非浏览器部分：`control.rs` 动词面、召回索引、`config.rs`、`os.rs`、`wm.rs`（`control.rs` 3250 行里大半是 instance/target 模型，要按 CEF 的窗口模型重接，不是照搬）
+- [x] 搬 `config.rs` / `os.rs` / `wm.rs` 进 `skiffd`（lib + bin 两层）：配置三层（**编进二进制的默认层** + `~/.config/skiff/{config.kdl,local.kdl}`），路径与锁走 `os::platform()`，niri 适配原样 — 2026-12-14，26 条测试全绿（配置合并/键别名/平台/窗口管理器各半）
+- [x] 单实例锁：`flock <data>/skiffd.lock`，先抢锁再绑 socket。实测第二个 `skiffd run` → `another daemon is already running`，退出码 1；第一个的 `status` 正常
+- [ ] 复制 `control.rs` 的动词面与召回索引（3250 行里大半是 instance/target 模型，要按 CEF 的窗口模型重接，不是照搬）
 - [ ] 砍掉（复制时确认这些没有一起进来）：`spawn.rs`（外部进程与锁）、`cdp/`（tungstenite 客户端、轮询）、`frontend/`（MV3 扩展）、`extensions/adblock/`、`mudra-cli` 的 `targets`/`reopen` 一类进程动词
 - [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）
 

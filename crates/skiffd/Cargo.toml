@@ -12,6 +12,14 @@ path = "src/main.rs"
 skiff-store = { path = "../skiff-store" }
 serde_json = { workspace = true }
 clap = { workspace = true }
+kdl = { workspace = true }
+libc = { workspace = true }
+# `os::shutdown_signal` — SIGTERM/SIGINT turn into a future the daemon selects on. Keeping it in
+# tokio is cheaper than hand-rolling a self-pipe, and tokio is already in the workspace's set.
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

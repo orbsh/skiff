@@ -1,12 +1,12 @@
 //! skiffd — the process (docs/ADR-0002-one-process.md).
 //!
-//! Right now it holds two things: the store it was given (copied from mudra, same okm revision) and
-//! one socket every other component talks to. The windows arrive with CEF; when they do, they are
-//! this process's windows, not a service it spawns.
+//! It holds the store it was given (copied from mudra), the config it reads, and one socket every
+//! other component talks to. The windows arrive with CEF; when they do, they are this process's
+//! windows, not a service it spawns.
 //!
-//! `check` reads the store and prints what it found — that is the migration check from
-//! docs/MIGRATION.md, not a debugging helper: the copied store either opens at the pinned revision or
-//! the copy is wrong.
+//! `check` reads the store and the config and prints what it found — that is the migration check
+//! from docs/MIGRATION.md, not a debugging helper: the copied store either opens or the copy is
+//! wrong.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,6 +14,14 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
+
+use skiffd::config;
+use skiffd::os::platform;
+
+/// The default layer, inside the binary. A daemon whose config depends on where its executable sits
+/// is a daemon that breaks the first time it is moved (or run through a symlink, or from a store
+/// path), so the shipped defaults are compiled in and only the user's two layers are read from disk.
+const DEFAULT_CONFIG: &str = include_str!("../../../config.kdl");
 
 #[derive(Parser)]
 #[command(name = "skiffd", about = "skiff's process: store, verbs, windows")]
@@ -24,11 +32,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Read the store and report what is in it (the migration check)
+    /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
     Run {
-        /// Socket path; defaults to $XDG_RUNTIME_DIR/skiffd.sock
+        /// Socket path; overrides `daemon { socket … }` and the default under $XDG_RUNTIME_DIR
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -49,21 +57,33 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// `$SKIFF_HOME`, else `$XDG_DATA_HOME/skiff`, else `~/.local/share/skiff`.
 fn data_dir() -> Result<PathBuf, String> {
-    if let Some(p) = std::env::var_os("SKIFF_HOME") {
-        return Ok(PathBuf::from(p));
-    }
-    if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(p).join("skiff"));
-    }
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home).join(".local/share/skiff"))
+    platform().data_dir()
 }
 
-fn socket_path(given: Option<&Path>) -> Result<PathBuf, String> {
+fn load_config() -> Result<Value, String> {
+    let user = config::user_config_path();
+    let local = config::local_config_path();
+    config::load_embedded(DEFAULT_CONFIG, user.as_deref(), local.as_deref())
+}
+
+/// A dotted read: `get(&cfg, &["daemon", "socket"])`.
+fn get<'a>(cfg: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut cur = cfg;
+    for k in path {
+        cur = cur.get(*k)?;
+    }
+    Some(cur)
+}
+
+fn socket_path(cfg: &Value, given: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = given {
         return Ok(p.to_path_buf());
+    }
+    if let Some(s) = get(cfg, &["daemon", "socket"]).and_then(Value::as_str) {
+        if !s.is_empty() {
+            return Ok(PathBuf::from(s));
+        }
     }
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         return Ok(PathBuf::from(dir).join("skiffd.sock"));
@@ -90,6 +110,23 @@ fn check() -> Result<(), String> {
     for (k, p) in live.iter().take(5) {
         println!("  #{} {} — {}", k.id, trim(&p.title, 60), trim(&p.url, 70));
     }
+
+    let cfg = load_config()?;
+    let keys = get(&cfg, &["keys"]).and_then(Value::as_object).map_or(0, |m| m.len());
+    println!("config: {keys} keys bound");
+    for (label, path) in [
+        ("user", config::user_config_path()),
+        ("local", config::local_config_path()),
+    ] {
+        match path {
+            Some(p) if p.exists() => println!("  {label} layer: {}", p.display()),
+            Some(p) => println!("  {label} layer: {} (absent)", p.display()),
+            None => println!("  {label} layer: unknown"),
+        }
+    }
+    if let Some(s) = get(&cfg, &["daemon", "socket"]).and_then(Value::as_str) {
+        println!("  socket: {s}");
+    }
     Ok(())
 }
 
@@ -99,7 +136,12 @@ fn trim(s: &str, n: usize) -> String {
 }
 
 fn run(socket: Option<&Path>) -> Result<(), String> {
-    let path = socket_path(socket)?;
+    let cfg = load_config()?;
+    let path = socket_path(&cfg, socket)?;
+    // One daemon per data directory, enforced by the OS rather than by a socket's existence: the
+    // lock is taken before the socket is bound, so two `skiffd run` racing for the same store cannot
+    // both win and interleave writes.
+    let _lock = platform().lock_singleton(&data_dir()?)?;
     if path.exists() {
         // A stale socket is the one thing a socket cannot survive; a live daemon is not something
         // this should fight with. Refuse, and say which is which.
@@ -110,8 +152,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         }
     }
     let store = open_store()?;
-    let listener =
-        UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
+    let listener = UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
     for conn in listener.incoming() {
         let mut s = conn.map_err(|e| e.to_string())?;
