@@ -41,7 +41,7 @@ pub(crate) struct MainArgs {
 
 impl MainArgs {
     pub(crate) fn new() -> Self {
-        let strings: Vec<CString> = std::env::args()
+        let mut strings: Vec<CString> = std::env::args()
             .map(|a| CString::new(a).unwrap_or_default())
             .collect();
         // No Ozone switch on purpose: CEF takes an X11 window handle on Linux, so under a Wayland
@@ -49,6 +49,15 @@ impl MainArgs {
         // `--ozone-platform=wayland` would leave nothing to hand CEF.
         // CEF switches a caller wants appended go here — children inherit them, because a child is
         // this binary re-executed with its own `--type=…`.
+        //
+        // The proxy switch is the one this machine cannot do without: direct TLS is reset here (measured
+        // with openssl s_client), so every page load fails with ERR_CONNECTION_RESET unless CEF is told
+        // about the local proxy. Chromium does not read `http_proxy`, so the translation is explicit and
+        // the variable is skiff's own.
+        if let Some(proxy) = std::env::var_os("SKIFF_PROXY").filter(|p| !p.is_empty()) {
+            let switch = format!("--proxy-server={}", proxy.to_string_lossy());
+            strings.push(CString::new(switch).unwrap_or_default());
+        }
         let mut pointers: Vec<*mut c_char> =
             strings.iter().map(|s| s.as_ptr().cast_mut()).collect();
         let main = cef::MainArgs {

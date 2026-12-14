@@ -34,7 +34,7 @@
 - [x] 标题同步 — 2026-12-14：`DisplayHandler::on_title_change` → `Window::set_title`（挂在 `display_handler` 上，`on_status_message` 保持默认空实现即静默状态栏）。窗口句柄存在 `static WINDOW: Mutex<Option<Window>>`：标题按 `Browser` 送达而 `set_title` 在 `Window` 上，CEF 没有「哪扇窗属于这个 view」的查询；持有引用要自己加计数（`cef::rc::Rc::add_ref` + `ConvertReturnValue::wrap_result`），`on_window_destroyed` 里清空。实测 niri 显示 `Title: "skiff title test"`
 - [x] `OnPreKeyEvent`：`z` 关页、`e`/`d` 滚动、`a` 认键但只打印（地址栏还没有 UI）— 2026-12-14 实测：`d` `d` `e` 令标题里的 `scrollY` 走 0 → 120 → 240 → 120（页内脚本把 `scrollY` 写进 `document.title`，niri 读标题即可观测）；随后 `z` 关窗、进程自行退出。滚动用 `frame.execute_java_script("window.scrollBy(0, ±120)")`，不发合成按键——页面自己的滚动容器才算「用户看到的位置」；只吃 `RAWKEYDOWN`（连 `CHAR` 一起吃会把键吞掉）
 - [x] `OnLoadError`：内置错误页 — 2026-12-14：`data:text/html;charset=utf-8,` + 百分号编码，画错误码、失败 URL、`z closes this page`；键挂在窗口上而非页面上，所以错误页里 `z` 照样有效。实测 `file:///nonexistent/missing.html` → 标题变 `ERR_FILE_NOT_FOUND`、正文三行齐全（截图确认）
-- [ ] 渲染进程的 DNS 解析：本环境里 `https://example.org` 报 `ERR_NAME_NOT_RESOLVED` 而 `data:` URL 正常，先查是不是 CEF 没走系统解析/代理
+- [x] 真实站点能开 — 2026-12-14：此前 `https://example.org` 失败不是 CEF 的解析问题，本机 `getent`/`curl` 也解析不了该域名（本地解析器没有它）；而真正挡住所有站点的是一处环境事实：**本机直连 TLS 被重置**（`openssl s_client github.com:443` 无响应、CEF 报 `net_error -101 ERR_CONNECTION_RESET`），出口在 sing-box（127.0.0.1:7890）。chromium 不读 `http_proxy`，所以在 `MainArgs` 里加 `SKIFF_PROXY` → `--proxy-server=`。实测 `SKIFF_PROXY=http://127.0.0.1:7890 skiffd window https://github.com` 渲染出完整 GitHub 首页（截图确认）。代理配置以后要进 `config.kdl`，那时删掉这个环境变量
 - [ ] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板静态服务 9299 与 WS 9300）
 
 ## P3 — 窗口模式与 hint 四态
