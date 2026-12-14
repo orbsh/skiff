@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/skiff-store", "crates/tag-forest", "crates/skiff-panel", "crates/skiffd"]
+members = ["crates/skiff-store", "crates/tag-forest", "crates/skiff-panel", "crates/skiffd", "crates/skiff-window"]
 
 [workspace.package]
 edition = "2024"
