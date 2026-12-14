@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use cef::*;
+use serde_json::{json, Value};
 
 use crate::panel;
 
@@ -125,6 +126,16 @@ pub fn hint_done() {
 }
 
 /// The page asked for another window (a hint taken in "new" mode).
+/// Tell the daemon about this browser's page. The target id is CEF's own browser identifier: unique
+/// inside the process, stable for the life of the browser, and the only name a window has here.
+fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let mut body = serde_json::Map::new();
+    body.insert("verb".into(), json!(verb));
+    body.insert("target_id".into(), json!(format!("w{}", browser.identifier())));
+    more(&mut body);
+    let _ = crate::ipc::tell(&Value::Object(body).to_string());
+}
+
 pub fn open_window_at(url: &str) {
     open_window(url);
 }
@@ -179,9 +190,17 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
-        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
-            if let (Some(title), Some(window)) = (title, self.window.borrow().as_ref()) {
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let Some(title) = title else { return };
+            if let Some(window) = self.window.borrow().as_ref() {
                 window.set_title(Some(title));
+            }
+            // The store learns titles from us: chromium announces one, and a page that sets its
+            // title late would otherwise keep whatever it was born with.
+            if let Some(browser) = browser {
+                report(&browser, "/page_title", |body| {
+                    body.insert("title".into(), json!(title.to_string()));
+                });
             }
         }
 
@@ -196,12 +215,22 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_load_start(
             &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
             _transition_type: TransitionType,
         ) {
             // A hint session cannot outlive the page it was drawn on.
             SESSION_OPEN.store(false, Ordering::Relaxed);
+            // A page row is written when the page starts: a navigation in this window is a page
+            // the console must be able to name, and the title arrives later (on_title_change).
+            let (Some(browser), Some(frame)) = (browser, frame) else { return };
+            if frame.is_main() != 1 {
+                return;
+            }
+            let url = crate::ipc::userfree_to_string(&frame.url());
+            report(&browser, "/page_open", |body| {
+                body.insert("url".into(), json!(url));
+            });
         }
 
         fn on_load_error(
@@ -229,7 +258,10 @@ wrap_life_span_handler! {
     struct Life;
 
     impl LifeSpanHandler {
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                report(&browser, "/page_close", |_| {});
+            }
             // The last window closing is the process having nothing left to do.
             if LIVE.fetch_sub(1, Ordering::SeqCst) == 1 {
                 quit_message_loop();

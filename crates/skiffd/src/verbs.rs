@@ -11,6 +11,7 @@
 
 use serde_json::{json, Value};
 use skiff_store::{Page, PageKey, SkiffStore};
+use skiff_store::lifecycle::TargetInfo;
 
 /// URL prefixes the console never shows (`pages.exclude` in the config extends this).
 const BUILTIN_EXCLUSIONS: &[&str] = &[
@@ -27,11 +28,18 @@ const BUILTIN_EXCLUSIONS: &[&str] = &[
 pub struct Verbs {
     store: SkiffStore,
     config: Value,
+    /// The instance row this process owns, created on the first page it opens. One process is one
+    /// instance: the windows are its targets, which is exactly what the store's model says.
+    instance: Option<u32>,
 }
 
 impl Verbs {
     pub fn new(store: SkiffStore, config: Value) -> Self {
-        Self { store, config }
+        Self {
+            store,
+            config,
+            instance: None,
+        }
     }
 
     /// Dispatch one request. A malformed request is an answer too, never a transport failure.
@@ -85,6 +93,12 @@ impl Verbs {
             "/adblock_list" => self.adblock_list(),
             "/extract_rule_ls" => self.extract_rule_ls(),
             "/setting_ls" => self.setting_ls(),
+            // What the browser process reports about the pages it is showing. These travel on the same
+            // channel as the console's verbs because the browser is one of this store's writers: a page
+            // it shows is a row here, or the console is describing a browser nobody is running.
+            "/page_open" => self.page_open(req),
+            "/page_title" => self.page_title(req),
+            "/page_close" => self.page_close(req),
             other => return json!({ "ok": false, "err": format!("unknown verb {other:?}") }),
         };
         match out {
@@ -853,5 +867,111 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "settings": rows }))
+    }
+}
+
+// ================= the browser reporting its own pages =================
+
+impl Verbs {
+    /// The instance row for this process: created on first use, because a process that has opened no
+    /// page has nothing to say about instances.
+    fn instance(&mut self) -> Result<u32, String> {
+        if let Some(id) = self.instance {
+            return Ok(id);
+        }
+        let ctx = crate::verbs::ctx_name(&self.store).unwrap_or_else(|_| "inbox".to_string());
+        let key = self.store.config_row(&ctx).map_err(err)?;
+        let pid = std::process::id();
+        let key = self
+            .store
+            .launch_started(Some(&key), &ctx, 0, pid, None, None)
+            .map_err(err)?;
+        self.instance = Some(key.id);
+        Ok(key.id)
+    }
+
+    fn page_open(&mut self, req: &Value) -> Result<Value, String> {
+        let inst = self.instance()?;
+        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("").to_string();
+        let url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        if url.is_empty() || url == "about:blank" {
+            return Ok(json!({ "skipped": "no url yet" }));
+        }
+        let info = TargetInfo {
+            target_id,
+            url,
+            title: req.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            opener_id: String::new(),
+        };
+        let (k, mode) = self
+            .store
+            .upsert_target(inst, &info, now_ms(), true, None)
+            .map_err(err)?;
+        Ok(json!({ "page_id": k.id, "mode": format!("{mode:?}") }))
+    }
+
+    /// A title (or a url) arriving for a page that is already a row. The browser knows the title
+    /// before it knows anything else, so this must work without a url: the row is found by target.
+    /// `observe` stays false -- a title is metadata, not a page-open.
+    fn page_title(&mut self, req: &Value) -> Result<Value, String> {
+        let inst = self.instance()?;
+        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("");
+        if target_id.is_empty() {
+            return Err("target_id required".into());
+        }
+        let title = req.get("title").and_then(Value::as_str).unwrap_or("");
+        let url = req.get("url").and_then(Value::as_str).unwrap_or("");
+        let existing = self
+            .store
+            .pages_of_instance(inst, false)
+            .map_err(err)?
+            .into_iter()
+            .find(|(_, p)| p.target_id == target_id);
+        match existing {
+            Some((k, row)) => {
+                let url = if url.is_empty() { row.url.clone() } else { url.to_string() };
+                if row.url != url || (!title.is_empty() && row.title != title) {
+                    let info = TargetInfo {
+                        target_id: target_id.to_string(),
+                        url,
+                        title: if title.is_empty() { row.title.clone() } else { title.to_string() },
+                        opener_id: String::new(),
+                    };
+                    self.store
+                        .upsert_target(inst, &info, now_ms(), false, None)
+                        .map_err(err)?;
+                }
+                Ok(json!({ "page_id": k.id }))
+            }
+            None => {
+                if url.is_empty() {
+                    return Ok(json!({ "skipped": "no row and no url" }));
+                }
+                let info = TargetInfo {
+                    target_id: target_id.to_string(),
+                    url: url.to_string(),
+                    title: title.to_string(),
+                    opener_id: String::new(),
+                };
+                let (k, _) = self
+                    .store
+                    .upsert_target(inst, &info, now_ms(), false, None)
+                    .map_err(err)?;
+                Ok(json!({ "page_id": k.id, "created": true }))
+            }
+        }
+    }
+
+    fn page_close(&mut self, req: &Value) -> Result<Value, String> {
+        let inst = self.instance()?;
+        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("");
+        if target_id.is_empty() {
+            return Err("target_id required".into());
+        }
+        let moved = self
+            .store
+            .close_target(inst, target_id, now_ms())
+            .map_err(err)?;
+        Ok(json!({ "closed": moved }))
     }
 }

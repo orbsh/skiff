@@ -72,6 +72,16 @@ fn browser_command(request: &str) -> Option<String> {
     }
 }
 
+/// Ask the browser process or the daemon, in that order — the same path a page's `__skiff_invoke`
+/// takes. The browser itself uses it to report the pages it holds (`/page_open`, `/page_title`,
+/// `/page_close`), so the store is written by the thing that knows.
+pub fn tell(request: &str) -> String {
+    match browser_command(request) {
+        Some(answer) => answer,
+        None => answer(request),
+    }
+}
+
 fn answer(request: &str) -> String {
     match INVOKE.try_with(|slot| slot.borrow().as_ref().map(|f| f(request))) {
         Ok(Some(text)) => text,
