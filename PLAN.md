@@ -49,7 +49,8 @@
 - [ ] 集成模式的标签条（leptos 画，一个窗口 N 个 browser，见 ADR-0003）
 - [ ] swarm 模式：每页一窗；`wm.rs` 绑 CEF 窗口句柄（`OnAfterCreated` 取 handle）
 - [ ] 混合：主窗口可容纳标签，也可把标签"弹"成 swarm 窗口，反之收回来
-- [ ] hint 四态：`hint` / `hintTab` / `hintTabBg` / `hintSwarm` / `hintSwarmBg`，键位按 mudra 的 `hint`/`hintNew` 扩展
+- [x] hint 的两种基本去向 — 2026-12-14：`s`/`o` 在当前页跟随，`S`/`O`/`Alt+s`/`Alt+o` 新开窗口（页面经 IPC 发 `/window_open`，窗口只能由浏览器进程造）。`a`/`A` 空出来——mudra 里它们是地址行的键，这里还没有地址行。实测：`d` 让页面跳到 link-C；`s` 在 hint-new 页开出了第二个窗口、原窗保留
+- [ ] 四态还差两态：`hintTab` / `hintTabBg`（集成模式的标签条与后台标签）随 P3 的标签条一起做；swarm 下"链接只能新开"是模式层策略，不是键的事
 - [ ] 后台模式：不抢焦点（`OnAfterCreated` 里不 focus）、标签背景态不进前台
 
 ## P4 — 扩展与外部集成（保持现有模式）
