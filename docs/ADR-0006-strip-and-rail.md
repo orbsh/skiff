@@ -42,11 +42,10 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - the bar never shrinks and never scrolls. More tabs means **thinner bands**, not a shorter bar: the
   indicator's job is to answer "how many, and which" at a glance, and a bar that changes length answers
   neither;
-- every band carries a **one-pixel inset outline whose colour is chosen from the band**: dark edge on a
-  pale band, light edge on a dark one. That edge is what makes the indicator visible, because a band is
-  filled with the page's own colour and on the page you are looking at that colour *is* its background.
-  There is no ring around the bar itself: at three pixels a ring on the outside doubles the width of the
-  thing it is meant to frame;
+- every band is a **solid block of colour**, and what separates the tabs is strength rather than a frame:
+  the active band is at full opacity, the others are the same colours at half. That is how a carousel
+  draws its dots, and it is the only treatment that survives a three-pixel width — a hollow border needs
+  thickness to read, and a ring around the bar doubles the width of the thing it frames;
 - **hovering a band shows its name**, not a picture: a five-pixel band cannot show a page, and the
   tooltip answers "which tab" precisely.
 
@@ -86,8 +85,8 @@ The scrollbar is drawn too (`scroll.js`), for the same reason and in the same pl
 bar cannot be three pixels wide, cannot be inserted, and its corners are not ours to shape. So the native
 one is removed — `display:none` on the pseudo-element is what actually takes it away in this engine,
 because `scrollbar-width` alone left a white track sitting exactly where the line belongs — and a
-`position:fixed` line is drawn against the viewport: length proportional to the content, one colour, no
-track, **no caps and no border**. At three pixels a rounded end is a rounding nobody can see, and a border
+`position:fixed` line is drawn against the viewport: length proportional to the content, one solid colour,
+no track, **no caps and no border**. At three pixels a rounded end is a rounding nobody can see, and a border
 around a line is only a thicker line; `corner` is the indicator's key alone.
 
 It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.

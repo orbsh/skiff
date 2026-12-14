@@ -65,15 +65,14 @@
       const sub = document.createElement('div')
       sub.style.cssText =
         `flex:1 1 0;min-height:0;background:${part.colour || '#8a919b'};` +
-        `opacity:${part.active ? 1 : 0.6};transition:opacity 120ms ease;` +
-        `box-shadow:inset 0 0 0 1px ${edge(part.colour)}`
+        `opacity:${part.active ? 1 : 0.5};transition:opacity 120ms ease`
       // The name, lowercase: a band is too thin to show anything else.
       sub.title = String(part.name).toLowerCase()
       sub.addEventListener('mouseenter', () => {
         sub.style.opacity = '1'
       })
       sub.addEventListener('mouseleave', () => {
-        sub.style.opacity = part.active ? '1' : '0.6'
+        sub.style.opacity = part.active ? '1' : '0.5'
       })
       sub.addEventListener('mousedown', (event) => {
         event.preventDefault()
@@ -82,20 +81,6 @@
       })
       band.appendChild(sub)
     }
-  }
-
-  // A one-pixel outline whose colour is chosen from the band's own: a pale band needs a dark edge, a dark
-  // band a light one. This is why the bar itself carries no ring — at three pixels a ring on the outside
-  // doubles the width of the thing it is meant to frame.
-  function edge(colour) {
-    const hex = /^#([0-9a-f]{6})$/i.exec(colour || '')
-    if (!hex) return 'rgba(0,0,0,.35)'
-    const n = parseInt(hex[1], 16)
-    const r = (n >> 16) & 255
-    const g = (n >> 8) & 255
-    const b = n & 255
-    // Rec. 601 luma: the cheap question "is this light or dark", which is all an edge needs to answer.
-    return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? 'rgba(0,0,0,.34)' : 'rgba(255,255,255,.34)'
   }
 
   function paint(tabs) {
@@ -108,15 +93,12 @@
     bar.replaceChildren()
     for (const tab of tabs) {
       const band = document.createElement('div')
-      // Every band takes the same share of the fixed bar: more tabs, thinner bands.
-      // A hairline between bands: two pages whose colours are close (or a pale page next to a pale
-      // one) would otherwise merge into a single bar, and a band nobody can see is not an indicator.
-      // A hairline inside the band, in a colour that reads against it: the band is the page's own colour
-      // and on that page it is also the background, so the edge is what makes the indicator visible.
+      // Every band takes the same share of the fixed bar: more tabs, thinner bands. A solid block, no
+      // outline: the active band is at full strength and the rest are the same colour at half — a
+      // carousel's dots, not a hollow frame.
       band.style.cssText =
         `flex:1 1 0;min-height:0;box-sizing:border-box;background:${tab.colour || '#8a919b'};` +
-        `opacity:${tab.active ? 1 : 0.65};transition:opacity 120ms ease;` +
-        `box-shadow:inset 0 0 0 1px ${edge(tab.colour)}`
+        `opacity:${tab.active ? 1 : 0.5};transition:opacity 120ms ease`
       // The name, not a picture: a five-pixel band cannot show a page, and the tooltip is where
       // "which tab" is answered precisely.
       band.title = tab.title || ''
@@ -124,7 +106,7 @@
         band.style.opacity = '1'
       })
       band.addEventListener('mouseleave', () => {
-        band.style.opacity = tab.active ? '1' : '0.6'
+        band.style.opacity = tab.active ? '1' : '0.5'
       })
       band.addEventListener('mousedown', (event) => {
         event.preventDefault()
