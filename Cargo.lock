@@ -764,7 +764,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1722,8 +1722,8 @@ dependencies = [
 
 [[package]]
 name = "okm-core"
-version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
+version = "0.3.0"
+source = "git+https://github.com/orbsh/okm?branch=main#24dc5d171bf1f5ef1b3fc5a60a157dfe63b35ae7"
 dependencies = [
  "fjall",
  "getrandom 0.3.4",
@@ -1739,8 +1739,8 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
+version = "0.3.0"
+source = "git+https://github.com/orbsh/okm?branch=main#24dc5d171bf1f5ef1b3fc5a60a157dfe63b35ae7"
 dependencies = [
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -1750,24 +1750,24 @@ dependencies = [
 
 [[package]]
 name = "okm-ngram"
-version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
+version = "0.3.0"
+source = "git+https://github.com/orbsh/okm?branch=main#24dc5d171bf1f5ef1b3fc5a60a157dfe63b35ae7"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-value"
-version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
+version = "0.3.0"
+source = "git+https://github.com/orbsh/okm?branch=main#24dc5d171bf1f5ef1b3fc5a60a157dfe63b35ae7"
 dependencies = [
  "indexmap",
 ]
 
 [[package]]
 name = "okm-wire"
-version = "0.1.0"
-source = "git+https://github.com/orbsh/okm?branch=main#4ae9a53966d8eb0604d1a2ecd8f8622193dcc6b5"
+version = "0.3.0"
+source = "git+https://github.com/orbsh/okm?branch=main#24dc5d171bf1f5ef1b3fc5a60a157dfe63b35ae7"
 
 [[package]]
 name = "once_cell"
@@ -2184,7 +2184,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2453,7 +2453,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "skiff-panel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-channel",
  "getrandom 0.3.4",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fjall",
  "okm-core",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-window"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cef",
  "rust-embed",
@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "skiffd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "kdl 6.7.1",
@@ -2630,7 +2630,7 @@ dependencies = [
 
 [[package]]
 name = "tag-forest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "leptos",
 ]
@@ -2656,7 +2656,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3138,7 +3138,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
