@@ -48,6 +48,16 @@
 - [ ] 面板的 rail 仍显示 mudra 时代的固定动作名（SETTING/EXTRACTOR/…），skiff 里应是标签森林的根，跟写面一起重做
 - [ ] 推送面（delta 帧）没有生产者：`remote::Link` 的 `on_delta`/`on_config`/`on_resync` 现在注册了也永远不触发，等 store 写路径有观察者再定帧
 
+## P4 — 采集（OSR）：缩略图与真主色
+
+- [x] OSR 采集器 — 2026-12-14，见 ADR-0007。`skiffd collect <url> --out .png`：同进程内的隐藏 windowless browser，`RenderHandler::on_paint` 拿 BGRA 帧 → 翻成 RGBA → 写 PNG + 直方图算主色。实测 `{"colour":"#2c4c7c","title":"rail one","width":1280,...}`，页面 CSS 背景是 `#2b4f7f`（差一两个色阶，量化造成）
+- [x] 共享登录态 — 同进程同 RequestContext，cookie/登录态天然共用；mudra 那套"reflink 拷 profile 再起外部无头 Chrome"整个不需要了（没有 SingletonLock 这回事）
+- [ ] **修正了一条外部说法**：Linux 上 OSR 并不能免掉显示服务器——无 `DISPLAY` 时 `ui/aura/env.cc: The platform failed to initialize`。服务器端要在 Xvfb 下跑。`--headless` 也不是 CEF 的模式（CEF 的等价物就是 OSR），这套 CLI 也传不进去（clap 拦）
+- [ ] 采集器目前也吃我们注入的页面脚本（hint/omnibar/rail/colour）——对一个不显示页面的采集器是白跑一遍；collector client 应跳过注入
+- [ ] DOM → Markdown **不需要 OSR**：`execute_java_script` / `frame.get_source` 在可见标签里就有；readability + HTML→MD 是本地纯文本处理，AI 摘要走外部 HTTP。下一步：`/collect` 动词（取 HTML → 转 MD → 落库）
+- [ ] 缩略图存哪/什么格式：现在 PNG（无 C 编解码器），终态大概率 WebP（mudra 用的那个），要转码器不要渲染器
+- [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
+
 ## P3 — 窗口模式与 hint 四态
 
 判据：同一条链接能落在四处（原地 / 主窗口标签前 / 主窗口标签背 / 独立窗口前后），console 始终是主窗口，swarm 窗口在 niri 下能分到 workspace 并记住列宽。
