@@ -54,7 +54,9 @@
 
 - [x] 集成模式：一窗多标签（strip）— 2026-12-14，见 ADR-0006。一个窗口持有 N 个 browser view，切换只是 `set_visible`（每个标签保留自己的 browser、历史、滚动位置）；`Alt+c` 找 console 标签（没有就开一个）、`Alt+k`/`Alt+j` 前后切换、`z` 关当前标签（最后一个标签关掉就关窗）。**卡点当场解决**：CEF 一个窗口只允许一个 *Chrome style* browser view（`browser_view_impl.cc:322` 报 `Cannot add multiple Chrome style BrowserViews`），而 strip 天生是多个 —— 窗口与 view 双双声明 `alloy` runtime style（CEF 158 的 `CEF_RUNTIME_STYLE_ALLOY`，默认是 chrome style）。实测：`Alt+c` 在同一窗口开出 console 标签，窗口标题随之变成 `mudra console`
 - [x] hint/omnibar 三去向 — 2026-12-14：`s`/`o` 本页跟随，`S`/`O` 本窗口新标签（页面发 `/tab_open`），`Alt+s`/`Alt+o` swarm 窗口（`/window_open`）。`s` 的 `alt` 分支与 `S` 含义相同，所以 Shift 与 Alt 是两种不同动作而不是同一动作的两种拼写
-- [ ] rail：左侧竖条指示器（宽度=滚动条宽度，默认 4–5px；段高 1–2rem 可配置；垂直居中；间隔=滚动条宽度 5px；空间不足时（默认中间 2/3）段高自动缩短；悬停出缩略图；两端圆角/直角可配置）—— 画法待定：CEF Views 没有 paint 钩子，最可能是 `skiff://rail` 这种窄 CEF view 叠在左缘，或者自绘窗口
+- [x] rail 的第一版（几何 + 主色 + 点击）— 2026-12-14：**画在页面里**（`rail.js` 注入每个 context，`position:fixed` 贴左缘），因为 CEF Views 没有 paint 钩子。段宽/段高/间隔/圆角来自新加的 `strip` 配置组（`stripWidth`/`stripSegment`/`stripGap`/`stripCorner`，各带 range 与 help）；主色由 `colour.js` 在页面侧启发式算出（`meta[name=theme-color]` → body 背景 → 最大可见块），页面用 `/page_color` 报给浏览器进程。**每段都带一道 1px 亮环**——填充是页面主色，而在当前页上主色就是背景色，没有环的话恰好最该看见的那一段看不见。实测（全屏截图）：同一个窗口 2 个标签 → 左侧居中两段、间隔正确
+- [ ] rail 的悬停缩略图（需要页面像素；`/rail_activate` 的鼠标点击未实测，只用 `Alt+c`/`Alt+k` 验过切换）
+- [ ] 老条目：rail 设计要点（宽度=滚动条宽度，默认 4–5px；段高 1–2rem 可配置；垂直居中；间隔=滚动条宽度 5px；空间不足时（默认中间 2/3）段高自动缩短；悬停出缩略图；两端圆角/直角可配置）—— 画法待定：CEF Views 没有 paint 钩子，最可能是 `skiff://rail` 这种窄 CEF view 叠在左缘，或者自绘窗口
 - [ ] 每页主色 + 悬停缩略图：native-window 模式拿不到页面像素（158.0.7 的公共头里没有截图/位图 API）→ 先走页面侧启发式（`meta[name=theme-color]` → body 背景 → 首图 canvas 均值），OSR 是精确路径
 - [ ] `Alt+Shift` 的背景态四格（新标签/新窗口但不开在前台）
 - [ ] 一个标签内多个 tile（分屏）—— 记录在 ADR-0006，未实现
