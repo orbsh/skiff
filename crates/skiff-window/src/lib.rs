@@ -54,6 +54,8 @@ impl MainArgs {
         // with openssl s_client), so every page load fails with ERR_CONNECTION_RESET unless CEF is told
         // about the local proxy. Chromium does not read `http_proxy`, so the translation is explicit and
         // the variable is skiff's own.
+        // A name the compositor can hold onto: CEF's X11 window arrives with an empty WM_CLASS, and an
+        // empty class is a window niri cannot find again -- "Mod+grave should raise what is already open".
         if let Some(proxy) = std::env::var_os("SKIFF_PROXY").filter(|p| !p.is_empty()) {
             let switch = format!("--proxy-server={}", proxy.to_string_lossy());
             strings.push(CString::new(switch).unwrap_or_default());
@@ -156,6 +158,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 
     let args = MainArgs::new();
     let mut app = app::app();
+    trace("cef initialize: calling");
     let code = cef::initialize(
         Some(args.as_ref()),
         Some(&settings),
@@ -165,6 +168,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
     if code != 1 {
         return Err(format!("cef_initialize returned {code}"));
     }
+    trace("cef initialize: done, message loop");
     cef::run_message_loop();
     cef::shutdown();
     Ok(())
@@ -210,6 +214,18 @@ pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result
 ///
 /// `dispatcher` answers the console's verbs: request JSON in, answer JSON out. It runs on CEF's UI
 /// thread, which is this thread, so it may hold the store directly.
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Milliseconds since this process started, printed when `SKIFF_TRACE` is set. Startup is a number, not a
+/// feeling: the launcher's "3 seconds" has to be attributable before anything is changed for it.
+pub fn trace(what: &str) {
+    if std::env::var_os("SKIFF_TRACE").is_none() {
+        return;
+    }
+    let start = START.get_or_init(std::time::Instant::now);
+    eprintln!("[{:>5}ms] {what}", start.elapsed().as_millis());
+}
+
 pub fn run(
     cache_dir: &Path,
     url: &str,

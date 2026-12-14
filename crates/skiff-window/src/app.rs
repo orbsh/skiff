@@ -628,7 +628,9 @@ wrap_display_handler! {
                     }
                 }
                 if let Some(window) = self.window.borrow().as_ref() {
-                    window.set_title(Some(title));
+                    let page = title.to_string();
+                    let line = CefString::from(window_title(&page).as_str());
+                    window.set_title(Some(&line));
                 }
                 report(browser, "/page_title", |body| {
                     body.insert("title".into(), json!(title.to_string()));
@@ -812,6 +814,12 @@ wrap_window_delegate! {
         }
 
         fn on_window_created(&self, window: Option<&mut Window>) {
+            crate::trace("window created");
+            // A name from the first frame: the window exists before any page has a title.
+            if let Some(window) = window.as_ref() {
+                let line = CefString::from(window_title("").as_str());
+                window.set_title(Some(&line));
+            }
             if let Some(window) = window.as_ref() {
                 *self.strip.window.borrow_mut() = Some(retain(window));
             }
@@ -903,6 +911,7 @@ wrap_browser_process_handler! {
             register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
 
             // A collect job or a batch takes the context instead of a window: one process, one mode.
+            crate::trace("context initialized (first moment a window can be built)");
             if crate::collect::start() {
                 return;
             }
@@ -1008,6 +1017,20 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         }
     }
     json!({ "ok": true, "tabs": tabs, "geometry": geometry }).to_string()
+}
+
+/// The window's title line: the page's title, with the app's name in front.
+///
+/// Not decoration. A CEF window arrives on X11 with an empty WM_CLASS, so under niri it has no
+/// `app_id`, and its `pid` is xwayland-satellite rather than this process -- neither field can answer
+/// "is skiff already open". The title is the one handle both sides control, and "skiff -- <page>" is
+/// also what a window list should read like.
+pub fn window_title(page: &str) -> String {
+    if page.trim().is_empty() || page == "untitled" {
+        "skiff".to_string()
+    } else {
+        format!("skiff — {page}")
+    }
 }
 
 /// A segment was clicked: show that tab.
