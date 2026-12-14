@@ -51,7 +51,7 @@
       active = null
     }
     if (window.__skiff_invoke) {
-      window.__skiff_invoke(0, JSON.stringify({ verb: '/hint_done' }))
+      window.__skiff_invoke(0, JSON.stringify({ verb: '/session_done' }))
     }
   }
 

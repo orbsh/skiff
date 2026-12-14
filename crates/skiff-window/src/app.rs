@@ -33,9 +33,10 @@ const ALT_DOWN: u32 = 1 << 3;
 /// Windows alive in this process. The last one closing ends the message loop.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// A hint session is open: the keys its labels use (`s`, `d`, …) belong to the page until it says
-/// otherwise. Cleared by `/hint_done`, by a new load, or by the next key that starts a session.
-static HINT_OPEN: AtomicBool = AtomicBool::new(false);
+/// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
+/// (`s`, `d`, `e`) belong to the page until the page says the session ended. Cleared by `/session_done`,
+/// by a load, or by the next session.
+static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
 type WindowSlot = Rc<RefCell<Option<Window>>>;
@@ -77,16 +78,20 @@ wrap_keyboard_handler! {
             }
             // While hints are up, their labels are the page's to read: `s`, `d` and `e` would otherwise
             // never reach the listener that is choosing a link.
-            if HINT_OPEN.load(Ordering::Relaxed) {
+            if SESSION_OPEN.load(Ordering::Relaxed) {
                 return 0;
             }
             let key = event.character as u8;
+            // Two families, four destinations. `s` follows a link you can see; `o` opens one you can
+            // name. Shift (or Alt) puts it in a window of its own — the same pair of meanings mudra had,
+            // with `a`/`A` left free because the omnibar is not a one-handed key (ADR-0005).
             match key {
-                // New window: the shift form, and Alt as the compositor-friendly spelling of it.
-                b'S' | b'O' => i32::from(hint(browser, true)),
-                b's' | b'o' if alt => i32::from(hint(browser, true)),
-                b'a' | b'A' => 0,
-                b's' | b'o' => i32::from(hint(browser, false)),
+                b'S' => i32::from(session(browser, session::HINT_NEW)),
+                b's' if alt => i32::from(session(browser, session::HINT_NEW)),
+                b'O' => i32::from(session(browser, session::OMNIBAR_NEW)),
+                b'o' if alt => i32::from(session(browser, session::OMNIBAR_NEW)),
+                b's' => i32::from(session(browser, session::HINT)),
+                b'o' => i32::from(session(browser, session::OMNIBAR)),
                 b'z' => i32::from(close(browser)),
                 b'e' => i32::from(scroll(browser, -SCROLL)),
                 b'd' => i32::from(scroll(browser, SCROLL)),
@@ -96,20 +101,27 @@ wrap_keyboard_handler! {
     }
 }
 
-/// Start a hint session in the page. The script itself is installed with the page's context
-/// (`ipc::HINTS`), so this is one call, and the page's own keys can read the labels.
-fn hint(browser: Option<&mut Browser>, new_window: bool) -> bool {
+/// The four things a page session can be.
+mod session {
+    pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
+    pub const HINT_NEW: &str = "window.__skiff_hint && window.__skiff_hint(\"new\")";
+    pub const OMNIBAR: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")";
+    pub const OMNIBAR_NEW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"new\")";
+}
+
+/// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
+/// `ipc::OMNIBAR`), so this is one call — and until the page reports the session over, its keys are the
+/// page's to read.
+fn session(browser: Option<&mut Browser>, call: &str) -> bool {
     let Some(frame) = browser.and_then(|b| b.main_frame()) else { return false };
-    HINT_OPEN.store(true, Ordering::Relaxed);
-    let mode = if new_window { "new" } else { "here" };
-    let code = CefString::from(format!("window.__skiff_hint && window.__skiff_hint({mode:?})").as_str());
-    frame.execute_java_script(Some(&code), None, 0);
+    SESSION_OPEN.store(true, Ordering::Relaxed);
+    frame.execute_java_script(Some(&CefString::from(call)), None, 0);
     true
 }
 
 /// The page says its hint session ended (a link was taken, or Escape).
 pub fn hint_done() {
-    HINT_OPEN.store(false, Ordering::Relaxed);
+    SESSION_OPEN.store(false, Ordering::Relaxed);
 }
 
 /// The page asked for another window (a hint taken in "new" mode).
@@ -189,7 +201,7 @@ wrap_load_handler! {
             _transition_type: TransitionType,
         ) {
             // A hint session cannot outlive the page it was drawn on.
-            HINT_OPEN.store(false, Ordering::Relaxed);
+            SESSION_OPEN.store(false, Ordering::Relaxed);
         }
 
         fn on_load_error(

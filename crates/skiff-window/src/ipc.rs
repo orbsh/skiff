@@ -44,19 +44,22 @@ thread_local! {
 /// because the hints need that function to ask for a window and to report that the session ended.
 pub const HINTS: &str = include_str!("hint.js");
 
+/// The omnibar, installed the same way and for the same reason.
+pub const OMNIBAR: &str = include_str!("omnibar.js");
+
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
     INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
 }
 
 /// Verbs the browser process must answer itself: a page cannot make a window, and only the browser
-/// knows when a hint session is over. Everything else goes to skiffd's dispatcher.
+/// knows when a page-key session (hints, the omnibar) is over. Everything else goes to skiffd's dispatcher.
 ///
 /// `None` means "not mine" — the request carries on to `answer`.
 fn browser_command(request: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(request).ok()?;
     match value.get("verb")?.as_str()? {
-        "/hint_done" => {
+        "/session_done" => {
             crate::app::hint_done();
             Some(r#"{"ok":true}"#.to_string())
         }
@@ -172,6 +175,8 @@ wrap_render_process_handler! {
             // Hints live with the page: installed once per context, not re-parsed on every keypress.
             let hints = CefString::from(HINTS);
             frame.execute_java_script(Some(&hints), None, 0);
+            let omnibar = CefString::from(OMNIBAR);
+            frame.execute_java_script(Some(&omnibar), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }
