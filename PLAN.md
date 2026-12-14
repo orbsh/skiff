@@ -26,17 +26,16 @@
 
 判据：一个无框窗口能开网页；`OnStatusMessage` 静默；`z`/`e`/`d` 在任意页面（含 404）生效；断网走内置错误页且键位仍可用。
 
-- [ ] CEF 供给（不编 CEF 本体）：官方预编译分发包 + `cef-dll-sys` 用 cmake/ninja/clang 编那一层
-      `libcef_dll_wrapper`（秒级，无法跳过）。版本必须对齐——crate `cef 158.1.0+158.0.7` 对应 CEF
-      158.0.7；crates.io 没有 151.x，而本机 nixpkgs 的 `cef-binary` 是 151.3.16（`NIX_CEF_BINARY=1` 因此
-      对不上）。两条路：(a) 让 `cef-dll-sys` 下 158.0.7 到 `CEF_PATH`（一次约 1GB）；(b) 把 nixpkgs 的
-      `cef-binary` 覆写到 158.0.7 继续用 `NIX_CEF_BINARY`
-- [x] CEF 能在 `skiffd` 里起来 — 2026-12-14：`cef 158.1.1+158.0.7`；`execute()` 在 `main` 最顶分流子进程，`boot()` 设 resolve/locales/cache 后进 `run_message_loop`。实测（`skiffd cef`）进程活到被 `timeout 25` 杀掉（exit 124），即消息循环在跑
-  - 两个坑记在案：① 本 cef-rs 的 `wrap_app!` 不设 `_cef_app_t.size`，`cef_initialize` 拿到它会 FATAL `invalid version -1` → 改为自己拼 `MainArgs`（顺便得到命令行控制权）；② 本会话 `WAYLAND_DISPLAY` 在 agent shell 里为空，CEF 因此默认 X11 并退出，必须显式传 `WAYLAND_DISPLAY=wayland-1`
-- [ ] 窗口：本版绑定没有 `cef_window_create_top_level`，Views 窗口造不出来；cef-rs 要求嵌入者自己持有原生窗口并给它子窗口句柄（`WindowInfo::set_as_child`）→ 下一片接 winit 做窗口骨架
-- [ ] 无框窗口；`OnStatusMessage` 空实现
+- [x] CEF 供给（不编 CEF 本体，Linux 上连 C++ 那一层都不编）— 2026-12-14：官方预编译分发包；实测 `cef-dll-sys` 的 build script 在 Linux 上只解压 minimal 包到 `CEF_PATH/158.0.7/cef_linux_x86_64` 并 `rustc-link-lib=dylib=cef`，没有一次 cmake/ninja/clang 调用（`libcef_dll_wrapper` 只属于 Windows/macOS）。版本必须对齐：crate `cef 158.1.1+158.0.7` = CEF 158.0.7；crates.io 没有 151.x，本机 nixpkgs 的 `cef-binary` 是 151.3.16，故 `NIX_CEF_BINARY=1` 现在用不了。首次构建 5m43s、`~/.local/share/cef` 1.9G
+- [x] CEF 能在 `skiffd` 里起来 — 2026-12-14：`execute()` 在 `main` 最顶分流子进程，`boot()` 设 resolve/locales/cache 后进 `run_message_loop`。实测（`skiffd cef`）进程活到被 `timeout 25` 杀掉（exit 124），即消息循环在跑
+  - 坑① CEF 133 起的 API 版本握手：libcef 回调客户端提供的 `cef_api_version()` 确认对方按哪个 API 版本编译，答负数就对每一个交出去的对象 FATAL `… called with invalid version -1`（App/Client/Task 一样），并 core dump。Win/macOS 上这个符号来自 `libcef_dll_wrapper`；Linux 不编 wrapper，libcef 的兜底实现返回 -1（dlopen 直调实测 `cef_api_version()=-1`）。修法：从发行包自己的 `include/cef_api_versions.h` 读 `CEF_API_VERSION_LAST`，编成 `crates/skiffd/{build.rs,src/api_version.c}` 的 C 垫片并用 `--export-dynamic` 从可执行文件导出。**不是结构体尺寸问题**：`RcImpl::new` 本来就设 `base.size`，`tests/abi.rs` 证明 Rust 侧等于发行包头文件（app 80 / client 200 / task 48 / base 40）
+  - 坑② 本会话 `WAYLAND_DISPLAY` 在 agent shell 里为空，CEF 因此默认 X11 并退出，必须显式传 `WAYLAND_DISPLAY=wayland-1`
+- [x] 窗口：走 CEF Views，不需要 winit — 2026-12-14：`window_create_top_level` 与 `browser_view_create` 都存在（名字不是 `cef_window_create_top_level`），CEF 自己造 OS 窗口。`WindowDelegate` 造框、`is_frameless → 1` 去掉边框，`BrowserView` 从 `on_window_created` 装进去；造窗时机是从 `initialize` 之后往 `ThreadId::UI` post 一个 task（UI 线程只在初始化完成后才跑任务）。实测：niri 里出现一个 XWayland 窗口，`data:` URL 渲染出页面（截图确认），进程活到窗口关闭
+- [ ] 标题同步：`BrowserViewDelegate::on_title_change` → `Window::set_title`（现在窗口在 WM 里没有名字）
+- [ ] `OnStatusMessage` 空实现
 - [ ] `OnPreKeyEvent`：先接 `z`（关页）、`e`/`d`（滚动）、`a`（地址栏呼出占位）
-- [ ] `OnLoadError`：内置错误页，键位与地址栏可用
+- [ ] `OnLoadError`：内置错误页，键位与地址栏可用（现在只打印 `ERR_NAME_NOT_RESOLVED` 之类）
+- [ ] 渲染进程的 DNS 解析：本环境里 `https://example.org` 报 `ERR_NAME_NOT_RESOLVED` 而 `data:` URL 正常，先查是不是 CEF 没走系统解析/代理
 - [ ] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板静态服务 9299 与 WS 9300）
 
 ## P3 — 窗口模式与 hint 四态

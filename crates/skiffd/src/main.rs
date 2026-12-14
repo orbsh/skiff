@@ -32,9 +32,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Boot CEF and enter its message loop (no window yet — proves the renderer starts inside skiffd)
+    /// Boot CEF and enter its message loop (no window — proves the renderer starts inside skiffd)
     #[cfg(feature = "window")]
     Cef,
+    /// Open one window on a URL; frameless, X11 handle handed to CEF under XWayland
+    #[cfg(feature = "window")]
+    Window {
+        /// Defaults to about:blank
+        url: Option<String>,
+    },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
@@ -59,6 +65,8 @@ fn main() -> std::process::ExitCode {
         Cmd::Run { socket } => run(socket.as_deref()),
         #[cfg(feature = "window")]
         Cmd::Cef => cef(),
+        #[cfg(feature = "window")]
+        Cmd::Window { url } => window(url.as_deref().unwrap_or("about:blank")),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -74,6 +82,12 @@ fn cef() -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
     println!("booting CEF, cache {}", cache.display());
     skiff_window::boot(&cache)
+}
+
+#[cfg(feature = "window")]
+fn window(url: &str) -> Result<(), String> {
+    let cache = data_dir()?.join("cef-cache");
+    skiff_window::run(&cache, url)
 }
 
 fn data_dir() -> Result<PathBuf, String> {

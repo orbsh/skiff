@@ -1,26 +1,28 @@
-//! The window layer: CEF's object graph, its handlers, and the browsers skiffd owns.
+//! The window layer: CEF's object graph, its handlers, and the windows skiffd owns.
 //!
-//! First slice (2026-12-14): CEF boots inside `skiffd`. Two entry points, checked by compiling and by
-//! running rather than by reading the bindings:
+//! Two entry points:
 //!
 //! - [`execute`] diverts CEF's own subprocesses (`--type=renderer`, `gpu-process`, …) at the very top
 //!   of `main`. CEF re-executes this binary for each child, and every child must leave through here
 //!   before the daemon opens a store or binds a socket.
 //! - [`boot`] builds `Settings` (paths inside the distribution the sys crate downloaded, a cache
-//!   directory, no sandbox in a dev build) and enters the message loop.
+//!   directory, no sandbox in a dev build), posts the window onto CEF's UI thread and enters the
+//!   message loop.
 //!
-//! The command line is ours, not `cef::args::Args`'s: CEF's switches have to be appended before
-//! `execute_process`, and this cef-rs release leaves `_cef_app_t.size` at zero when it builds an app
-//! through `wrap_app!`, so libcef aborts with `CefApp_0_CToCpp called with invalid version -1` the
-//! moment it is handed one. Building `MainArgs` ourselves is both smaller and the only way to switch
-//! Ozone to Wayland without an app object.
+//! Two things about this cef-rs release shape all of the above, both measured rather than assumed:
 //!
-//! What is **not** here yet, and why: a CEF Views window cannot be created from these bindings —
-//! `Window` and `BrowserView` exist as wrappers, but no `cef_window_create_top_level` is exposed. cef-rs
-//! expects the embedder to own the native window and hand CEF a child handle
-//! (`WindowInfo::set_as_child(parent, bounds)`), so the next slice brings a windowing crate (winit) to
-//! own the frame and lets the browser render into it. Keys reach the browser through that window, which
-//! is where `OnPreKeyEvent` is settled — not guessed at here.
+//! - **The command line is ours, not `cef::args::Args`'s.** CEF's switches have to be appended before
+//!   `execute_process`, and a child is this binary re-executed, so the arguments CEF sees are the ones
+//!   we build here.
+//! - **No `App` object is passed.** Since CEF 133 libcef asks the client which API version it was built
+//!   against (`cef_api_version()`); Windows/macOS answer from `libcef_dll_wrapper`, Linux does not build
+//!   that wrapper, and libcef's fallback answers -1 — which turns every object handed to it into
+//!   `FATAL … called with invalid version -1`. `skiffd` supplies the answer (see its
+//!   `src/api_version.c`), and without an app the browser process needs nothing else from us.
+//!
+//! The window itself is a CEF Views window (`window_create_top_level` + `browser_view_create`), so no
+//! windowing crate sits in front of CEF: the frame is CEF's, `is_frameless` removes the chrome, and the
+//! X11 handle it creates under XWayland is the same handle the WM tiles. See [`app`].
 
 use std::ffi::CString;
 use std::os::raw::c_char;
@@ -31,23 +33,22 @@ use std::path::{Path, PathBuf};
 /// The strings are kept alive in the same struct as the pointer array that points at them: CEF keeps
 /// the pointer for the life of the process, so dropping either half early is a use-after-free that
 /// would show up as a garbled switch much later.
-struct MainArgs {
+pub(crate) struct MainArgs {
     _strings: Vec<CString>,
     pointers: Vec<*mut c_char>,
     main: cef::MainArgs,
 }
 
 impl MainArgs {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut strings: Vec<CString> = std::env::args()
             .map(|a| CString::new(a).unwrap_or_default())
             .collect();
-        // This session is Wayland and CEF's Ozone layer defaults to X11, where it exits with
-        // "Missing X server or $DISPLAY" before any window exists. A switch appended here is seen by
-        // every child too, because children are this binary re-executed with their own `--type=…`.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            strings.push(CString::new("--ozone-platform=wayland").unwrap_or_default());
-        }
+        // No Ozone switch on purpose: CEF takes an X11 window handle on Linux, so under a Wayland
+        // compositor we go through XWayland (niri provides `DISPLAY=:0`). Forcing
+        // `--ozone-platform=wayland` would leave nothing to hand CEF.
+        // CEF switches a caller wants appended go here — children inherit them, because a child is
+        // this binary re-executed with its own `--type=…`.
         let mut pointers: Vec<*mut c_char> = strings
             .iter()
             .map(|s| s.as_ptr().cast_mut())
@@ -59,7 +60,7 @@ impl MainArgs {
         Self { _strings: strings, pointers, main }
     }
 
-    fn as_ref(&self) -> &cef::MainArgs {
+    pub(crate) fn as_ref(&self) -> &cef::MainArgs {
         &self.main
     }
 }
@@ -68,6 +69,8 @@ impl MainArgs {
 /// browser process, and anything else is a subprocess's exit code, which `main` returns verbatim.
 pub fn execute() -> Option<i32> {
     let args = MainArgs::new();
+    // No app object: subprocess diversion does not need one, and this libcef rejects the ones built
+    // through the bindings unless `cef_api_version()` answers (see the module docs).
     let code = cef::execute_process(Some(args.as_ref()), None, std::ptr::null_mut());
     if code == -1 { None } else { Some(code) }
 }
@@ -75,7 +78,7 @@ pub fn execute() -> Option<i32> {
 /// Where the distribution lives: `$CEF_PATH/<version>/cef_linux_x86_64`, the layout `cef-dll-sys`
 /// downloads into. Found by looking at what is there instead of hard-coding a version: the version
 /// belongs to the crate and moves with it.
-fn dist_dir() -> Result<PathBuf, String> {
+pub(crate) fn dist_dir() -> Result<PathBuf, String> {
     let root = std::env::var_os("CEF_PATH")
         .map(PathBuf::from)
         .ok_or("CEF_PATH is not set: no CEF distribution to boot from")?;
@@ -98,7 +101,7 @@ fn dist_dir() -> Result<PathBuf, String> {
     Err(format!("{} holds no usable CEF distribution", newest.display()))
 }
 
-fn cef_path(p: &Path) -> cef::CefString {
+pub(crate) fn cef_path(p: &Path) -> cef::CefString {
     cef::CefString::from(p.to_string_lossy().as_ref())
 }
 
@@ -123,9 +126,19 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
     if code != 1 {
         return Err(format!("cef_initialize returned {code}"));
     }
+    app::open();
     cef::run_message_loop();
     cef::shutdown();
     Ok(())
+}
+
+mod app;
+
+/// Open one frameless window on `url` and run CEF's message loop until it closes.
+pub fn run(cache_dir: &Path, url: &str) -> Result<(), String> {
+    // Before `initialize`: the UI-thread task that builds the window reads it.
+    app::set_url(url);
+    boot(cache_dir)
 }
 
 /// Whether this build carries the window layer at all. `skiffd` builds without CEF (store, config and
