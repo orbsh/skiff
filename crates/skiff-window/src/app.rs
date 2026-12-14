@@ -15,6 +15,8 @@ use std::sync::{Mutex, OnceLock};
 
 use cef::*;
 
+use crate::panel;
+
 /// Set once by `run`, read on CEF's UI thread in `on_context_initialized`.
 static URL: OnceLock<String> = OnceLock::new();
 
@@ -245,38 +247,72 @@ wrap_window_delegate! {
     }
 }
 
-// The window is built here, on the UI thread, once CEF is initialised — see the module docs for why a
-// task rather than an `App`.
-wrap_task! {
-    struct OpenSkiff;
+// Skiff's `App`: the one object CEF asks, before `initialize`, which schemes it may serve — and, after
+// `initialize`, when the browser process exists and a window may be built.
+wrap_app! {
+    struct SkiffApp;
 
-    impl Task {
-        fn execute(&self) {
-            let mut client = SkiffClient::new();
-            let url = CefString::from(url());
-            let settings = BrowserSettings::default();
+    impl App {
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            let Some(registrar) = registrar else { return };
+            // STANDARD gives the panel a real origin (so wasm, cookies and storage behave); SECURE keeps
+            // it a secure context; LOCAL marks it as served by this process; FETCH_ENABLED lets the page
+            // fetch its own assets with CORS rules instead of the opaque scheme default.
+            let options = SchemeOptions::STANDARD.get_raw()
+                | SchemeOptions::SECURE.get_raw()
+                | SchemeOptions::LOCAL.get_raw()
+                // Module scripts and `fetch` are CORS requests; without this the panel's own script
+                // never reaches the factory (the document and its stylesheet do).
+                | SchemeOptions::CORS_ENABLED.get_raw()
+                | SchemeOptions::FETCH_ENABLED.get_raw();
+            let scheme = CefString::from(panel::SCHEME);
+            registrar.add_custom_scheme(Some(&scheme), options as i32);
+        }
 
-            let mut view_delegate = SkiffBrowserView::new();
-            let browser_view = browser_view_create(
-                Some(&mut client),
-                Some(&url),
-                Some(&settings),
-                None,
-                None,
-                Some(&mut view_delegate),
-            );
-
-            let mut window_delegate = SkiffWindow::new(RefCell::new(browser_view));
-            window_create_top_level(Some(&mut window_delegate));
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(Ready::new())
         }
     }
 }
 
-/// Post the window onto CEF's UI thread. Must be called after `initialize` and before the message loop
-/// runs, so the task executes on a live browser process.
-pub fn open() {
-    let mut task = OpenSkiff::new();
-    cef::post_task(ThreadId::UI, Some(&mut task));
+wrap_browser_process_handler! {
+    struct Ready;
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            // The scheme handler comes after registration and after the context exists; the browser can
+            // only load `skiff://` once this has run.
+            let mut factory = panel::factory();
+            let scheme = CefString::from(panel::SCHEME);
+            register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
+
+            open_window();
+        }
+    }
+}
+
+/// The App object handed to `execute_process` and `initialize`.
+pub fn app() -> App {
+    SkiffApp::new()
+}
+
+fn open_window() {
+    let mut client = SkiffClient::new();
+    let url = CefString::from(url());
+    let settings = BrowserSettings::default();
+
+    let mut view_delegate = SkiffBrowserView::new();
+    let browser_view = browser_view_create(
+        Some(&mut client),
+        Some(&url),
+        Some(&settings),
+        None,
+        None,
+        Some(&mut view_delegate),
+    );
+
+    let mut window_delegate = SkiffWindow::new(RefCell::new(browser_view));
+    window_create_top_level(Some(&mut window_delegate));
 }
 
 pub fn set_url(url: &str) {

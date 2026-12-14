@@ -14,11 +14,11 @@
 //! - **The command line is ours, not `cef::args::Args`'s.** CEF's switches have to be appended before
 //!   `execute_process`, and a child is this binary re-executed, so the arguments CEF sees are the ones
 //!   we build here.
-//! - **No `App` object is passed.** Since CEF 133 libcef asks the client which API version it was built
-//!   against (`cef_api_version()`); Windows/macOS answer from `libcef_dll_wrapper`, Linux does not build
-//!   that wrapper, and libcef's fallback answers -1 — which turns every object handed to it into
-//!   `FATAL … called with invalid version -1`. `skiffd` supplies the answer (see its
-//!   `src/api_version.c`), and without an app the browser process needs nothing else from us.
+//! - **The `App` object only works once `cef_api_version()` has an answer.** Since CEF 133 libcef asks the
+//!   client which API version it was built against; Windows/macOS answer from `libcef_dll_wrapper`, Linux
+//!   does not build that wrapper, and libcef's fallback answers -1 — which turns every object handed to
+//!   it into `FATAL … called with invalid version -1`. `skiffd` supplies the answer (its
+//!   `src/api_version.c`), which is what makes the app — and with it custom scheme registration — usable.
 //!
 //! The window itself is a CEF Views window (`window_create_top_level` + `browser_view_create`), so no
 //! windowing crate sits in front of CEF: the frame is CEF's, `is_frameless` removes the chrome, and the
@@ -76,9 +76,8 @@ impl MainArgs {
 /// browser process, and anything else is a subprocess's exit code, which `main` returns verbatim.
 pub fn execute() -> Option<i32> {
     let args = MainArgs::new();
-    // No app object: subprocess diversion does not need one, and this libcef rejects the ones built
-    // through the bindings unless `cef_api_version()` answers (see the module docs).
-    let code = cef::execute_process(Some(args.as_ref()), None, std::ptr::null_mut());
+    let mut app = app::app();
+    let code = cef::execute_process(Some(args.as_ref()), Some(&mut app), std::ptr::null_mut());
     if code == -1 { None } else { Some(code) }
 }
 
@@ -129,17 +128,18 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
     settings.log_file = cef_path(&cache_dir.join("cef.log"));
 
     let args = MainArgs::new();
-    let code = cef::initialize(Some(args.as_ref()), Some(&settings), None, std::ptr::null_mut());
+    let mut app = app::app();
+    let code = cef::initialize(Some(args.as_ref()), Some(&settings), Some(&mut app), std::ptr::null_mut());
     if code != 1 {
         return Err(format!("cef_initialize returned {code}"));
     }
-    app::open();
     cef::run_message_loop();
     cef::shutdown();
     Ok(())
 }
 
 mod app;
+mod panel;
 
 /// Open one frameless window on `url` and run CEF's message loop until it closes.
 pub fn run(cache_dir: &Path, url: &str) -> Result<(), String> {

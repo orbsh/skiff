@@ -7,9 +7,12 @@ description = "CEF's app, handlers and browsers — the window layer (ADR-0001, 
 [dependencies]
 # The crate version *is* the CEF version: 158.1.0 binds CEF 158.0.7, and `cef-dll-sys` refuses a
 # distribution of any other version. Provisioning (docs/ADR-0001, PLAN P2): the official prebuilt
-# distribution, downloaded once into CEF_PATH by the sys crate, plus `libcef_dll_wrapper` compiled
-# from the distribution's own sources with cmake + ninja + clang. CEF itself is never built.
+# distribution, downloaded once into CEF_PATH by the sys crate. Nothing is compiled: on Linux the sys
+# crate only copies the distribution and links `-lcef`. CEF itself is never built.
 cef = "158.1.0"
+# The console's assets, compiled in: `trunk build --release` writes crates/skiff-panel/dist, and
+# `src/panel.rs` serves it over skiff:// — no static server, no port.
+rust-embed = { version = "8", features = ["include-exclude"] }
 
 [lints]
 workspace = true

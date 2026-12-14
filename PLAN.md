@@ -35,7 +35,8 @@
 - [x] `OnPreKeyEvent`：`z` 关页、`e`/`d` 滚动、`a` 认键但只打印（地址栏还没有 UI）— 2026-12-14 实测：`d` `d` `e` 令标题里的 `scrollY` 走 0 → 120 → 240 → 120（页内脚本把 `scrollY` 写进 `document.title`，niri 读标题即可观测）；随后 `z` 关窗、进程自行退出。滚动用 `frame.execute_java_script("window.scrollBy(0, ±120)")`，不发合成按键——页面自己的滚动容器才算「用户看到的位置」；只吃 `RAWKEYDOWN`（连 `CHAR` 一起吃会把键吞掉）
 - [x] `OnLoadError`：内置错误页 — 2026-12-14：`data:text/html;charset=utf-8,` + 百分号编码，画错误码、失败 URL、`z closes this page`；键挂在窗口上而非页面上，所以错误页里 `z` 照样有效。实测 `file:///nonexistent/missing.html` → 标题变 `ERR_FILE_NOT_FOUND`、正文三行齐全（截图确认）
 - [x] 真实站点能开 — 2026-12-14：此前 `https://example.org` 失败不是 CEF 的解析问题，本机 `getent`/`curl` 也解析不了该域名（本地解析器没有它）；而真正挡住所有站点的是一处环境事实：**本机直连 TLS 被重置**（`openssl s_client github.com:443` 无响应、CEF 报 `net_error -101 ERR_CONNECTION_RESET`），出口在 sing-box（127.0.0.1:7890）。chromium 不读 `http_proxy`，所以在 `MainArgs` 里加 `SKIFF_PROXY` → `--proxy-server=`。实测 `SKIFF_PROXY=http://127.0.0.1:7890 skiffd window https://github.com` 渲染出完整 GitHub 首页（截图确认）。代理配置以后要进 `config.kdl`，那时删掉这个环境变量
-- [ ] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板静态服务 9299 与 WS 9300）
+- [x] `skiff://panel/` scheme handler + `rust-embed` 载入 console wasm（替代面板**静态**服务那一半）— 2026-12-14：`trunk build --release` 出 6.4M wasm 进 `crates/skiff-panel/dist`，`rust-embed` 编进二进制，`skiff-window::panel` 的 factory + resource handler 供给。三个实测出来的坑：① `Read` 必须在「本次给出字节」时返回 1、只在被调用到结尾（0 字节）时返回 0——否则整份 1157 字节都送到了，导航仍然 `ERR_FAILED`；② 自定义 scheme 必须带 `CORS_ENABLED`，否则 module script 的请求根本到不了 factory（文档和 CSS 会到，JS 不会），`FETCH_ENABLED` 只管 fetch；③ trunk 默认给 dist 加 SRI：`no_sri = true`，字节在本二进制里、哈希只会多一次 CORS。已实测 index.html / styles.css / skiff-panel.js / 6.4M wasm 全量送达（CEF 按 64K 分块读完）。**视觉确认待补**：验证时桌面已锁屏，只拿到标题 `mudra console`
+- [ ] console 的 WS 那一半：panel 现在仍向 `127.0.0.1:9299` 连 WS，要换成 CEF IPC（`window.__skiff_invoke` → `on_process_message_received`），与 P4 的 verb 面一起做
 
 ## P3 — 窗口模式与 hint 四态
 

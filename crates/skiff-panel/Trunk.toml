@@ -10,6 +10,9 @@ rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 # version); no runtime download is ever attempted.
 target = "index.html"
 filehash = false # deterministic names: the static server has no manifest lookup
+# No subresource integrity: the assets are served from inside the binary over skiff://, where the
+# hash adds a CORS dance for bytes that cannot change without a rebuild anyway.
+no_sri = true
 
 [serve]
 # the panel derives its WS url from location.port + 1 (mudrad layout).
