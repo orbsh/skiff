@@ -54,6 +54,18 @@ enum Cmd {
         #[arg(long)]
         scripts: bool,
     },
+    /// Export pages as markdown, one after another, with no window (the migration batch)
+    #[cfg(feature = "window")]
+    Md {
+        /// The pages to export; `--from-store` takes them from the store instead
+        urls: Vec<String>,
+        /// Every page the store knows, in the order it opened them
+        #[arg(long)]
+        from_store: bool,
+        /// Stop after this many pages
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
@@ -82,6 +94,12 @@ fn main() -> std::process::ExitCode {
         Cmd::Window { url } => window(url.as_deref().unwrap_or("about:blank")),
         #[cfg(feature = "window")]
         Cmd::Collect { url, out, scripts } => collect(&url, &out, scripts),
+        #[cfg(feature = "window")]
+        Cmd::Md {
+            urls,
+            from_store,
+            limit,
+        } => md(urls, from_store, limit),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -103,6 +121,35 @@ fn cef() -> Result<(), String> {
 fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
     let answer = skiff_window::collect(&cache, url, out, scripts)?;
+    println!("{answer}");
+    Ok(())
+}
+
+#[cfg(feature = "window")]
+fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), String> {
+    let cache = data_dir()?.join("cef-cache");
+    let mut list = urls;
+    if from_store {
+        let store = open_store()?;
+        for (_, page) in store.live_pages().map_err(|e| e.to_string())? {
+            let url = page.url.trim().to_string();
+            if url.starts_with("http") && !list.contains(&url) {
+                list.push(url);
+            }
+        }
+    }
+    if let Some(limit) = limit {
+        list.truncate(limit);
+    }
+    if list.is_empty() {
+        return Err("nothing to export: pass urls or --from-store".into());
+    }
+    let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
+    let answer = skiff_window::batch(
+        &cache,
+        list,
+        Box::new(move |request| verbs.borrow_mut().dispatch(request)),
+    )?;
     println!("{answer}");
     Ok(())
 }

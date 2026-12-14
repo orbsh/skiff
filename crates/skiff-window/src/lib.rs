@@ -171,6 +171,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 }
 
 mod app;
+mod batch;
 mod collect;
 mod ipc;
 mod panel;
@@ -179,6 +180,28 @@ mod panel;
 ///
 /// No window is created, nothing takes focus, and the render shares this process's session — which is
 /// the whole point (ADR-0007).
+/// Export a list of urls as markdown, one browser per page, no window (ADR-0008's batch half).
+///
+/// `dispatcher` is the same verb handler a window uses: the page's `/export_md` and `/extract_for`
+/// travel the ordinary channel, so the batch writes files with the same code a hand-made export does.
+pub fn batch(
+    cache_dir: &Path,
+    urls: Vec<String>,
+    dispatcher: Box<dyn Fn(&str) -> String>,
+) -> Result<String, String> {
+    // The queue learns that a page is finished from the verb that wrote its file — the only signal that
+    // says "this one is done" rather than "this one has been asked".
+    let dispatcher = Box::new(move |request: &str| {
+        let answer = dispatcher(request);
+        if request.contains("\"/export_md\"") && answer.contains("\"ok\":true") {
+            batch::note_export();
+        }
+        answer
+    });
+    ipc::set_invoke(dispatcher);
+    batch::run(cache_dir, urls)
+}
+
 pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result<String, String> {
     collect::run(cache_dir, url, out, scripts)
 }

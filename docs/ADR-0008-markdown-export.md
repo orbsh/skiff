@@ -71,6 +71,28 @@ footer are gone — the link is reduced to its text, and the document opens with
 that names no token falls back to the title; a `file:` url matches no site row, which is the right answer:
 a local file has no host to have rules about.
 
+## The batch: many pages, no windows
+
+`skiffd md <url>…` (or `--from-store`, which takes the store's live pages) exports them one after another
+in a single process. Each page gets a browser created **without a window** — `browser_host_create_browser`
+with an empty `WindowInfo` — so there is no window, no view, no compositor and no focus, and the page still
+loads, still runs its scripts and still has a DOM, which is all an export needs. Pixels are not involved,
+so this is not the collector (ADR-0007): no off-screen render, no thumbnail.
+
+One at a time, in order: a hundred pages loaded at once is a hundred renderers. The page is closed the
+moment its export reaches the verbs — not on a timer — because the only thing that says "this one is done"
+is the file being written. A page that loads but never exports is closed after ten seconds, and one that
+never finishes loading after thirty, each recorded as an error rather than silently skipped.
+
+Two halves of the page's export are separated for the batch: the rules are **pushed** into the page
+(`window.__skiff_rules(...)`, computed in the browser process via `/extract_for`) and the document is then
+asked for with a single call (`window.__skiff_export_now()`). The page-side version waits on a promise
+between those two messages; in a queue that wait is a page that can hang, and it did — three pages went by
+with no export until the rules stopped crossing the channel in both directions.
+
+Measured: three pages in one run, `{"errors":[],"ok":3,"requested":3}`, three files on disk with the right
+titles, headings, lists and links.
+
 ## Not this path
 
 AI processing. The export writes a file; whatever reads that file (a summariser, an agent, an external

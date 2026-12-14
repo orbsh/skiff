@@ -224,7 +224,7 @@ impl Strip {
         };
         let count = tab.panes.len().max(1) as i32;
         for (i, pane) in tab.panes.iter().enumerate() {
-            let mut view = View::from(&pane.view);
+            let view = View::from(&pane.view);
             // Equal shares, left to right; the last takes the remainder so the widths add up to the
             // window even when the division is not exact.
             let x = w * i as i32 / count;
@@ -380,6 +380,10 @@ pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
 /// Paper, not ink. CEF's C++ `CefBrowserSettings` defaults the background to white, but this binding's
 /// `Default` zeroes the struct — and a zero colour is transparent black, so every page that does not
 /// paint its own background (and every gap before the first paint) showed the window's black.
+pub fn paper_settings() -> BrowserSettings {
+    paper()
+}
+
 fn paper() -> BrowserSettings {
     let mut settings = BrowserSettings::default();
     settings.background_color = 0xFFFF_FFFF;
@@ -462,11 +466,9 @@ mod session {
     pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
     pub const HINT_TAB: &str = "window.__skiff_hint && window.__skiff_hint(\"tab\")";
     pub const HINT_WINDOW: &str = "window.__skiff_hint && window.__skiff_hint(\"window\")";
-    pub const HINT_TILE: &str = "window.__skiff_hint && window.__skiff_hint(\"tile\")";
     pub const OMNIBAR: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")";
     pub const OMNIBAR_TAB: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")";
     pub const OMNIBAR_WINDOW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")";
-    pub const OMNIBAR_TILE: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tile\")";
 }
 
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
@@ -900,8 +902,11 @@ wrap_browser_process_handler! {
             let scheme = CefString::from(panel::SCHEME);
             register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
 
-            // A collect job takes the context instead of a window: one process, one mode.
+            // A collect job or a batch takes the context instead of a window: one process, one mode.
             if crate::collect::start() {
+                return;
+            }
+            if crate::batch::start() {
                 return;
             }
             let url = URL.get().map(String::as_str).unwrap_or("about:blank").to_string();

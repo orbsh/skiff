@@ -356,6 +356,33 @@
   }
 
   window.__skiff_export = exportMarkdown
+
+  // The batch's two halves, split so that neither is async: the browser process already knows the rules
+  // (`/extract_for` answered it directly), so it pushes them, then asks for the document with no round
+  // trip in between. A page waiting on a promise it cannot see is a page that can hang a queue.
+  window.__skiff_rules = (rules) => {
+    absorb(rules)
+    return JSON.stringify(RULES)
+  }
+
+  window.__skiff_export_now = () => {
+    if (location.protocol === 'skiff:') return 'console'
+    const got = pageAsMarkdown()
+    if (!got.markdown.trim()) return 'empty'
+    if (!window.__skiff_invoke) return 'no-channel'
+    window.__skiff_invoke(
+      990103,
+      JSON.stringify({
+        verb: '/export_md',
+        url: location.href,
+        title: document.title || location.hostname,
+        markdown: got.markdown,
+        meta: got.meta,
+        filename: RULES.filename,
+      }),
+    )
+    return 'sent'
+  }
   // The console's markdown page: one key, the same `m` mudra used.
   addEventListener('keydown', (event) => {
     const target = event.target
