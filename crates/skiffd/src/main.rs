@@ -42,6 +42,15 @@ enum Cmd {
         /// Defaults to about:blank
         url: Option<String>,
     },
+    /// Render a page off-screen and write a thumbnail (no window, no focus, shares the session)
+    #[cfg(feature = "window")]
+    Collect {
+        /// The page to render
+        url: String,
+        /// Where the PNG goes
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
     /// Serve the verb socket
@@ -68,6 +77,8 @@ fn main() -> std::process::ExitCode {
         Cmd::Cef => cef(),
         #[cfg(feature = "window")]
         Cmd::Window { url } => window(url.as_deref().unwrap_or("about:blank")),
+        #[cfg(feature = "window")]
+        Cmd::Collect { url, out } => collect(&url, &out),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -83,6 +94,14 @@ fn cef() -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
     println!("booting CEF, cache {}", cache.display());
     skiff_window::boot(&cache)
+}
+
+#[cfg(feature = "window")]
+fn collect(url: &str, out: &Path) -> Result<(), String> {
+    let cache = data_dir()?.join("cef-cache");
+    let answer = skiff_window::collect(&cache, url, out)?;
+    println!("{answer}");
+    Ok(())
 }
 
 #[cfg(feature = "window")]

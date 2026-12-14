@@ -1,0 +1,88 @@
+# ADR-0007 — Off-screen rendering: what needs pixels, and what does not
+
+Status: accepted (2026-12-14).
+
+## The question
+
+Thumbnails, a real dominant colour, markdown extraction, AI summarising: which of these needs a
+renderer at all, and which needs *pixels*? The answer decides whether the whole collect path has to pay
+for off-screen rendering or only part of it does.
+
+## What needs pixels
+
+A native CEF window gives the browser process nothing to look at: 158.0.7's public headers expose no
+screenshot and no bitmap, and `CefViewDelegate` has no paint hook. A thumbnail therefore has exactly two
+sources — windowless rendering in this process, or an external screenshot tool pointed at a visible
+window (which means a window that appears and takes focus).
+
+Windowless rendering it is. And the dominant colour comes with it: one frame, two answers.
+
+## What does not need pixels
+
+`execute_java_script` and `CefFrame::GetSource` work on any browser, visible or not. So:
+
+- **markdown extraction** runs against the browser that already has the page — no second render;
+- **conversion** (readability, HTML→markdown) is text work in this process;
+- **AI processing** is an HTTP request to whatever service; no browser is involved at all.
+
+Which is why "extraction, AI, everything goes down this road" is wrong as a blanket rule: only the pixel
+half does. Saying so matters, because otherwise every collect pays a full second render for data the
+visible tab already holds.
+
+## Shape of a collector
+
+- `Settings::windowless_rendering_enabled = 1` — process-level, and CEF refuses to create a windowless
+  browser without it. It does not change how native windows render.
+- `WindowInfo::SetAsWindowless(0)` — per browser. OSR is a property of the browser, not a mode of the
+  process.
+- `RenderHandler::view_rect` + `CefBrowserHost::WasResized()` — a windowless browser has no window to
+  size it, and CEF paints nothing until its view has a size.
+- `on_paint` hands over BGRA; the frame is flipped to RGBA and the last one is kept.
+- `on_load_end` then a short settle (600 ms), because fonts, reflows and lazy images land after the load
+  event, and a thumbnail of the wrong layout is worse than one that is late.
+- a watchdog (15 s), because a page that never finishes loading must not hang the daemon.
+- `CloseBrowser(1)` when done; the loop ends with the last browser.
+
+**One process is the point.** The collector shares the running `RequestContext`, and therefore the
+session: a page behind a login is already logged in, cookies need no export, and there is no
+`SingletonLock` to fight. This retires the dance mudra needed for an external headless Chrome — copying
+the profile directory with reflinks before every collect.
+
+## Measured
+
+```
+$ skiffd collect file:///…/tabtest.html --out thumb1.png
+{"bytes":4608000,"colour":"#2c4c7c","height":900,"ok":true,"title":"rail one","width":1280}
+```
+
+The page's CSS background is `#2b4f7f`; the bucket histogram lands within one or two per channel, and the
+PNG is the page (37 KB, the actual layout, not a CSS guess).
+
+Two corrections to the design brief this ADR came with:
+
+- **OSR does not remove the display requirement on Linux.** Without `DISPLAY` it dies at
+  `ui/aura/env.cc: The platform failed to initialize`. CEF's windowless rendering still initialises the
+  platform, so a server-side collector runs under Xvfb (or any X server). This was measured here, not
+  assumed.
+- **`--headless` is not a CEF mode.** CEF's model is OSR; Chromium's headless switch is not part of its
+  API surface, and this CLI cannot forward it (`clap` rejects unknown arguments). Left untested rather
+  than claimed.
+
+## Cost
+
+A capture is a full second render of that page: 1280×900, 4.6 MB of RGBA in one frame. For a store of
+141 pages that is a batch job, not a per-load tax — capture on collect, never on navigation.
+
+## The rail's colour, again
+
+The two sources answer different questions: `meta[theme-color]` is what a page *says* it is; the OSR
+histogram is what it *looks like*. The page-side heuristic (ADR-0006) stays — it is free and runs in the
+tab you already have — and the natural upgrade is to fill the rail from collected colours once a page has
+been collected.
+
+## Not decided here
+
+Whether a collected thumbnail is stored beside the store (`~/.local/share/skiff/thumbs/<id>.webp`) or as
+a blob inside it, and what format: the collector writes PNG today because that needs no C codec, and the
+store's own choice is a separate decision. WebP is the likely end state (mudra used it); it wants a
+transcoder, not a renderer.

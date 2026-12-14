@@ -61,6 +61,15 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
+/// A second owned reference to a CEF browser (the collector keeps the browser it created).
+#[allow(unsafe_code)]
+pub fn retain_browser(browser: &Browser) -> Option<Browser> {
+    let raw = ImplBrowser::get_raw(browser);
+    // SAFETY: `raw` is live for at least the duration of the callback that handed it over.
+    unsafe { cef::rc::Rc::add_ref(&*raw) };
+    Some(cef::rc::ConvertReturnValue::wrap_result(raw))
+}
+
 /// A second owned reference to a CEF window.
 ///
 /// Callbacks hand refcounted objects over as borrowed `Option<&mut Window>`, and a handler that
@@ -690,6 +699,10 @@ wrap_browser_process_handler! {
             let scheme = CefString::from(panel::SCHEME);
             register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
 
+            // A collect job takes the context instead of a window: one process, one mode.
+            if crate::collect::start() {
+                return;
+            }
             let url = URL.get().map(String::as_str).unwrap_or("about:blank").to_string();
             open_window(&url);
         }

@@ -1,0 +1,379 @@
+//! A page rendered off-screen: the pixel half of the browser (ADR-0007).
+//!
+//! A native CEF window hands the browser process no pixels at all — `CefViewDelegate` has no paint
+//! hook and 158.0.7's public headers expose no screenshot — so anything skiff wants to *look* at a
+//! page (a thumbnail, a dominant colour) has to come from windowless rendering: a hidden browser in
+//! this same process, whose `RenderHandler::on_paint` receives the composited RGBA buffer.
+//!
+//! Three properties make this the right shape rather than a second headless Chrome:
+//!
+//!   - it is one process, so the collector shares the running `RequestContext` and therefore the
+//!     session: a page that needs a login is already logged in;
+//!   - no window is created, so nothing appears and nothing takes focus;
+//!   - the pixels are the real thing, not a CSS heuristic (the colour the rail guesses from
+//!     `meta[theme-color]` is a hint; this is what the page looks like).
+//!
+//! The DOM does *not* need this path: `execute_java_script`/`get_source` work on any browser, visible
+//! or not, so markdown extraction does not pay for a second render.
+
+use std::cell::RefCell;
+
+use cef::*;
+
+/// What the collector was asked to do, and what it has so far. All of it is UI-thread state: every
+/// callback below runs on CEF's UI thread, which is also the thread that entered the message loop.
+struct Job {
+    url: String,
+    out: std::path::PathBuf,
+    size: (i32, i32),
+    browser: Option<Browser>,
+    title: String,
+    /// The last composited frame, RGBA, `size.0 * size.1 * 4` bytes.
+    frame: Vec<u8>,
+    /// Load finished, so the frame is the finished page rather than a half-painted one.
+    loaded: bool,
+    /// Printed once, at the end.
+    done: bool,
+}
+
+thread_local! {
+    static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
+}
+
+/// Ask for one off-screen render. Returns once the page has been captured (or failed), with the JSON
+/// line the CLI prints.
+pub fn run(cache_dir: &std::path::Path, url: &str, out: &std::path::Path) -> Result<String, String> {
+    let size = (1280, 900);
+    JOB.with(|slot| {
+        *slot.borrow_mut() = Some(Job {
+            url: url.to_string(),
+            out: out.to_path_buf(),
+            size,
+            browser: None,
+            title: String::new(),
+            frame: Vec::new(),
+            loaded: false,
+            done: false,
+        });
+    });
+    crate::boot_windowless(cache_dir)?;
+    // The loop has ended; whatever the collector wrote is the answer.
+    let answer = RESULT.with(|slot| slot.borrow_mut().take());
+    answer.unwrap_or_else(|| Err("the collector never produced an answer".to_string()))
+}
+
+thread_local! {
+    /// The one JSON line the run ends with, set by `finish`.
+    static RESULT: RefCell<Option<Result<String, String>>> = const { RefCell::new(None) };
+}
+
+/// Called from `on_context_initialized` when a collector job is waiting: start the hidden browser.
+pub fn start() -> bool {
+    let Some(url) = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.url.clone())) else {
+        return false;
+    };
+
+    let mut window_info = WindowInfo::default();
+    // Off-screen: no parent handle, nothing to show. The global
+    // `Settings::windowless_rendering_enabled` is already 1 (see `boot`), which is what CEF requires
+    // before a windowless browser may exist.
+    window_info = window_info.set_as_windowless(0);
+
+    let mut client = ShotClient::new();
+    let url = CefString::from(url.as_str());
+    let mut settings = BrowserSettings::default();
+    settings.background_color = 0xFFFF_FFFF;
+    settings.windowless_frame_rate = 30;
+
+    let created = browser_host_create_browser(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&url),
+        Some(&settings),
+        None,
+        None,
+    );
+    if created == 0 {
+        RESULT.with(|slot| *slot.borrow_mut() = Some(Err("browser_host_create_browser failed".into())));
+        quit_message_loop();
+    } else {
+        // A page that never finishes loading must not hang the daemon.
+        let mut watchdog = Watchdog::new();
+        post_delayed_task(ThreadId::UI, Some(&mut watchdog), WATCHDOG_MS);
+    }
+    true
+}
+
+/// How long a capture may take before the collector gives up on it.
+const WATCHDOG_MS: i64 = 15_000;
+/// How long to wait after `on_load_end` before reading the frame: fonts and lazy images land late.
+const SETTLE_MS: i64 = 600;
+
+wrap_task! {
+    struct Watchdog;
+
+    impl Task {
+        fn execute(&self) {
+            // Only fires if nothing finished the job: a finished job posts no answer twice.
+            let pending = JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| !job.done));
+            if pending {
+                finish(Err("timed out waiting for the page".into()));
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct Settle;
+
+    impl Task {
+        fn execute(&self) {
+            finish(capture());
+        }
+    }
+}
+
+/// Read the last frame, write the PNG, compute the colour, and end the job.
+fn capture() -> Result<String, String> {
+    let (out, size, title, frame) = JOB.with(|slot| {
+        let job = slot.borrow();
+        let job = job.as_ref().ok_or("no job")?;
+        Ok::<_, String>((job.out.clone(), job.size, job.title.clone(), job.frame.clone()))
+    })?;
+    if frame.is_empty() {
+        return Err("the page never painted".to_string());
+    }
+    let colour = dominant(&frame);
+    write_png(&out, size.0, size.1, &frame)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "title": title,
+        "colour": colour,
+        "thumb": out.to_string_lossy(),
+        "width": size.0,
+        "height": size.1,
+        "bytes": frame.len(),
+    })
+    .to_string())
+}
+
+/// The page's dominant colour, from its own pixels.
+///
+/// Buckets of 5 bits per channel, weighted by area, skipping almost-transparent pixels; a bucket that
+/// is nearly white only wins if nothing else does, because a page's margins are white far more often
+/// than they are the page's colour.
+fn dominant(rgba: &[u8]) -> String {
+    let mut buckets = std::collections::HashMap::<u32, u32>::new();
+    let mut white = 0u32;
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
+        if a < 16 {
+            continue;
+        }
+        if r > 240 && g > 240 && b > 240 {
+            white += 1;
+            continue;
+        }
+        let key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        *buckets.entry(key).or_default() += 1;
+    }
+    let best = buckets.into_iter().max_by_key(|(_, count)| *count);
+    match best {
+        Some((key, _)) => {
+            let r = ((key >> 10) & 0x1f) * 8 + 4;
+            let g = ((key >> 5) & 0x1f) * 8 + 4;
+            let b = (key & 0x1f) * 8 + 4;
+            format!("#{r:02x}{g:02x}{b:02x}")
+        }
+        // A page that is nothing but white is a white page.
+        None if white > 0 => "#ffffff".to_string(),
+        None => "#000000".to_string(),
+    }
+}
+
+fn write_png(path: &std::path::Path, width: i32, height: i32, rgba: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    // The frame is the size we asked for; a PNG that is 1.15 MB of raw bytes is not a thumbnail, so
+    // the encoder is asked to work a little.
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(rgba).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// End the job: record the answer, close the browser, and let the loop end when it is gone.
+fn finish(answer: Result<String, String>) {
+    let already = JOB.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.as_mut() {
+            Some(job) => std::mem::replace(&mut job.done, true),
+            None => true,
+        }
+    });
+    if already {
+        return;
+    }
+    RESULT.with(|slot| *slot.borrow_mut() = Some(answer));
+    let browser = JOB.with(|slot| slot.borrow_mut().as_mut().and_then(|job| job.browser.take()));
+    match browser {
+        Some(browser) => {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        None => quit_message_loop(),
+    }
+}
+
+wrap_render_handler! {
+    struct Painter;
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let size = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.size).unwrap_or((1280, 900)));
+            if let Some(rect) = rect {
+                *rect = Rect { x: 0, y: 0, width: size.0, height: size.1 };
+            }
+        }
+
+        #[allow(unsafe_code)]
+        fn on_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            _type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            buffer: *const u8,
+            width: ::std::os::raw::c_int,
+            height: ::std::os::raw::c_int,
+        ) {
+            if buffer.is_null() || width <= 0 || height <= 0 {
+                return;
+            }
+            let len = width as usize * height as usize * 4;
+            // SAFETY: CEF hands over `width * height * 4` bytes of BGRA that live for this call.
+            let pixels = unsafe { std::slice::from_raw_parts(buffer, len) };
+            JOB.with(|slot| {
+                if let Some(job) = slot.borrow_mut().as_mut() {
+                    // CEF's byte order is BGRA; the PNG wants RGBA.
+                    job.frame.clear();
+                    job.frame.reserve(len);
+                    for px in pixels.chunks_exact(4) {
+                        job.frame.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                    }
+                    job.size = (width, height);
+                }
+            });
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct Loading;
+
+    impl LoadHandler {
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            if frame.map(|f| f.is_main()) != Some(1) {
+                return;
+            }
+            JOB.with(|slot| {
+                if let Some(job) = slot.borrow_mut().as_mut() {
+                    job.loaded = true;
+                }
+            });
+            // The frame at load-end is usually the finished page, but fonts, webfont reflows and
+            // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
+            // thumbnail 600ms late.
+            let mut settle = Settle::new();
+            post_delayed_task(ThreadId::UI, Some(&mut settle), SETTLE_MS);
+        }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            let text = error_text.map(CefString::to_string).unwrap_or_default();
+            let failed = failed_url.map(CefString::to_string).unwrap_or_default();
+            finish(Err(format!("{error_code:?} {text} — {failed}")));
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct Titles;
+
+    impl DisplayHandler {
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                JOB.with(|slot| {
+                    if let Some(job) = slot.borrow_mut().as_mut() {
+                        job.title = title.to_string();
+                    }
+                });
+            }
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct Life;
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser else { return };
+            // A windowless browser has no window to size it, so the client says how big the view is;
+            // CEF paints nothing until it is told.
+            // The size comes from `RenderHandler::view_rect`, so this is only the nudge that says
+            // "the view exists, ask again": CEF paints nothing until a resize is announced.
+            if let Some(host) = browser.host() {
+                host.was_resized();
+            }
+            let id = crate::app::retain_browser(&browser);
+            JOB.with(|slot| {
+                if let Some(job) = slot.borrow_mut().as_mut() {
+                    job.browser = id;
+                }
+            });
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            // The collector has nothing left to do once its only browser is gone.
+            quit_message_loop();
+        }
+    }
+}
+
+wrap_client! {
+    struct ShotClient;
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(Painter::new())
+        }
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(Loading::new())
+        }
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(Titles::new())
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(Life::new())
+        }
+    }
+}

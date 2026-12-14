@@ -15,6 +15,8 @@ cef = "158.1.0"
 rust-embed = { version = "8", features = ["include-exclude"] }
 # Answers are JSON on the wire (and string literals in the injected script).
 serde_json.workspace = true
+# Thumbnails: the collector's frames are RGBA, and a PNG is what the store keeps.
+png = "0.17"
 
 [lints]
 workspace = true

@@ -113,6 +113,19 @@ pub(crate) fn cef_path(p: &Path) -> cef::CefString {
 
 /// Boot CEF and run its message loop. Returns when the loop ends (the last window closed).
 pub fn boot(cache_dir: &Path) -> Result<(), String> {
+    boot_with(cache_dir, false)
+}
+
+/// Boot CEF with windowless rendering allowed, and run its message loop until the collector is done.
+///
+/// `windowless_rendering_enabled` is process-wide by CEF's design (a browser is windowless because its
+/// `WindowInfo` says so, not because the process does), so this is only needed before a hidden browser
+/// exists — which is exactly the collect path (ADR-0007).
+pub fn boot_windowless(cache_dir: &Path) -> Result<(), String> {
+    boot_with(cache_dir, true)
+}
+
+fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
     let dist = dist_dir()?;
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
@@ -126,6 +139,8 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
     settings.root_cache_path = cef_path(cache_dir);
     settings.log_severity = cef::LogSeverity::ERROR;
     settings.log_file = cef_path(&cache_dir.join("cef.log"));
+    // Needed only so a *windowless* browser may be created; visible windows keep rendering natively.
+    settings.windowless_rendering_enabled = i32::from(windowless);
 
     let args = MainArgs::new();
     let mut app = app::app();
@@ -139,8 +154,17 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
 }
 
 mod app;
+mod collect;
 mod ipc;
 mod panel;
+
+/// Render one page off-screen and write a thumbnail. Prints a JSON line: title, dominant colour, path.
+///
+/// No window is created, nothing takes focus, and the render shares this process's session — which is
+/// the whole point (ADR-0007).
+pub fn collect(cache_dir: &Path, url: &str, out: &Path) -> Result<String, String> {
+    collect::run(cache_dir, url, out)
+}
 
 /// Open one frameless window on `url` and run CEF's message loop until it closes.
 ///
