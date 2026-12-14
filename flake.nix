@@ -21,7 +21,8 @@
       ];
     in {
       devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [ cargo rustc cmake ninja clang pkg-config rustfmt clippy ];
+        # lld is the wasm linker the console's trunk build needs; rustc ships no rust-lld here.
+        packages = with pkgs; [ cargo rustc cmake ninja clang lld pkg-config rustfmt clippy ];
         buildInputs = cefRuntime;
         shellHook = ''
           export CEF_PATH="$HOME/.local/share/cef"

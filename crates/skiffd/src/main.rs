@@ -91,8 +91,8 @@ fn window(url: &str) -> Result<(), String> {
     // The store lives in this closure, so the console's verbs and the CLI's verbs read the same one,
     // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
     // shared across threads or locked.
-    let verbs = Verbs::new(open_store()?, load_config()?);
-    skiff_window::run(&cache, url, Box::new(move |request| verbs.dispatch(request)))
+    let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?));
+    skiff_window::run(&cache, url, Box::new(move |request| verbs.borrow_mut().dispatch(request)))
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -207,18 +207,18 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
                 .map_err(|e| format!("stale socket {}: {e}", path.display()))?,
         }
     }
-    let verbs = Verbs::new(open_store()?, load_config()?);
+    let mut verbs = Verbs::new(open_store()?, load_config()?);
     let listener = UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
     for conn in listener.incoming() {
         let mut s = conn.map_err(|e| e.to_string())?;
-        let _ = serve(&mut s, &verbs);
+        let _ = serve(&mut s, &mut verbs);
     }
     Ok(())
 }
 
 /// One connection, one request line, one answer line — the socket carrier of `verbs::dispatch`.
-fn serve(s: &mut UnixStream, verbs: &Verbs) -> Result<(), String> {
+fn serve(s: &mut UnixStream, verbs: &mut Verbs) -> Result<(), String> {
     let mut line = String::new();
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     r.read_line(&mut line).map_err(|e| e.to_string())?;

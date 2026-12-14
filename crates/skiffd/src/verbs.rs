@@ -35,7 +35,7 @@ impl Verbs {
     }
 
     /// Dispatch one request. A malformed request is an answer too, never a transport failure.
-    pub fn dispatch(&self, request: &str) -> String {
+    pub fn dispatch(&mut self, request: &str) -> String {
         let answer = match serde_json::from_str::<Value>(request) {
             Ok(req) => self.answer(&req),
             Err(e) => json!({ "ok": false, "err": format!("bad request: {e}") }),
@@ -43,7 +43,7 @@ impl Verbs {
         answer.to_string()
     }
 
-    fn answer(&self, req: &Value) -> Value {
+    fn answer(&mut self, req: &Value) -> Value {
         let verb = req.get("verb").and_then(Value::as_str).unwrap_or("");
         let out = match verb {
             "status" => self.status(),
@@ -53,6 +53,21 @@ impl Verbs {
             "/config" => Ok(json!({ "config": self.config })),
             "/forest" => self.forest(),
             "/ctx_pages" => self.ctx_pages(req),
+            // The console's write verbs. Shapes are mudrad's, store calls are the same; what is gone is
+            // the fan-out that used to follow a write (epoch notify to the runtime, hook re-injection
+            // into live pages) — skiff has no runtime to notify yet, and a hook reaches a page when the
+            // page loads (P4).
+            "/create_tag" => self.create_tag(req),
+            "/tag_rename" => self.tag_rename(req),
+            "/tag_delete" => self.tag_delete(req),
+            "/tag_move" => self.tag_move(req),
+            "/hook_set" => self.hook_set(req),
+            "/hook_delete" => self.hook_delete(req),
+            "/extract_rule_set" => self.extract_rule_set(req),
+            "/extract_rule_del" => self.extract_rule_del(req),
+            "/setting_set" => self.setting_set(req),
+            "/adblock_set" => self.adblock_set(req),
+            "/adblock_delete" => self.adblock_delete(req),
             other => return json!({ "ok": false, "err": format!("unknown verb {other:?}") }),
         };
         match out {
@@ -321,4 +336,254 @@ fn host_of(url: &str) -> String {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+// ================= writes =================
+//
+// One theme: the console edits the store directly, because in this process there is no other copy of
+// it. Nothing here bumps the epoch or notifies a listener — the console re-reads the face it is on after
+// a write (`post` in the panel), and a read from the store is cheap next to a frame protocol nobody has
+// built yet.
+
+impl Verbs {
+    // --- tags: the tree's own edit surface (create / rename / delete / drag) ---
+
+    /// `parent_id: -1` means "a root": the store says "no parent" with an id nothing else has.
+    fn create_tag(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("tag name required".into());
+        }
+        let parent = req.get("parent_id").and_then(Value::as_i64).unwrap_or(-1) as i32;
+        let (key, created) = self.store.create_tag(parent, name).map_err(err)?;
+        Ok(json!({ "tag_id": key.id, "created": created }))
+    }
+
+    fn tag_rename(&mut self, req: &Value) -> Result<Value, String> {
+        let id = req
+            .get("tag_id")
+            .and_then(Value::as_u64)
+            .ok_or("tag_id required")? as u32;
+        let name = req.get("name").and_then(Value::as_str).ok_or("name required")?;
+        self.store
+            .tag_rename(&skiff_store::TagKey { id }, name)
+            .map_err(err)?;
+        Ok(json!({ "tag_id": id, "name": name }))
+    }
+
+    fn tag_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let id = req
+            .get("tag_id")
+            .and_then(Value::as_u64)
+            .ok_or("tag_id required")? as u32;
+        self.store
+            .tag_delete(&skiff_store::TagKey { id })
+            .map_err(err)?;
+        Ok(json!({ "tag_id": id }))
+    }
+
+    fn tag_move(&mut self, req: &Value) -> Result<Value, String> {
+        let id = req
+            .get("tag_id")
+            .and_then(Value::as_u64)
+            .ok_or("tag_id required")? as u32;
+        let parent = req
+            .get("parent_id")
+            .and_then(Value::as_i64)
+            .ok_or("parent_id required")? as i32;
+        self.store
+            .tag_move(&skiff_store::TagKey { id }, parent)
+            .map_err(err)?;
+        Ok(json!({ "tag_id": id, "parent_id": parent }))
+    }
+
+    // --- hooks (SCHEMA ns 9): absent fields keep what is stored, so a code-only edit cannot
+    // quietly reset the scope ---
+
+    fn hook_set(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("hook name required".into());
+        }
+        let existing = self.store.hook_by_name(name).map_err(err)?.map(|(_, h)| h);
+        let code = req
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|h| h.code.clone()))
+            .unwrap_or_default();
+        if code.trim().is_empty() {
+            return Err("hook code required".into());
+        }
+        let matches = req
+            .get("matches")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|h| h.matches.clone()))
+            .unwrap_or_default();
+        let enabled = match req.get("enabled").and_then(Value::as_u64) {
+            Some(v) => v.min(1) as u8,
+            None => existing.as_ref().map(|h| h.enabled).unwrap_or(1),
+        };
+        let (id, created) = self
+            .store
+            .hook_upsert(name, &matches, &code, enabled, now_ms())
+            .map_err(err)?;
+        Ok(json!({ "id": id, "created": created, "enabled": enabled, "injected": 0 }))
+    }
+
+    fn hook_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("hook name required".into());
+        }
+        let deleted = self.store.hook_delete_by_name(name).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "name": name }))
+    }
+
+    // --- the extraction table (ns 15): `tpl:<name>` or `site:<host>` rows ---
+
+    fn extract_rule_set(&mut self, req: &Value) -> Result<Value, String> {
+        let key = req.get("key").and_then(Value::as_str).unwrap_or("").trim();
+        if !(key.starts_with("tpl:") || key.starts_with("site:")) || key.len() < 5 {
+            return Err("export rule: key must be `tpl:<name>` or `site:<host>`".into());
+        }
+        let mut row = self
+            .store
+            .extract_rule_by_key(key)
+            .map_err(err)?
+            .map(|(_, r)| r)
+            .unwrap_or(skiff_store::ExtractRule {
+                key: key.to_string(),
+                enabled: 1,
+                ..Default::default()
+            });
+        let text = |field: &str, into: &mut String| {
+            if let Some(v) = req.get(field).and_then(Value::as_str) {
+                *into = v.trim().to_string();
+            }
+        };
+        text("template", &mut row.template);
+        text("content", &mut row.content);
+        text("drop", &mut row.drop);
+        text("images", &mut row.images);
+        text("links", &mut row.links);
+        text("meta", &mut row.meta);
+        text("filename", &mut row.filename);
+        if let Some(v) = req.get("minWidth").and_then(Value::as_u64) {
+            row.min_width = v as u32;
+        }
+        if let Some(v) = req.get("h1").and_then(Value::as_bool) {
+            row.h1 = u8::from(v);
+        }
+        if let Some(v) = req.get("enabled").and_then(Value::as_bool) {
+            row.enabled = u8::from(v);
+        }
+        row.updated_at = now_ms();
+        let (id, created) = self.store.extract_rule_put(&row).map_err(err)?;
+        Ok(json!({ "key": key, "id": id, "created": created }))
+    }
+
+    fn extract_rule_del(&mut self, req: &Value) -> Result<Value, String> {
+        let key = req.get("key").and_then(Value::as_str).unwrap_or("").trim();
+        if key.is_empty() {
+            return Err("export rule: key required".into());
+        }
+        let deleted = self.store.extract_rule_delete(key).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "key": key }))
+    }
+
+    // --- one config key, typed by what the key is ---
+
+    fn setting_set(&mut self, req: &Value) -> Result<Value, String> {
+        let key = req.get("key").and_then(Value::as_str).unwrap_or("").trim();
+        if key.is_empty() {
+            return Err("setting: key required".into());
+        }
+        let Some(kind) = crate::config::kind_of(key) else {
+            return Err(format!("setting: {key} is not a key the extension reads"));
+        };
+        let text = match req.get("value") {
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Bool(b)) => b.to_string(),
+            _ => return Err(format!("setting: {key} needs a value")),
+        };
+        // Refuse what cannot be read back: a row the console cannot render is worse than no row.
+        if crate::config::parse_value(kind, &text).is_none() {
+            return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
+        }
+        let (id, created) = self.store.setting_put(key, &text, now_ms()).map_err(err)?;
+        Ok(json!({ "key": key, "id": id, "created": created }))
+    }
+
+    // --- the managed half of adblock: the filter string IS the identity ---
+
+    fn adblock_set(&mut self, req: &Value) -> Result<Value, String> {
+        let filter = req
+            .get("filter")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .ok_or("adblock_set needs a filter")?
+            .to_string();
+        if !filter.starts_with("||") && !filter.contains('/') && !filter.contains('*') {
+            // A bare host is what people type and what silently matches nothing.
+            return Err(format!(
+                "filter {filter:?} looks like a bare host — write it as \"||{filter}^\""
+            ));
+        }
+        let existing = self
+            .store
+            .ad_rule_by_filter(&filter)
+            .map_err(err)?
+            .map(|(_, r)| r);
+        let note = req
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|r| r.note.clone()))
+            .unwrap_or_default();
+        let enabled = match req.get("enabled").and_then(Value::as_u64) {
+            Some(v) => u8::from(v != 0),
+            None => existing.as_ref().map(|r| r.enabled).unwrap_or(1),
+        };
+        let (id, created) = self
+            .store
+            .ad_rule_upsert(&filter, &note, enabled, now_ms())
+            .map_err(err)?;
+        Ok(json!({ "id": id, "created": created, "filter": filter, "enabled": enabled, "synced": 0 }))
+    }
+
+    fn adblock_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let filter = req
+            .get("filter")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .ok_or("adblock_delete needs a filter")?
+            .to_string();
+        let deleted = self.store.ad_rule_delete_by_filter(&filter).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "filter": filter }))
+    }
+}
+
+/// Millisecond clock, the unit every `updated_at` in the store uses.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

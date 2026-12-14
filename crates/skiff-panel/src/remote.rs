@@ -48,6 +48,9 @@ extern "C" {
     fn request_js(request: &str) -> js_sys::Promise;
 }
 
+/// Verbs that only read. Everything else is a write, and a write is followed by a resync.
+const READ_VERBS: &[&str] = &["/config", "/forest", "/ctx_pages", "status", "pages"];
+
 /// The link. Rc/RefCell by construction: wasm is main-thread only, no atomics.
 pub struct Link {
     delta_listeners: Listeners<Delta>,
@@ -85,6 +88,13 @@ impl Link {
 
     pub fn on_resync(&self, f: impl Fn(u64) + 'static) {
         self.resync_listeners.borrow_mut().push(Box::new(f));
+    }
+
+    /// Fire the resync listeners: a write landed, so every surface re-reads what it draws.
+    pub fn resynced(&self, epoch: u64) {
+        for l in self.resync_listeners.borrow().iter() {
+            l(epoch);
+        }
     }
 
     pub fn on_open(&self, f: impl Fn() + 'static) {
@@ -144,6 +154,12 @@ pub async fn call(verb: &str, args: Value) -> Result<Value, String> {
     };
     let v = link.request(verb, args).await?;
     if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+        // Reads leave the store where it was; anything else moved it. Nothing pushes deltas yet, so a
+        // write is followed by a re-read -- one round trip against a view that quietly disagrees with
+        // the store.
+        if !READ_VERBS.contains(&verb) {
+            link.resynced(v.get("epoch").and_then(Value::as_u64).unwrap_or(0));
+        }
         return Ok(v);
     }
     let err = v.get("err").and_then(|x| x.as_str()).unwrap_or("unknown").to_string();
