@@ -113,7 +113,7 @@ fn window(url: &str) -> Result<(), String> {
     // The store lives in this closure, so the console's verbs and the CLI's verbs read the same one,
     // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
     // shared across threads or locked.
-    let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?));
+    let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
     skiff_window::run(&cache, url, Box::new(move |request| verbs.borrow_mut().dispatch(request)))
 }
 
@@ -228,7 +228,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
                 .map_err(|e| format!("stale socket {}: {e}", path.display()))?,
         }
     }
-    let mut verbs = Verbs::new(open_store()?, load_config()?);
+    let mut verbs = Verbs::new(open_store()?, load_config()?, data_dir()?);
     let listener = UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
     for conn in listener.incoming() {

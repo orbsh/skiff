@@ -28,16 +28,19 @@ const BUILTIN_EXCLUSIONS: &[&str] = &[
 pub struct Verbs {
     store: SkiffStore,
     config: Value,
+    /// Where an exported page lands (`<data>/md`): the page sends text, this side owns the place.
+    data_dir: std::path::PathBuf,
     /// The instance row this process owns, created on the first page it opens. One process is one
     /// instance: the windows are its targets, which is exactly what the store's model says.
     instance: Option<u32>,
 }
 
 impl Verbs {
-    pub fn new(store: SkiffStore, config: Value) -> Self {
+    pub fn new(store: SkiffStore, config: Value, data_dir: std::path::PathBuf) -> Self {
         Self {
             store,
             config,
+            data_dir,
             instance: None,
         }
     }
@@ -92,6 +95,9 @@ impl Verbs {
             "/hook_list" => self.hook_list(),
             "/adblock_list" => self.adblock_list(),
             "/extract_rule_ls" => self.extract_rule_ls(),
+            // The page's text, on its way to a file. The page walked its own DOM; this side decides where
+            // the document lands and what its head says (ADR-0007: no rendering needed for text).
+            "/export_md" => self.export_md(req),
             "/setting_ls" => self.setting_ls(),
             // What the browser process reports about the pages it is showing. These travel on the same
             // channel as the console's verbs because the browser is one of this store's writers: a page
@@ -809,6 +815,27 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "rules": rules }))
+    }
+
+    /// Write one page as markdown under `<data>/md` and answer where it landed.
+    ///
+    /// `markdown` is the page's own conversion — this side never parses HTML. The answer carries both the
+    /// absolute path and a `display` field short enough for a status line.
+    fn export_md(&self, request: &Value) -> Result<Value, String> {
+        let url = request.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        let title = request.get("title").and_then(Value::as_str).unwrap_or("");
+        let markdown = request.get("markdown").and_then(Value::as_str).unwrap_or("");
+        if markdown.trim().is_empty() {
+            return Err("export: empty markdown".into());
+        }
+        let meta = request.get("meta").cloned().unwrap_or(Value::Null);
+        let (path, display) = crate::export::write(&self.data_dir, url, title, markdown, &meta)?;
+        Ok(json!({
+            "ok": true,
+            "path": path.to_string_lossy(),
+            "display": display,
+            "bytes": markdown.len(),
+        }))
     }
 
     fn extract_rule_ls(&self) -> Result<Value, String> {

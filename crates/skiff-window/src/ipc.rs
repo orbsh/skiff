@@ -56,6 +56,9 @@ pub const RAIL: &str = include_str!("rail.js");
 /// The scrollbar's half of the gutter: same numbers as the rail, length proportional to the content.
 pub const SCROLL: &str = include_str!("scroll.js");
 
+/// The page as markdown: the DOM half of the export (ADR-0007 — text needs no rendering).
+pub const MARKDOWN: &str = include_str!("markdown.js");
+
 /// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
 pub const CHANNEL: &str = r#"
 (() => {
@@ -276,6 +279,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&rail), None, 0);
             let scroll = CefString::from(SCROLL);
             frame.execute_java_script(Some(&scroll), None, 0);
+            let markdown = CefString::from(MARKDOWN);
+            frame.execute_java_script(Some(&markdown), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }

@@ -9,6 +9,7 @@
 //! The binary in `main.rs` owns the socket and, once CEF is linked, the windows.
 
 pub mod config;
+pub mod export;
 pub mod os;
 pub mod verbs;
 pub mod wm;
