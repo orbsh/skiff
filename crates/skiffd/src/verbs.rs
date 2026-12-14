@@ -68,6 +68,23 @@ impl Verbs {
             "/setting_set" => self.setting_set(req),
             "/adblock_set" => self.adblock_set(req),
             "/adblock_delete" => self.adblock_delete(req),
+            // The page's own writes. The store-side half is here; the half that needs a window
+            // (`/reopen`, `/focus_page`, `/close` telling a real target to go away) waits for the
+            // window inventory in P3.
+            "/set_tags" => self.set_tags(req),
+            "/set_state" => self.set_state(req),
+            "/set_rank" => self.set_rank(req),
+            "/mark_done" => self.mark_done(req),
+            "/brief_done" => self.brief_done(req),
+            "/delete" => self.delete_page(req),
+            "/close" => self.close_page(req),
+            // The other surfaces' reads: the log, the hook list, the ad filters, the extraction table,
+            // the config keys. Same shapes mudrad answered with, which is why those views never changed.
+            "/events" => self.events(req),
+            "/hook_list" => self.hook_list(),
+            "/adblock_list" => self.adblock_list(),
+            "/extract_rule_ls" => self.extract_rule_ls(),
+            "/setting_ls" => self.setting_ls(),
             other => return json!({ "ok": false, "err": format!("unknown verb {other:?}") }),
         };
         match out {
@@ -584,4 +601,257 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+// ================= page writes =================
+
+impl Verbs {
+    /// Whole-set replace, not a toggle: the console sends the set it drew, and a toggle per chip would
+    /// race a reply that arrives out of order.
+    fn set_tags(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req.get("page_id").and_then(Value::as_u64).unwrap_or(0);
+        let pk = PageKey { id: page_id };
+        self.store
+            .pages
+            .get_row(&pk)
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0)
+            .ok_or(format!("page {page_id} not found"))?;
+        let ids: Vec<u32> = req
+            .get("tag_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect())
+            .unwrap_or_default();
+        self.store
+            .page_tag_replace(&pk, &ids, now_ms())
+            .map_err(err)?;
+        Ok(json!({ "page_id": page_id, "tag_ids": ids }))
+    }
+
+    /// The console's mark: `unread`, `read`, `pinned`. A pin freezes the open log; the log itself is
+    /// never erased.
+    fn set_state(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let state = req.get("state").and_then(Value::as_str).ok_or("state required")?;
+        let mark = skiff_store::PageMark::parse(state)
+            .ok_or("state must be unread, read or pinned")?;
+        self.store.set_mark(page_id, mark, now_ms()).map_err(err)?;
+        Ok(json!({ "page_id": page_id, "state": state }))
+    }
+
+    fn set_rank(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let axis = req
+            .get("axis")
+            .and_then(Value::as_str)
+            .and_then(skiff_store::RankAxis::parse)
+            .ok_or("axis must be importance or urgency")?;
+        let value = req.get("value").and_then(Value::as_u64).unwrap_or(0) as u8;
+        self.store
+            .set_page_rank(page_id, axis, value)
+            .map_err(err)?;
+        Ok(json!({ "page_id": page_id, "value": value.min(5) }))
+    }
+
+    /// The page finished itself. This is the only path that reads a page going away as "read": a window
+    /// that merely disappears leaves the row unread, because `closed_at` says the window went, not that
+    /// the reader was done.
+    fn mark_done(&mut self, req: &Value) -> Result<Value, String> {
+        let ts = now_ms();
+        let pk = match req.get("page_id").and_then(Value::as_u64) {
+            Some(id) => PageKey { id },
+            None => {
+                let url = req
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or("page_id or url required")?;
+                self.store
+                    .open_page_by_url(url)
+                    .map_err(err)?
+                    .ok_or_else(|| format!("no open page at {url}"))?
+            }
+        };
+        self.store.mark_done(pk.id, ts).map_err(err)?;
+        // The answer is the page's state, not the ask: a pinned page keeps its own mark.
+        let st = self.store.page_state(pk.id).map_err(err)?;
+        Ok(json!({ "page_id": pk.id, "done_at": st.done, "pinned": st.is_pinned() }))
+    }
+
+    /// A digest is dismissed as a whole: the page and the pages it opened.
+    fn brief_done(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req.get("page_id").and_then(Value::as_u64).unwrap_or(0);
+        let page = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+            .ok_or(format!("page {page_id} not found"))?;
+        let ts = now_ms();
+        let mut marked = 1u32;
+        self.store.mark_done(page_id, ts).map_err(err)?;
+        for (k, p) in self
+            .store
+            .pages_of_instance(page.instance_id, false)
+            .map_err(err)?
+        {
+            if p.parent_id == page_id && p.deleted_at == 0 {
+                self.store.mark_done(k.id, ts).map_err(err)?;
+                marked += 1;
+            }
+        }
+        Ok(json!({ "page_id": page_id, "marked": marked }))
+    }
+
+    /// Soft delete: the row stays, `deleted_at` is set. The store enforces the two rules (closed, and
+    /// not pinned) so no caller has to remember them.
+    fn delete_page(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        self.store
+            .delete_page(&PageKey { id: page_id }, now_ms())
+            .map_err(err)?;
+        Ok(json!({ "page_id": page_id }))
+    }
+
+    /// Close the row. The window half is P3: a page with no window (one copied from mudra, one whose
+    /// browser died) still needs to be closable from the console, and answering "the store agrees it is
+    /// closed" is the honest answer to that.
+    fn close_page(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let target = self
+            .store
+            .close_page(&PageKey { id: page_id }, now_ms())
+            .map_err(err)?
+            .ok_or(format!("page {page_id} is not open"))?;
+        Ok(json!({ "page_id": page_id, "target_id": target }))
+    }
+}
+
+// ================= the other surfaces' reads =================
+
+impl Verbs {
+    /// The newest `tail` rows of the event log, plus its head id.
+    fn events(&mut self, req: &Value) -> Result<Value, String> {
+        let tail = req.get("tail").and_then(Value::as_u64).unwrap_or(50).min(500) as usize;
+        let head = self.store.event_head().map_err(err)?;
+        let from = head.saturating_sub(tail as u64);
+        let rows: Vec<Value> = self
+            .store
+            .events_since(from, tail)
+            .map_err(err)?
+            .into_iter()
+            .map(|(id, e)| {
+                // `args` is the self-describing snapshot the emit site recorded; a producer that wrote a
+                // bare string stays a string.
+                let args = serde_json::from_str::<Value>(&e.args).unwrap_or(json!(e.args));
+                json!({ "id": id, "kind": e.kind, "args": args, "at": e.at })
+            })
+            .collect();
+        Ok(json!({ "events": rows, "head": head }))
+    }
+
+    fn hook_list(&self) -> Result<Value, String> {
+        let hooks: Vec<Value> = self
+            .store
+            .hooks_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, h)| {
+                json!({
+                    "id": k.id,
+                    "name": h.name,
+                    "matches": h.matches,
+                    // No userscript metadata block is parsed here yet, so the column IS the scope.
+                    "scope": h.matches,
+                    "run_at": "document_idle",
+                    "code": h.code,
+                    "enabled": h.enabled,
+                    "updated_at": h.updated_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "hooks": hooks }))
+    }
+
+    fn adblock_list(&self) -> Result<Value, String> {
+        let rules: Vec<Value> = self
+            .store
+            .ad_rules_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, r)| {
+                json!({ "id": k.id, "filter": r.filter, "note": r.note, "enabled": r.enabled, "updated_at": r.updated_at })
+            })
+            .collect();
+        Ok(json!({ "rules": rules }))
+    }
+
+    fn extract_rule_ls(&self) -> Result<Value, String> {
+        let rows: Vec<Value> = self
+            .store
+            .extract_rules_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, r)| {
+                json!({
+                    "key": r.key, "template": r.template, "content": r.content,
+                    "drop": r.drop, "minWidth": r.min_width, "images": r.images,
+                    "links": r.links, "meta": r.meta, "h1": r.h1 != 0,
+                    "filename": r.filename, "enabled": r.enabled != 0,
+                    "updated_at": r.updated_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "rules": rows }))
+    }
+
+    /// Every extension-facing key: where it lives in `config.kdl`, the control to draw for it (decided by
+    /// the key, not by the caller), the value in force, and the override if a person set one.
+    fn setting_ls(&self) -> Result<Value, String> {
+        let overridden: std::collections::BTreeMap<String, String> = self
+            .store
+            .settings_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, r)| (r.key, r.value))
+            .collect();
+        let rows: Vec<Value> = crate::config::key_infos()
+            .into_iter()
+            .map(|info| {
+                let stored = overridden.get(info.key).cloned().unwrap_or_default();
+                let in_force = match self.config.get(info.key) {
+                    Some(v) if v.is_string() => json!(v.as_str().unwrap_or_default()),
+                    Some(v) => json!(v.to_string()),
+                    None => Value::Null,
+                };
+                let (min, max, step) = crate::config::range_of(info.key)
+                    .map(|(a, b, c)| (json!(a), json!(b), json!(c)))
+                    .unwrap_or((Value::Null, Value::Null, Value::Null));
+                json!({
+                    "group": info.group,
+                    "name": info.name,
+                    "key": info.key,
+                    "control": crate::config::control_of(info.key),
+                    "min": min,
+                    "max": max,
+                    "step": step,
+                    "help": crate::config::help_of(info.key),
+                    "value": in_force,
+                    "override": if stored.is_empty() { Value::Null } else { json!(stored) },
+                })
+            })
+            .collect();
+        Ok(json!({ "settings": rows }))
+    }
 }
