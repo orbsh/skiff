@@ -5,9 +5,9 @@
 //! rule, not as a parent link.
 //!
 //! Every write goes through the verbs the CLI and the page rows use
-//! (`/create_tag`, `/tag_rename`, `/tag_delete`, `/tag_move`), and each of them
-//! bumps the epoch, so the tree the daemon pushes back is the tree drawn here —
-//! there is no local model to drift.
+//! (`/create_tag`, `/tag_rename`, `/tag_delete`, `/tag_move`), and each of them moves
+//! the store, so the tree the next read returns is the tree drawn here — there is no
+//! local model to drift.
 
 use std::sync::Arc;
 
@@ -58,8 +58,8 @@ fn name_width(name: &str) -> f64 {
     })
 }
 
-/// One verb poster, shared by every node: a write, then the epoch hint that
-/// re-pulls the forest (the panel's push fills in what the write changed).
+/// One verb poster, shared by every node: a write, then the resync that re-pulls the
+/// forest.
 type Post = Arc<dyn Fn(&'static str, serde_json::Value) + Send + Sync>;
 
 /// What a new node is called until its editor commits a name. The store refuses
@@ -362,7 +362,7 @@ pub fn TagView(roots: ReadSignal<Arc<Vec<TagNode>>>, tick: ReadSignal<u64>) -> i
                             }
                         }
                     >{plus()}</button>
-                    // The editor sits NEXT TO the rebuilt block, not inside a node. Any epoch push
+                    // The editor sits NEXT TO the rebuilt block, not inside a node. Any resync
                     // re-creates every node, so an editor rendered in one of them is
                     // destroyed mid-keystroke — the blur that follows then reads as "the
                     // reader left" and closes it. This target is a memo so an unchanged

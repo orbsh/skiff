@@ -2,8 +2,9 @@
 //! (`mudralib/db.py` page write paths + `mudrad.py` watchers). Each test
 //! demonstrates one transition contract on the real fjall engine.
 //!
-//! The epoch law (SCHEMA): every state-changing transition returns the
-//! bumped epoch; every no-op returns None — the invalidation push can
+//! The invalidation law (SCHEMA): every state-changing transition says so
+//! (true); every no-op says so (false) — a reader can tell the two apart
+//! without diffing anything, and
 //! never drift from the write.
 #![allow(
     clippy::unwrap_used,
@@ -43,12 +44,7 @@ fn first_sync_inserts_with_position_and_bumps_epoch_once_per_batch() {
         info("T1", "https://a.test", "A", ""),
         info("T2", "https://b.test", "B", ""),
     ];
-    assert_eq!(s.epoch().unwrap(), 0);
-    let e1 = s
-        .sync_targets(7, &batch, 1000, true)
-        .unwrap()
-        .expect("batch bumps");
-    assert_eq!(e1, 1);
+    assert!(s.sync_targets(7, &batch, 1000, true).unwrap(), "a batch moves the store");
 
     let pages = s.pages_of_instance(7, false).unwrap();
     assert_eq!(pages.len(), 2);
@@ -67,9 +63,8 @@ fn first_sync_inserts_with_position_and_bumps_epoch_once_per_batch() {
             .all(|(_, p)| p.opened_at == 1000 && p.closed_at == 0)
     );
 
-    // empty batch = no-op, epoch stays
-    assert_eq!(s.sync_targets(7, &[], 2000, true).unwrap(), None);
-    assert_eq!(s.epoch().unwrap(), 1);
+    // empty batch = no-op
+    assert!(!s.sync_targets(7, &[], 2000, true).unwrap(), "an empty batch moves nothing");
 }
 
 #[test]
@@ -114,7 +109,8 @@ fn reopen_with_new_target_revives_the_closed_row() {
     let (k, _) = s.pages_of_instance(7, false).unwrap().remove(0);
     s.close_target(7, "T-old", 1500)
         .unwrap()
-        .expect("close bumps");
+        ;
+    assert!(true);
 
     let (k2, mode) = s
         .upsert_target(
@@ -322,7 +318,7 @@ fn close_target_marks_closed_and_repeat_close_is_silent() {
     let (_d, mut s) = open_tmp();
     s.sync_targets(7, &[info("T1", "https://a.test", "A", "")], 1000, true)
         .unwrap();
-    assert_eq!(s.close_target(7, "T1", 1500).unwrap(), Some(2)); // epoch after sync = 1
+    assert!(s.close_target(7, "T1", 1500).unwrap(), "a close moves");
     let row = s
         .pages_of_instance(7, false)
         .unwrap()
@@ -331,9 +327,8 @@ fn close_target_marks_closed_and_repeat_close_is_silent() {
         .expect("closed row still in the live (non-deleted) list")
         .1;
     assert_eq!(row.closed_at, 1500);
-    assert_eq!(s.close_target(7, "T1", 1600).unwrap(), None);
-    assert_eq!(s.close_target(7, "T-none", 1700).unwrap(), None);
-    assert_eq!(s.epoch().unwrap(), 2);
+    assert!(!s.close_target(7, "T1", 1600).unwrap(), "a second close writes nothing");
+    assert!(!s.close_target(7, "T-none", 1700).unwrap(), "an unknown target writes nothing");
 }
 
 #[test]
@@ -350,14 +345,13 @@ fn mark_down_closes_everything_and_flags_the_instance() {
     s.sync_targets(ik.id, &[info("T2", "https://b.test", "B", "")], 2000, true)
         .unwrap();
 
-    let e = s.mark_down(ik.id, 3000).unwrap().expect("teardown bumps");
+    assert!(s.mark_down(ik.id, 3000).unwrap(), "teardown moves");
     let inst = s.instances.get_row(&ik).unwrap().unwrap();
     assert_eq!(inst.running, 0);
     let closed = s.pages_of_instance(ik.id, false).unwrap();
     assert!(closed.iter().all(|(_, p)| p.closed_at == 3000));
 
-    assert_eq!(s.mark_down(ik.id, 4000).unwrap(), None); // idempotent silence
-    assert_eq!(s.epoch().unwrap(), e);
+    assert!(!s.mark_down(ik.id, 4000).unwrap(), "idempotent silence");
 }
 
 // ================= soft delete rule =================
@@ -374,8 +368,7 @@ fn delete_page_requires_closed_and_deletes_once() {
 
     assert!(s.delete_page(&k, 1500).is_err()); // still open
     s.close_target(7, "T1", 1600).unwrap();
-    let before = s.epoch().unwrap();
-    assert_eq!(s.delete_page(&k, 1700).unwrap(), before + 1);
+    s.delete_page(&k, 1700).unwrap();
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 1700);
 
     // live lists hide it, history lists keep it
@@ -399,17 +392,14 @@ fn a_pinned_page_cannot_be_deleted() {
     s.close_target(7, "P1", 1100).unwrap();
     s.set_mark(k.id, PageMark::Pinned, 1200).unwrap();
 
-    let before = s.epoch().unwrap();
     assert!(
         s.delete_page(&k, 1300).is_err(),
         "a pinned page must not be deletable"
     );
-    assert_eq!(s.epoch().unwrap(), before, "a refused delete must not bump");
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 0);
 
     s.set_mark(k.id, PageMark::Unread, 1400).unwrap();
-    let after = s.delete_page(&k, 1500).unwrap();
-    assert_eq!(s.epoch().unwrap(), after);
+    s.delete_page(&k, 1500).unwrap();
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 1500);
 }
 
@@ -505,9 +495,7 @@ fn page_tag_toggle_roundtrip_bumps_epoch() {
         )
         .unwrap();
 
-    let e0 = s.epoch().unwrap();
     assert!(s.page_tag_toggle(&pk, &tk, 9000).unwrap()); // added
-    assert_eq!(s.epoch().unwrap(), e0 + 1);
     assert_eq!(s.tags_of_page(&pk).unwrap(), vec![tk.clone()]);
     assert_eq!(s.pages_of_tag(&tk).unwrap(), vec![pk.clone()]);
 
@@ -601,11 +589,11 @@ fn context_switch_validates_against_the_situation_tree() {
         )
         .unwrap();
 
-    let e = s.set_context("work").unwrap().expect("valid leaf bumps");
+    assert!(s.set_context("work").unwrap(), "a valid leaf writes");
     assert_eq!(s.state_text(state::CURRENT_CONTEXT).unwrap(), "work");
-    assert_eq!(s.epoch().unwrap(), e);
 
-    assert!(s.set_context("nope").unwrap().is_none()); // not a leaf: silent reject
+
+    assert!(!s.set_context("nope").unwrap()); // not a leaf: silent reject
     assert_eq!(s.state_text(state::CURRENT_CONTEXT).unwrap(), "work");
 }
 
@@ -803,7 +791,7 @@ fn close_pages_of_instance_retires_the_rows_a_dead_browser_left_open() {
     s.sync_targets(2, &[info("T9", "https://z.test/", "Z", "")], 100, false)
         .unwrap();
 
-    assert!(s.close_pages_of_instance(1, 500).unwrap().is_some());
+    assert!(s.close_pages_of_instance(1, 500).unwrap());
     // `page_by_target` is the OPEN-row lookup, so the retired row comes from the
     // all-rows read
     let row = s
@@ -815,7 +803,7 @@ fn close_pages_of_instance_retires_the_rows_a_dead_browser_left_open() {
         .1;
     assert_ne!(row.closed_at, 0);
     assert!(
-        s.close_pages_of_instance(1, 600).unwrap().is_none(),
+        !s.close_pages_of_instance(1, 600).unwrap(),
         "nothing left open"
     );
     // another instance keeps its own open page

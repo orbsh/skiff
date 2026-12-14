@@ -358,6 +358,8 @@ pub mod state {
     pub const OP_MOD: u8 = 3;
     pub const SORT: u8 = 4;
     pub const DEV_MODE: u8 = 5;
+    /// Retired 2026-12-14: a store-wide invalidation counter. skiff is one process, so the writer is
+    /// also the notifier. The slot stays reserved — slot ids are append-only.
     pub const EPOCH: u8 = 6;
     pub const PAGE_ID: u8 = 7;
     pub const TAG_ID: u8 = 8;
@@ -924,9 +926,8 @@ impl HistoryIndex {
 /// observe plane (ADR-extension-protocol §4). `args` is the
 /// self-describing JSON snapshot — consumers never call back into mudra
 /// to interpret an event. No indexes: the replay path is a primary-order
-/// cursor scan and nothing else reads this collection. Writing does NOT
-/// bump the epoch — the log is panel-invisible (same discipline as
-/// History). Retention is deferred (compaction design awaits a measured
+/// cursor scan and nothing else reads this collection. Nothing re-scans a
+/// view because a log row landed (same discipline as History). Retention is deferred (compaction design awaits a measured
 /// need); ids never reused, the log is monotone by construction.
 #[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
 #[ok_ref(EventKey)]
@@ -1530,19 +1531,6 @@ impl SkiffStore {
         Ok(v)
     }
 
-    /// Invalidations seen so far.
-    pub fn epoch(&self) -> StoreResult<u64> {
-        self.state_u64(state::EPOCH)
-    }
-
-    /// Bump after every CDP-driven write; return the new epoch. The panel
-    /// re-scans on a changed number; the value never rides payloads.
-    pub fn bump_epoch(&mut self) -> StoreResult<u64> {
-        let v = self.state_u64(state::EPOCH)? + 1;
-        self.put_state_u64(state::EPOCH, v)?;
-        Ok(v)
-    }
-
     /// Read a text setting slot; empty when unset.
     pub fn state_text(&self, slot: u8) -> StoreResult<String> {
         match self.state.get_row(&StateKey { slot })? {
@@ -1627,7 +1615,7 @@ impl SkiffStore {
     }
 
     /// Write one of the page's two numbers (1..=5, 0 clears).
-    pub fn set_page_rank(&mut self, page: u64, axis: RankAxis, value: u8) -> StoreResult<u64> {
+    pub fn set_page_rank(&mut self, page: u64, axis: RankAxis, value: u8) -> StoreResult<()> {
         let value = value.min(5);
         let mut blob = self.page_state(page)?;
         match axis {
@@ -1635,13 +1623,13 @@ impl SkiffStore {
             RankAxis::Urgency => blob.urgency = value,
         }
         self.put_state(page, &blob)?;
-        self.bump_epoch()
+        Ok(())
     }
 
     /// Set the mark outright — what the console's click does. The open log is
     /// never touched here: the mark is what the reader says, the log is what
     /// happened, and a pin freezes the second without erasing it.
-    pub fn set_mark(&mut self, page: u64, mark: PageMark, ts: u64) -> StoreResult<u64> {
+    pub fn set_mark(&mut self, page: u64, mark: PageMark, ts: u64) -> StoreResult<()> {
         let mut blob = self.page_state(page)?;
         let (pinned, done) = match mark {
             PageMark::Unread => (0, 0),
@@ -1651,30 +1639,29 @@ impl SkiffStore {
             PageMark::Pinned => (ts.max(1), blob.done),
         };
         if (blob.pinned, blob.done) == (pinned, done) {
-            // no change: a double click must stay silent to anyone watching the
-            // epoch
-            return self.epoch();
+            // no change: a double click writes nothing
+            return Ok(());
         }
         blob.pinned = pinned;
         blob.done = done;
         self.put_state(page, &blob)?;
-        self.bump_epoch()
+        Ok(())
     }
 
     /// The page was finished by an act of closing it (`z`/`:q`, the console's ⨯).
     /// A pinned page does not take the mark from a close: the reader said "keep
     /// this", and closing the window is not an answer to that.
-    pub fn mark_done(&mut self, page: u64, ts: u64) -> StoreResult<u64> {
+    pub fn mark_done(&mut self, page: u64, ts: u64) -> StoreResult<()> {
         let blob = self.page_state(page)?;
         if blob.is_pinned() || blob.done != 0 {
-            return self.epoch();
+            return Ok(());
         }
         self.set_mark(page, PageMark::Read, ts)
     }
 
     /// Back to unread — the manual toggle. The open log stays: "I finished it
     /// once" and "it is unread now" are both true.
-    pub fn mark_unread(&mut self, page: u64) -> StoreResult<u64> {
+    pub fn mark_unread(&mut self, page: u64) -> StoreResult<()> {
         self.set_mark(page, PageMark::Unread, 0)
     }
 
@@ -1779,12 +1766,11 @@ impl SkiffStore {
     }
 
 
-    /// Mark a page row as moved by a write that did not touch it
-    /// (`/focus_page` records the click in `history`, which is not a page row)
-    /// and return the new epoch, so the panel's delta carries the row again.
-    pub fn mark_page_dirty(&mut self, id: u64) -> StoreResult<u64> {
+    /// Mark a page row as moved by a write that did not touch it (`/focus_page` records the click in
+    /// `history`, which is not a page row).
+    pub fn mark_page_dirty(&mut self, id: u64) -> StoreResult<()> {
         self.touch_page(id);
-        self.bump_epoch()
+        Ok(())
     }
 
     /// The recorded activations of one url: `(hits, last_at)` from `history`,
@@ -1925,14 +1911,13 @@ impl SkiffStore {
         Ok(rows)
     }
 
-    /// Remember (or replace) a site's proportion; returns the bumped
-    /// epoch when the stored value actually changed (epoch discipline:
-    /// writing the same proportion again is a silent no-op).
-    pub fn site_width_put(&mut self, site: &str, proportion: f64) -> StoreResult<Option<u64>> {
+    /// Remember (or replace) a site's proportion. Writing the same proportion again is a silent no-op,
+    /// which is what the `bool` says.
+    pub fn site_width_put(&mut self, site: &str, proportion: f64) -> StoreResult<bool> {
         let q = okm_core::Quant::<4>::new(proportion);
         if let Some((k, mut row)) = self.site_width(site)? {
             if row.proportion == q {
-                return Ok(None);
+                return Ok(false);
             }
             row.proportion = q;
             self.site_widths.put(&k, &row)?;
@@ -1948,7 +1933,7 @@ impl SkiffStore {
                 },
             )?;
         }
-        Ok(Some(self.bump_epoch()?))
+        Ok(true)
     }
 
     /// The SiteWidth row for a host, if remembered.

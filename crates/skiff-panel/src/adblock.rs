@@ -7,9 +7,9 @@
 //! by `GET /adblock` on its five-minute poll, so a change here lands within that
 //! window and never needs a reload of the browser.
 //!
-//! Refresh is the view's own, like the hooks view: an ad-rule write does not bump
-//! the epoch (nothing in the page tree depends on it), so each mutation bumps a
-//! local generation counter that re-reads the list.
+//! Refresh is the view's own, like the hooks view: an ad-rule write moves nothing in
+//! the page tree, so each mutation bumps a local generation counter that re-reads the
+//! list — the shared resync only re-reads the tree and the page list.
 
 use std::sync::Arc;
 

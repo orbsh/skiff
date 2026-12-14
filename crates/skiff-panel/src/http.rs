@@ -14,8 +14,8 @@ async fn call_json<T: DeserializeOwned>(path: &str, body: Value) -> Result<T, St
     serde_json::from_value::<T>(v).map_err(|e| format!("{path}: decode: {e}"))
 }
 
-/// One verb, discarding the response payload (writes: the epoch hint
-/// arriving on the WS triggers the re-scan).
+/// One verb, discarding the response payload (writes: the link fires the
+/// resync after a successful verb, and the surfaces re-read).
 pub async fn verb(path: &str, body: Value) -> Result<(), String> {
     call_json::<Value>(path, body).await.map(|_| ())
 }

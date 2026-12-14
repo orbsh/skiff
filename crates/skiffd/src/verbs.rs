@@ -54,9 +54,9 @@ impl Verbs {
             "/forest" => self.forest(),
             "/ctx_pages" => self.ctx_pages(req),
             // The console's write verbs. Shapes are mudrad's, store calls are the same; what is gone is
-            // the fan-out that used to follow a write (epoch notify to the runtime, hook re-injection
-            // into live pages) — skiff has no runtime to notify yet, and a hook reaches a page when the
-            // page loads (P4).
+            // the fan-out that used to follow a write (a notify to the runtime, hook re-injection into
+            // live pages) — skiff has no runtime to notify yet, and a hook reaches a page when the page
+            // loads (P4).
             "/create_tag" => self.create_tag(req),
             "/tag_rename" => self.tag_rename(req),
             "/tag_delete" => self.tag_delete(req),
@@ -82,10 +82,8 @@ impl Verbs {
     }
 
     fn status(&self) -> Result<Value, String> {
-        let epoch = self.store.epoch().map_err(err)?;
         let live = self.store.live_pages().map_err(err)?;
         Ok(json!({
-            "epoch": epoch,
             "open_pages": live.len(),
             "ctx": ctx_name(&self.store)?,
         }))
@@ -341,7 +339,7 @@ fn err(e: impl std::fmt::Display) -> String {
 // ================= writes =================
 //
 // One theme: the console edits the store directly, because in this process there is no other copy of
-// it. Nothing here bumps the epoch or notifies a listener — the console re-reads the face it is on after
+// it. Nothing here notifies a listener — the console re-reads the face it is on after
 // a write (`post` in the panel), and a read from the store is cheap next to a frame protocol nobody has
 // built yet.
 

@@ -9,7 +9,7 @@
 //! The JS half is in `index.html`: it keeps the pending map and turns the native `__skiff_resolve`
 //! into a promise settlement, so this side only awaits a `Promise<string>` of JSON.
 //!
-//! **Push is not wired yet.** The old link also received delta frames (`{epoch, pages, gone, roots}`)
+//! **Push is not wired yet.** The old link also received delta frames (`{pages, gone, roots}`)
 //! shaped by mudrad, and the console still registers those listeners. skiffd has no push producer today
 //! — nothing watches store writes to shape a delta — so the listeners exist and never fire. The first
 //! producer to exist decides the frame, once, here.
@@ -26,8 +26,6 @@ use crate::http::{PageInfo, TagNode};
 /// One push frame's content: the rows a store write moved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Delta {
-    /// Orders this frame against what the panel has applied.
-    pub epoch: u64,
     /// Page rows to insert or replace, keyed by `id`.
     pub pages: Vec<PageInfo>,
     /// Page ids that left the list.
@@ -54,8 +52,7 @@ const READ_VERBS: &[&str] = &["/config", "/forest", "/ctx_pages", "status", "pag
 /// The link. Rc/RefCell by construction: wasm is main-thread only, no atomics.
 pub struct Link {
     delta_listeners: Listeners<Delta>,
-    stale_listeners: Listeners<u64>,
-    resync_listeners: Listeners<u64>,
+    resync_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     config_listeners: Listeners<serde_json::Map<String, Value>>,
     open_listeners: RefCell<Vec<Box<dyn Fn()>>>,
 }
@@ -66,7 +63,6 @@ impl Link {
     pub fn from_location() -> Rc<Self> {
         Rc::new(Self {
             delta_listeners: RefCell::new(Vec::new()),
-            stale_listeners: RefCell::new(Vec::new()),
             resync_listeners: RefCell::new(Vec::new()),
             config_listeners: RefCell::new(Vec::new()),
             open_listeners: RefCell::new(Vec::new()),
@@ -82,18 +78,14 @@ impl Link {
         self.config_listeners.borrow_mut().push(Box::new(f));
     }
 
-    pub fn on_stale(&self, f: impl Fn(u64) + 'static) {
-        self.stale_listeners.borrow_mut().push(Box::new(f));
-    }
-
-    pub fn on_resync(&self, f: impl Fn(u64) + 'static) {
+    pub fn on_resync(&self, f: impl Fn() + 'static) {
         self.resync_listeners.borrow_mut().push(Box::new(f));
     }
 
     /// Fire the resync listeners: a write landed, so every surface re-reads what it draws.
-    pub fn resynced(&self, epoch: u64) {
+    pub fn resynced(&self) {
         for l in self.resync_listeners.borrow().iter() {
-            l(epoch);
+            l();
         }
     }
 
@@ -158,7 +150,7 @@ pub async fn call(verb: &str, args: Value) -> Result<Value, String> {
         // write is followed by a re-read -- one round trip against a view that quietly disagrees with
         // the store.
         if !READ_VERBS.contains(&verb) {
-            link.resynced(v.get("epoch").and_then(Value::as_u64).unwrap_or(0));
+            link.resynced();
         }
         return Ok(v);
     }

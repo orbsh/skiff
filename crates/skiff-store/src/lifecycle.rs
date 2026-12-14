@@ -3,9 +3,9 @@
 //! `_mark_down` teardown (behavior spec: the Python tree until R2).
 //!
 //! One law binds every function here: a transition that changes stored
-//! state bumps the epoch and returns it, so the caller's invalidation
-//! push cannot drift from the write. No-ops return `None` and stay silent
-//! — the panel must not re-scan for writes that wrote nothing.
+//! state says so (true), and a no-op says so (false) — the caller must
+//! never re-scan for a write that wrote nothing. The ones that always
+//! write return `()`: there is nothing to report.
 //!
 //! Timestamps are caller-supplied millis (the daemon owns the clock;
 //! purity here keeps the index funcs safe and tests deterministic).
@@ -107,8 +107,7 @@ impl SkiffStore {
     /// Idempotent seed of the initial tag forest (port of mudra.py
     /// `_seed_tags`): situation leaves, three rating trees, the state
     /// pipeline, the topic root. Returns the number of NEW nodes (0 on
-    /// a re-run). No epoch bump: a fresh store has no listeners yet,
-    /// and re-seeding never mutates existing rows.
+    /// a re-run). Re-seeding never mutates existing rows.
     pub fn seed_tags(&mut self) -> StoreResult<usize> {
         // closures report "newly created" instead of capturing a counter:
         // two closures mutably capturing one local don't coexist
@@ -196,8 +195,7 @@ impl SkiffStore {
     /// Pre-create or fetch the context's instance row with running=0
     /// (`mudra conf` semantics: proxy/extensions live on the row before
     /// any window exists, so `open` reuses it). Port of cmd_conf's
-    /// INSERT ... running=0. Returns the key; does not bump the epoch
-    /// (no panel-visible data changed).
+    /// INSERT ... running=0. Returns the key; no page data changes.
     pub fn config_row(&mut self, ctx: &str) -> StoreResult<InstanceKey> {
         if let Some((k, _)) = self.instance_for_context(ctx)? {
             return Ok(k);
@@ -281,7 +279,7 @@ impl SkiffStore {
     /// Mark an instance down (the unified teardown when its watcher
     /// ends): running=0 and every still-open page of the instance gets
     /// `closed_at = ts`. Port of `_mark_down` (set_running + pages_close_all).
-    pub fn mark_down(&mut self, instance_id: u32, ts: u64) -> StoreResult<Option<u64>> {
+    pub fn mark_down(&mut self, instance_id: u32, ts: u64) -> StoreResult<bool> {
         let mut changed = false;
         let k = InstanceKey { id: instance_id };
         if let Some(mut inst) = self.instances.get_row(&k)?
@@ -304,23 +302,23 @@ impl SkiffStore {
             }
         }
         if changed {
-            Ok(Some(self.bump_epoch()?))
+            Ok(true)
         } else {
-            Ok(None)
+            Ok(false)
         }
     }
 
     /// Sync one batch of CDP targetInfos into the pages table — the port
     /// of `_sync_infos`: upsert each page-type target, then backfill the
     /// openerId parent links (batch-local id map first, DB lookup for an
-    /// opener outside the batch). One epoch bump per batch.
+    /// opener outside the batch).
     pub fn sync_targets(
         &mut self,
         instance_id: u32,
         infos: &[TargetInfo],
         ts: u64,
         observe: bool,
-    ) -> StoreResult<Option<u64>> {
+    ) -> StoreResult<bool> {
         self.sync_targets_pref(instance_id, infos, ts, observe, None)
     }
 
@@ -338,9 +336,9 @@ impl SkiffStore {
         ts: u64,
         observe: bool,
         revive: Option<(u64, &str)>,
-    ) -> StoreResult<Option<u64>> {
+    ) -> StoreResult<bool> {
         if infos.is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
         let mut t2page: std::collections::HashMap<&str, PageKey> = std::collections::HashMap::new();
         for info in infos {
@@ -367,11 +365,11 @@ impl SkiffStore {
                 self.set_parent_once(child, &parent)?;
             }
         }
-        Ok(Some(self.bump_epoch()?))
+        Ok(true)
     }
 
     /// Reconcile a snapshot into the rows WITHOUT emitting page events, and
-    /// bump the epoch only when something actually moved.
+    /// say whether anything actually moved.
     ///
     /// This is the title-refresh path, and it exists because Chromium never
     /// tells anyone about a title: a document that sets `document.title` after
@@ -414,9 +412,6 @@ impl SkiffStore {
                 }
             }
         }
-        if changed {
-            self.bump_epoch()?;
-        }
         Ok(changed)
     }
 
@@ -428,7 +423,7 @@ impl SkiffStore {
         &mut self,
         instance_id: u32,
         ts: u64,
-    ) -> StoreResult<Option<u64>> {
+    ) -> StoreResult<bool> {
         let open = self.pages_of_instance(instance_id, true)?;
         let mut any = false;
         for (k, mut p) in open {
@@ -441,9 +436,9 @@ impl SkiffStore {
             any = true;
         }
         if any {
-            Ok(Some(self.bump_epoch()?))
+            Ok(true)
         } else {
-            Ok(None)
+            Ok(false)
         }
     }
 
@@ -655,7 +650,7 @@ impl SkiffStore {
         instance_id: u32,
         target_id: &str,
         ts: u64,
-    ) -> StoreResult<Option<u64>> {
+    ) -> StoreResult<bool> {
         let found = self
             .pages_of_instance(instance_id, false)?
             .into_iter()
@@ -666,9 +661,9 @@ impl SkiffStore {
                 self.pages.put(&k, &p)?;
                 self.touch_page(k.id);
                 self.emit_page_event("mudra:page_close", instance_id, k.id, &p.url, &p.title, ts)?;
-                Ok(Some(self.bump_epoch()?))
+                Ok(true)
             }
-            None => Ok(None),
+            None => Ok(false),
         }
     }
 
@@ -690,8 +685,7 @@ impl SkiffStore {
     /// Soft delete (sets deleted_at): allowed only for closed pages — the
     /// invariant lives in the store because every caller must not
     /// re-implement it (ops.py's "cannot delete an open page" error).
-    /// Success always writes, so the new epoch is returned directly.
-    pub fn delete_page(&mut self, page: &PageKey, ts: u64) -> StoreResult<u64> {
+    pub fn delete_page(&mut self, page: &PageKey, ts: u64) -> StoreResult<()> {
         // The mark lives in the page's state blob, not on the row, so it is read here rather
         // than inferred: a pinned row is one the reader said "keep", and deleting it is the one
         // thing the pin exists to stop.
@@ -709,7 +703,7 @@ impl SkiffStore {
                 p.deleted_at = ts;
                 self.pages.put(page, &p)?;
                 self.touch_page(page.id);
-                Ok(self.bump_epoch()?)
+                Ok(())
             }
         }
     }
@@ -726,7 +720,6 @@ impl SkiffStore {
         // The tree/tag display reads derive from the link rows, so a
         // toggle is a page-data invalidation too.
         self.emit_tag_set(page, ts)?;
-        self.bump_epoch()?;
         Ok(!linked)
     }
 
@@ -741,7 +734,7 @@ impl SkiffStore {
         page: &PageKey,
         tag_ids: &[u32],
         ts: u64,
-    ) -> StoreResult<u64> {
+    ) -> StoreResult<()> {
         let mut keep: Vec<TagKey> = Vec::new();
         for id in tag_ids {
             let tk = TagKey { id: *id };
@@ -756,14 +749,13 @@ impl SkiffStore {
             self.link_page_tag(page, &tk)?;
         }
         self.emit_tag_set(page, ts)?;
-        self.bump_epoch()
+        Ok(())
     }
 
     /// Create a tag node under `parent_id` (-1 = root), idempotent on
     /// (parent, name) among live rows — port of ui.py `_create_tag`:
-    /// a duplicate returns the existing id without writing. Success bumps
-    /// the epoch (the forest column re-renders); `name` is assumed
-    /// already trimmed and non-empty (the verb layer enforces it).
+    /// a duplicate returns the existing id without writing; `name` is
+    /// assumed already trimmed and non-empty (the verb layer enforces it).
     pub fn create_tag(&mut self, parent_id: i32, name: &str) -> StoreResult<(TagKey, bool)> {
         if let Some((k, _)) = self
             .tag_children(parent_id)?
@@ -784,14 +776,13 @@ impl SkiffStore {
             },
         )?;
         self.touch_tag(k.id);
-        self.bump_epoch()?;
         Ok((k, true))
     }
 
     /// Rename a tag in place. The name is the sibling identity (`create_tag`
     /// upserts on it), so a name another sibling already holds is refused
     /// here rather than silently merging two tags into one.
-    pub fn tag_rename(&mut self, tag: &TagKey, name: &str) -> StoreResult<u64> {
+    pub fn tag_rename(&mut self, tag: &TagKey, name: &str) -> StoreResult<()> {
         let name = name.trim();
         if name.is_empty() {
             return Err(StoreError::Engine("tag name required".into()));
@@ -802,7 +793,7 @@ impl SkiffStore {
             .filter(|t| t.deleted == 0)
             .ok_or_else(|| StoreError::Engine(format!("tag {} not found", tag.id)))?;
         if t.name == name {
-            return self.epoch();
+            return Ok(());
         }
         if self
             .tag_children(t.parent_id)?
@@ -816,13 +807,13 @@ impl SkiffStore {
         t.name = name.to_string();
         self.tags.put(tag, &t)?;
         self.touch_tag(tag.id);
-        self.bump_epoch()
+        Ok(())
     }
 
     /// Soft-delete a tag and its subtree, and unlink every one of them from
     /// its pages: a tag the forest stops showing must not stay attached to
     /// rows (the panel would keep drawing a capsule nothing can resolve).
-    pub fn tag_delete(&mut self, tag: &TagKey) -> StoreResult<u64> {
+    pub fn tag_delete(&mut self, tag: &TagKey) -> StoreResult<()> {
         let mut stack = vec![tag.clone()];
         let mut victims: Vec<TagKey> = Vec::new();
         while let Some(k) = stack.pop() {
@@ -838,7 +829,7 @@ impl SkiffStore {
             victims.push(k);
         }
         if victims.is_empty() {
-            return self.epoch();
+            return Ok(());
         }
         for k in &victims {
             if let Some(mut row) = self.tags.get_row(k)? {
@@ -850,20 +841,20 @@ impl SkiffStore {
                 self.unlink_page_tag(&pk, k)?;
             }
         }
-        self.bump_epoch()
+        Ok(())
     }
 
     /// Re-parent a tag (the tree's drag). Moving a tag inside its own subtree
     /// would cut that subtree out of the tree, and a name the destination
     /// already holds would merge two tags by accident: both are refused.
-    pub fn tag_move(&mut self, tag: &TagKey, parent: i32) -> StoreResult<u64> {
+    pub fn tag_move(&mut self, tag: &TagKey, parent: i32) -> StoreResult<()> {
         let mut t = self
             .tags
             .get_row(tag)?
             .filter(|t| t.deleted == 0)
             .ok_or_else(|| StoreError::Engine(format!("tag {} not found", tag.id)))?;
         if t.parent_id == parent {
-            return self.epoch();
+            return Ok(());
         }
         let mut cur = parent;
         while cur != -1 {
@@ -892,15 +883,15 @@ impl SkiffStore {
         t.parent_id = parent;
         self.tags.put(tag, &t)?;
         self.touch_tag(tag.id);
-        self.bump_epoch()
+        Ok(())
     }
 
     /// Close a page by row id (the panel's `close` op, port of
     /// ops.close_page): set closed_at AND ask the machine to close the
     /// target. The watcher's destroyed event may also arrive and re-mark
     /// — close_target's `closed_at == 0` guard keeps that idempotent.
-    /// Returns the new epoch, or None when the row is not open (no write).
-    pub fn close_page(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<(String, u64)>> {
+    /// Returns the target id, or None when the row is not open (no write).
+    pub fn close_page(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<String>> {
         let Some(p) = self.pages.get_row(page)? else {
             return Ok(None);
         };
@@ -919,13 +910,13 @@ impl SkiffStore {
             &p.title,
             ts,
         )?;
-        Ok(Some((p.target_id, self.bump_epoch()?)))
+        Ok(Some(p.target_id))
     }
 
     /// Switch the current context: valid only for a leaf of the
     /// `situation` tree (the port of db.set_context's subquery check).
-    /// Returns the bumped epoch, or None when rejected (no write).
-    pub fn set_context(&mut self, name: &str) -> StoreResult<Option<u64>> {
+    /// Returns true when the switch was written, false when rejected.
+    pub fn set_context(&mut self, name: &str) -> StoreResult<bool> {
         let mut under_situation = false;
         for (_, t) in self.tag_by_name(name)? {
             if t.deleted == 0
@@ -940,10 +931,10 @@ impl SkiffStore {
             }
         }
         if !under_situation {
-            return Ok(None);
+            return Ok(false);
         }
         self.put_state_text(state::CURRENT_CONTEXT, name)?;
-        Ok(Some(self.bump_epoch()?))
+        Ok(true)
     }
 
     /// Full path of a tag ("state::unread"; root nodes return their bare

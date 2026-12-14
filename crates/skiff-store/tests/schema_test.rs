@@ -415,15 +415,13 @@ fn instance_by_profile_and_site_width_roundtrip() {
     assert!(s.site_width("absent.test").unwrap().is_none());
 }
 
-// ================= State: epoch, counters, settings =================
+// ================= State: counters, settings =================
 
 #[test]
-fn epoch_bumps_are_monotonic_and_isolated() {
-    // Contract: the epoch is a State counter — bumped per CDP write, never
-    // riding any page/tag payload; the value survives reopening the store.
+fn counters_are_monotonic_and_isolated() {
+    // Contract: counters are State rows — they survive reopening the store, they never rewind, and
+    // they ride no page or tag payload.
     let (d, mut s) = open_tmp();
-    assert_eq!(s.epoch().unwrap(), 0);
-    assert_eq!(s.bump_epoch().unwrap(), 1);
     let k = PageKey {
         id: s.next_id(state::PAGE_ID).unwrap(),
     };
@@ -436,16 +434,15 @@ fn epoch_bumps_are_monotonic_and_isolated() {
             },
         )
         .unwrap();
-    assert_eq!(s.bump_epoch().unwrap(), 2);
+    let after = s.next_id(state::PAGE_ID).unwrap();
+    assert_eq!(after, k.id + 1);
 
-    // reopen: same path, epoch continues (never rewinds). fjall locks the
-    // database to one handle — mudrad's single-writer model drops first
-    // (crash-restart is a new process; in-process we emulate the handoff).
+    // reopen: same path, the counter continues (fjall locks the database to one handle, so the
+    // in-process handoff is drop-then-open).
     SkiffStore::persist(&s).expect("persist");
     drop(s);
-    let s2 = SkiffStore::open(d.path()).expect("reopen");
-    assert_eq!(s2.epoch().unwrap(), 2);
-    // and the epoch is not readable through page payloads at all
+    let mut s2 = SkiffStore::open(d.path()).expect("reopen");
+    assert_eq!(s2.next_id(state::PAGE_ID).unwrap(), after + 1);
     let p = s2.pages.get_row(&k).unwrap().expect("page survives reopen");
     assert_eq!(p.url, "https://e.test");
 }
@@ -872,11 +869,10 @@ fn event_log_is_append_only_and_replays_from_cursor() {
     // limit caps the replay page
     assert_eq!(reopened.events_since(0, 1).unwrap().len(), 1);
 
-    // a log write never moves the epoch (panel-invisible collection)
+    // a log write lands in the log and nowhere else
     let mut s2 = SkiffStore::open(tempfile::TempDir::new().unwrap().path()).unwrap();
-    let e0 = s2.epoch().unwrap();
     s2.emit_event("x", "{}".into(), 1).unwrap();
-    assert_eq!(s2.epoch().unwrap(), e0);
+    assert_eq!(s2.events_since(0, 10).unwrap().len(), 1);
 }
 
 // ================= Hook (ns 9): the page-side rule path =================
@@ -967,10 +963,11 @@ fn hook_delete_removes_both_halves_and_frees_the_name() {
     assert!(created, "the name is free again");
     assert_ne!(id2, id1, "ids are never reused");
 
-    // hooks are panel-invisible: writing never moves the epoch
-    let e0 = s2.epoch().unwrap();
     s2.hook_upsert("tmp", "d.test", "4;", 1, 40).unwrap();
-    assert_eq!(s2.epoch().unwrap(), e0);
+    assert_eq!(
+        s2.hook_by_name("tmp").unwrap().map(|(_, h)| h.code),
+        Some("4;".to_string())
+    );
 }
 
 // ================= ns 10: ad filters =================

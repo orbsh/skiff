@@ -16,9 +16,9 @@
 //!
 //! Three surfaces share the shell: the page tree (default), the event
 //! log (`events.rs`, ns 8) and the hook list (`hooks.rs`, ns 9). Only
-//! the tree has panel-visible state — both other collections are
-//! epoch-silent, so those views carry their own re-read on top of the
-//! shared epoch hint.
+//! the tree has panel-visible state — both other collections move nothing
+//! there, so those views carry their own re-read on top of the shared
+//! resync.
 //!
 //! Reactivity contract (the Solid lesson, in leptos terms): a re-pull
 //! replaces the whole signal payload with fresh allocations, so `For`
@@ -499,7 +499,7 @@ struct RowCtx {
     hover_end: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// Panel root: the frame link (epoch bus) + all view state.
+/// Panel root: the frame link + all view state.
 #[component]
 pub fn App() -> impl IntoView {
     let link = Link::from_location();
@@ -643,9 +643,9 @@ pub fn App() -> impl IntoView {
     let (pending, set_pending) = signal(None::<(u64, f64, f64, u64)>);
     let (generation, set_generation) = signal(0u64);
     let (timer_id, set_timer_id) = signal(0i32);
-    // the surface switch (page tree / event log / hook list) and the
-    // epoch hint as a counter: the log and hook views re-read on it, and
-    // neither brings a push channel of its own
+    // the surface switch (page tree / event log / hook list) and the resync
+    // as a counter: the log and hook views re-read on it, and neither brings a
+    // push channel of its own
     let (view, set_view) = signal("page".to_string());
     let (tick, set_tick) = signal(0u64);
 
@@ -795,12 +795,10 @@ pub fn App() -> impl IntoView {
         if !d.roots.is_empty() || !d.roots_gone.is_empty() {
             patch_roots(d.roots, d.roots_gone);
         }
-        // the log and hook views read the push as a counter (their
-        // collections never bump the epoch themselves)
+        // the log and hook views read the resync as a counter (their
+        // collections move nothing in the tree)
         set_tick.update(|t| *t += 1);
     });
-    let forest_only = do_forest;
-    link.on_stale(move |_| forest_only(()));
     // A console write redraws this page on the keys it moved — the console is one
     // of the surfaces those keys name, and it hears about them the same way every
     // other window does, on the socket it already holds.
@@ -820,7 +818,7 @@ pub fn App() -> impl IntoView {
         }
     });
     let (resync_f, resync_p) = (do_forest, do_pages);
-    link.on_resync(move |_| {
+    link.on_resync(move || {
         resync_f(());
         resync_p();
         set_tick.update(|t| *t += 1);
@@ -957,7 +955,7 @@ pub fn App() -> impl IntoView {
         });
     }
 
-    // ---- actions (all write verbs; the epoch hint brings data back) ----
+    // ---- actions (all write verbs; the resync brings data back) ----
     // setTags: whole-set replace (rank picks, capsule switches,
     // add/remove all land here — the JS setTags)
     let set_tags: Arc<dyn Fn(u64, Vec<u32>) + Send + Sync> =
@@ -2652,10 +2650,9 @@ fn hover_keep() {
 
 /// Run `f` once, `ms` from now, cancelling whatever the same slot armed before.
 ///
-/// A burst of hints is one reason to re-read, not N of them: the epoch bumps on
-/// every page and tag write, while the collections the log, hook and adblock
-/// views read never bump it — so a page-open burst used to fire one pull per
-/// hint, N round trips for one changed list. The slot belongs to the caller:
+/// A burst of events is one reason to re-read, not N of them: a page-open burst fires
+/// the resync once per write, and the lists the log, hook and adblock views draw would
+/// otherwise be pulled N times for one changed list. The slot belongs to the caller:
 /// two views must not cancel each other's pull.
 pub(crate) fn later<F>(slot: &std::rc::Rc<std::cell::Cell<i32>>, ms: i32, f: F)
 where

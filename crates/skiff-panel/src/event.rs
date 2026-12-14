@@ -4,14 +4,12 @@
 //! so a re-pull overwrites the list (no cursor to keep in step, no
 //! duplicate-append path).
 //!
-//! Refresh rides the SAME epoch bus as the tree. That is complete for
-//! today's producers by an accident of the architecture worth naming: a
-//! log write never bumps the epoch (the panel-invisible-collection
-//! discipline), but every kind the daemon emits today (page_open /
-//! page_close / tag_set) is emitted alongside a page or tag write, and
-//! that write bumps. A future log-only kind would need its own answer
-//! (a poll, or letting the log participate in the epoch) — never a
-//! second push channel.
+//! Refresh rides the SAME resync as the tree. That is complete for today's producers by
+//! an accident of the architecture worth naming: a log write moves nothing on its own,
+//! but every kind the daemon emits today (page_open / page_close / tag_set) is emitted
+//! alongside a page or tag write, and that write is what fires the resync. A future
+//! log-only kind would need its own answer (a poll, or having the log participate in the
+//! resync) — never a second push channel.
 
 use std::sync::Arc;
 

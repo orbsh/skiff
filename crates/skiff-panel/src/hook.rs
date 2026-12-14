@@ -2,10 +2,9 @@
 //! verbs the CLI uses (no second channel: a hook write is a `/hook_set`
 //! or `/hook_delete` POST, exactly like `mudra hook set|rm`).
 //!
-//! Refresh is the view's own: a hook write never bumps the epoch (the
-//! panel-invisible-collection discipline), so every mutation here bumps
-//! a local generation counter that re-reads the list. The epoch hint is
-//! read as well — that is what surfaces a hook edited from the CLI in an
+//! Refresh is the view's own: a hook write moves nothing in the page tree, so every
+//! mutation here bumps a local generation counter that re-reads the list. The shared
+//! resync is read as well — that is what surfaces a hook edited from the CLI in an
 //! already-open panel.
 //!
 //! Boundary, stated where the buttons are: disable and delete stop

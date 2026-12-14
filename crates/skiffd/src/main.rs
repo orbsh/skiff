@@ -161,8 +161,7 @@ fn seal_store_fds(dir: &std::path::Path) {
 fn check() -> Result<(), String> {
     let store = open_store()?;
     let live = store.live_pages().map_err(|e| e.to_string())?;
-    let epoch = store.epoch().map_err(|e| e.to_string())?;
-    println!("{} pages open, epoch {epoch}, ctx {:?}", live.len(), ctx_name(&store)?);
+    println!("{} pages open, ctx {:?}", live.len(), ctx_name(&store)?);
     for (k, p) in live.iter().take(5) {
         println!("  #{} {} — {}", k.id, trim(&p.title, 60), trim(&p.url, 70));
     }
