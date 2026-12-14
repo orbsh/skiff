@@ -8,6 +8,31 @@
     <meta name="mudra-console" content="1"/>
     <title>mudra console</title>
     <link rel="stylesheet" href="/styles.css"/>
+    <!-- The console's channel to skiffd. `__skiff_invoke` is installed by the renderer (skiff-window's
+         ipc module) as a V8 function; a call cannot answer itself, so each request parks a promise here
+         and the native side settles it by id through `__skiff_resolve`. -->
+    <script>
+      (() => {
+        const pending = new Map()
+        let seq = 0
+        window.__skiff_resolve = (id, payload) => {
+          const settle = pending.get(id)
+          if (!settle) return
+          pending.delete(id)
+          settle(JSON.stringify(payload))
+        }
+        window.__skiff_request = (request) =>
+          new Promise((resolve, reject) => {
+            if (typeof window.__skiff_invoke !== 'function') {
+              reject(new Error('skiff bridge missing (not running inside skiffd?)'))
+              return
+            }
+            const id = ++seq
+            pending.set(id, resolve)
+            window.__skiff_invoke(id, request)
+          })
+      })()
+    </script>
   <link rel="modulepreload" href="/skiff-panel.js" crossorigin="anonymous"><link rel="preload" href="/skiff-panel_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
   <body>
 <script type="module">

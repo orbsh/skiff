@@ -1,0 +1,201 @@
+//! The console's channel to skiffd: in-process, one window, no socket.
+//!
+//! The panel needs to call verbs (`status`, `pages`, …) — and, later, subscribe to changes. The old
+//! arrangement was two ports: a static server for the assets and a WebSocket for the verbs. The assets
+//! now travel over `skiff://` (see `panel.rs`); this module is the other half, and it takes the shortest
+//! path CEF offers without `libcef_dll_wrapper` (which Linux does not build, and which is where CEF's
+//! `CefMessageRouter` lives — so `window.cefQuery` is not available to us at all).
+//!
+//! The path that *is* available is the raw one, and it needs both processes:
+//!
+//! ```text
+//!   page JS ──__skiff_invoke(id, json)──▶ V8Handler (renderer)
+//!                                           │ ProcessMessage "skiff" {id, json}
+//!                                           ▼
+//!                                     Client::on_process_message_received (browser)
+//!                                           │ skiffd's verb dispatcher
+//!                                           ▼
+//!   page JS ◀──__skiff_resolve(id, obj)── frame.execute_java_script
+//! ```
+//!
+//! Two things follow from doing it by hand. The call is **asynchronous by construction** (a process
+//! message cannot answer its own sender), so the page's promise suspension lives in JS — `__skiff_request`
+//! in the panel's `index.html` keeps the pending map and resolves it when `__skiff_resolve` arrives.
+//! And the renderer needs a frame to send on while `V8Handler::execute` is handed no context: the frame
+//! from `on_context_created` is kept in a thread local, which is one window's worth of state and says so.
+
+use std::cell::RefCell;
+
+use cef::*;
+
+/// The process-message name. Renderers see only messages under this name.
+pub const MESSAGE: &str = "skiff";
+
+thread_local! {
+    /// skiffd's verbs, installed before `initialize`. The dispatcher takes the request JSON and returns
+    /// the answer JSON; it runs on CEF's UI thread, which is the thread that opened the store.
+    static INVOKE: RefCell<Option<Box<dyn Fn(&str) -> String>>> = const { RefCell::new(None) };
+
+    /// The renderer's frame, so the V8 handler can send upward. One window, one main frame.
+    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
+}
+
+/// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
+pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
+    INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
+}
+
+fn answer(request: &str) -> String {
+    match INVOKE.try_with(|slot| slot.borrow().as_ref().map(|f| f(request))) {
+        Ok(Some(text)) => text,
+        // A page that asks before the daemon installed its verbs is a bug in our startup order, and
+        // saying so beats an empty string that parses as nothing.
+        _ => r#"{"ok":false,"err":"no verb dispatcher"}"#.to_string(),
+    }
+}
+
+/// A CEF string that owns its bytes and has no `Display` in this release.
+#[allow(unsafe_code)]
+pub fn userfree_to_string(value: &CefStringUserfreeUtf16) -> String {
+    let raw: Option<&cef::sys::_cef_string_utf16_t> = value.into();
+    let Some(raw) = raw else { return String::new() };
+    if raw.str_.is_null() || raw.length == 0 {
+        return String::new();
+    }
+    // SAFETY: `str_` points at `length` UTF-16 code units owned by `value`.
+    let units = unsafe { std::slice::from_raw_parts(raw.str_, raw.length) };
+    String::from_utf16_lossy(units)
+}
+
+/// A second owned reference to a CEF object handed to us as a borrow.
+#[allow(unsafe_code)]
+fn retain_frame(frame: &Frame) -> Frame {
+    let raw = ImplFrame::get_raw(frame);
+    // SAFETY: `raw` is live for at least the duration of the callback that handed it over.
+    unsafe { cef::rc::Rc::add_ref(&*raw) };
+    cef::rc::ConvertReturnValue::wrap_result(raw)
+}
+
+/// Wraps an answer as a JS string literal, so `JSON.parse(<lit>)` sees exactly the bytes we sent.
+fn js_literal(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+wrap_v8_handler! {
+    struct Invoke;
+
+    impl V8Handler {
+        fn execute(
+            &self,
+            _name: Option<&CefString>,
+            _object: Option<&mut V8Value>,
+            arguments: Option<&[Option<V8Value>]>,
+            _retval: Option<&mut Option<V8Value>>,
+            exception: Option<&mut CefString>,
+        ) -> i32 {
+            let Some(arguments) = arguments else { return 0 };
+            if arguments.len() < 2 {
+                if let Some(exception) = exception {
+                    *exception = CefString::from("__skiff_invoke(id, request) needs two arguments");
+                }
+                return 0;
+            }
+            let id = arguments[0].as_ref().map(|v| v.int_value()).unwrap_or_default();
+            let request = arguments[1]
+                .as_ref()
+                .map(|v| userfree_to_string(&v.string_value()))
+                .unwrap_or_default();
+
+            let mut message = match process_message_create(Some(&CefString::from(MESSAGE))) {
+                Some(message) => message,
+                None => return 0,
+            };
+            if let Some(args) = message.argument_list() {
+                args.set_int(0, id);
+                args.set_string(1, Some(&CefString::from(request.as_str())));
+            }
+            let sent = FRAME.with(|frame| {
+                frame.borrow_mut().as_mut().map(|frame| {
+                    frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
+                })
+            });
+            // 1 when the call was taken; the answer arrives later through `__skiff_resolve`.
+            i32::from(sent.is_some())
+        }
+    }
+}
+
+wrap_render_process_handler! {
+    struct Renderer;
+
+    impl RenderProcessHandler {
+        fn on_context_created(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            let (Some(frame), Some(context)) = (frame, context) else { return };
+            FRAME.with(|slot| *slot.borrow_mut() = Some(retain_frame(frame)));
+
+            let Some(global) = context.global() else { return };
+            let name = CefString::from("__skiff_invoke");
+            let mut handler = Invoke::new();
+            let Some(mut function) = v8_value_create_function(Some(&name), Some(&mut handler)) else {
+                    return;
+            };
+            global.set_value_bykey(Some(&name), Some(&mut function), cef::sys::cef_v8_propertyattribute_t::V8_PROPERTY_ATTRIBUTE_NONE.into());
+            // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
+            // simply dropped, which is what a page that opted out deserves.
+        }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+            if userfree_to_string(&message.name()) != MESSAGE {
+                return 0;
+            }
+            let Some(args) = message.argument_list() else { return 1 };
+            let id = args.int(0);
+            let request = userfree_to_string(&args.string(1));
+            let reply = answer(&request);
+            let script = format!(
+                "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",
+                js_literal(&reply)
+            );
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+            1
+        }
+    }
+}
+
+/// The renderer half, handed to CEF through the `App`.
+pub fn render_handler() -> RenderProcessHandler {
+    Renderer::new()
+}
+
+/// Handle a message on the browser side of a `Client`. Returns 1 when it was ours.
+pub fn received(
+    frame: Option<&mut Frame>,
+    message: Option<&mut ProcessMessage>,
+) -> i32 {
+    let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+    if userfree_to_string(&message.name()) != MESSAGE {
+        return 0;
+    }
+    let Some(args) = message.argument_list() else { return 1 };
+    let id = args.int(0);
+    let request = userfree_to_string(&args.string(1));
+    let reply = answer(&request);
+    let script = format!(
+        "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",
+        js_literal(&reply)
+    );
+    frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    1
+}

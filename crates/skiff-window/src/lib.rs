@@ -139,10 +139,19 @@ pub fn boot(cache_dir: &Path) -> Result<(), String> {
 }
 
 mod app;
+mod ipc;
 mod panel;
 
 /// Open one frameless window on `url` and run CEF's message loop until it closes.
-pub fn run(cache_dir: &Path, url: &str) -> Result<(), String> {
+///
+/// `dispatcher` answers the console's verbs: request JSON in, answer JSON out. It runs on CEF's UI
+/// thread, which is this thread, so it may hold the store directly.
+pub fn run(
+    cache_dir: &Path,
+    url: &str,
+    dispatcher: Box<dyn Fn(&str) -> String>,
+) -> Result<(), String> {
+    ipc::set_invoke(dispatcher);
     // Before `initialize`: the UI-thread task that builds the window reads it.
     app::set_url(url);
     boot(cache_dir)

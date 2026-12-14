@@ -187,6 +187,15 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(Life::new())
         }
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            crate::ipc::received(frame, message)
+        }
     }
 }
 
@@ -271,6 +280,12 @@ wrap_app! {
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(Ready::new())
+        }
+
+        // The renderer half of the console channel: this App is what every renderer subprocess runs,
+        // and its handler is where `__skiff_invoke` becomes a V8 function.
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(crate::ipc::render_handler())
         }
     }
 }

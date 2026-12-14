@@ -13,6 +13,8 @@ cef = "158.1.0"
 # The console's assets, compiled in: `trunk build --release` writes crates/skiff-panel/dist, and
 # `src/panel.rs` serves it over skiff:// — no static server, no port.
 rust-embed = { version = "8", features = ["include-exclude"] }
+# Answers are JSON on the wire (and string literals in the injected script).
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -62,7 +62,7 @@ use leptos::web_sys::HtmlElement;
 use wasm_bindgen_futures::spawn_local;
 
 use http::{PageInfo, TagNode};
-use remote::WsLink;
+use remote::Link;
 use tag_forest::leptos as tf;
 
 /// trunk entry point: render `App` into the document body (index.html
@@ -502,7 +502,7 @@ struct RowCtx {
 /// Panel root: the frame link (epoch bus) + all view state.
 #[component]
 pub fn App() -> impl IntoView {
-    let link = WsLink::from_location();
+    let link = Link::from_location();
     // every verb this page issues goes out on this socket (ADR-console-ws-rpc)
     remote::set_link(Rc::clone(&link));
     // panel-local UI state on localStorage (ADR-0028 consumer half):
@@ -837,14 +837,10 @@ pub fn App() -> impl IntoView {
             open_p();
         }
     });
-    // keep the link's Rc alive for the page's lifetime. Every WS closure
-    // holds only a Weak<WsLink> (and the epoch listener lives *inside*
-    // the link), so without a strong owner App()'s local drops last and
-    // the upgrade returns None forever: epoch frames arrive but never
-    // fan out, and the reconnect chain dies too. The same leaked-for-
-    // page-lifetime policy the socket closure sets already follow;
-    // forgetting one strong count buys the whole bus back.
-    std::mem::forget(Rc::clone(&link));
+    // The link has no socket to open: the channel is this page's own browser process. Fire the open
+    // listeners once, now that all of them are registered — the first connection is what they expect,
+    // and its pull is skipped by the listener itself (`connects == 0`).
+    link.opened();
 
     // hover-screenshot toggle: one-shot read of config.kdl; any failure
     // reads as disabled (Python parity: no config, no shots)

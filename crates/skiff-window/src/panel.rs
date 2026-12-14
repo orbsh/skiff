@@ -36,20 +36,6 @@ fn mime(path: &str) -> (&'static str, bool) {
     }
 }
 
-/// A CEF string that owns its bytes. This release gives it no `Display`, so the UTF-16 body is read
-/// through the raw struct; it is valid for as long as the userfree value lives.
-#[allow(unsafe_code)]
-fn userfree_to_string(value: &CefStringUserfreeUtf16) -> String {
-    let raw: Option<&cef::sys::_cef_string_utf16_t> = value.into();
-    let Some(raw) = raw else { return String::new() };
-    if raw.str_.is_null() || raw.length == 0 {
-        return String::new();
-    }
-    // SAFETY: `str_` points at `length` UTF-16 code units owned by `value`.
-    let units = unsafe { std::slice::from_raw_parts(raw.str_, raw.length) };
-    String::from_utf16_lossy(units)
-}
-
 /// `skiff://panel/a/b.css` → `a/b.css`; a bare origin means the document itself.
 fn asset_path(url: &str) -> String {
     let path = url
@@ -77,7 +63,7 @@ wrap_scheme_handler_factory! {
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
-            let url = request.map(|r| userfree_to_string(&r.url())).unwrap_or_default();
+            let url = request.map(|r| crate::ipc::userfree_to_string(&r.url())).unwrap_or_default();
             let path = asset_path(&url);
             let Some(file) = Assets::get(&path) else {
                 return Some(missing(&path));

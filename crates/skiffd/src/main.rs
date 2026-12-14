@@ -13,9 +13,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use skiffd::config;
+use skiffd::verbs::{self, ctx_name};
 use skiffd::os::platform;
 
 /// The default layer, inside the binary. A daemon whose config depends on where its executable sits
@@ -87,7 +88,11 @@ fn cef() -> Result<(), String> {
 #[cfg(feature = "window")]
 fn window(url: &str) -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
-    skiff_window::run(&cache, url)
+    // The store lives in this closure, so the console's verbs and the CLI's verbs read the same one,
+    // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
+    // shared across threads or locked.
+    let store = open_store()?;
+    skiff_window::run(&cache, url, Box::new(move |request| verbs::dispatch(&store, request)))
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -127,12 +132,6 @@ fn socket_path(cfg: &Value, given: Option<&Path>) -> Result<PathBuf, String> {
 fn open_store() -> Result<skiff_store::SkiffStore, String> {
     let dir = data_dir()?.join("store");
     skiff_store::SkiffStore::open(&dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))
-}
-
-fn ctx_name(store: &skiff_store::SkiffStore) -> Result<String, String> {
-    let ctx = store.state_text(0).map_err(|e| e.to_string())?;
-    // an empty slot is the initial state, and the initial state has a name
-    Ok(if ctx.is_empty() { "inbox".to_string() } else { ctx })
 }
 
 fn check() -> Result<(), String> {
@@ -194,34 +193,12 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// One connection, one request line, one answer line. `{"verb": "..."}` in, `{"ok": true, ...}` out.
+/// One connection, one request line, one answer line — the socket carrier of `verbs::dispatch`.
 fn serve(s: &mut UnixStream, store: &skiff_store::SkiffStore) -> Result<(), String> {
     let mut line = String::new();
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     r.read_line(&mut line).map_err(|e| e.to_string())?;
-    let req: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    let verb = req.get("verb").and_then(Value::as_str).unwrap_or("");
-    let answer = match verb {
-        "status" => json!({
-            "ok": true,
-            "epoch": store.epoch().map_err(|e| e.to_string())?,
-            "open_pages": store.live_pages().map_err(|e| e.to_string())?.len(),
-            "ctx": ctx_name(store)?,
-        }),
-        "pages" => {
-            let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let rows: Vec<Value> = store
-                .live_pages()
-                .map_err(|e| e.to_string())?
-                .iter()
-                .take(limit)
-                .map(|(k, p)| json!({ "id": k.id, "title": p.title, "url": p.url }))
-                .collect();
-            json!({ "ok": true, "pages": rows })
-        }
-        other => json!({ "ok": false, "err": format!("unknown verb {other:?}") }),
-    };
-    let mut text = answer.to_string();
+    let mut text = verbs::dispatch(store, &line);
     text.push('\n');
     s.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
