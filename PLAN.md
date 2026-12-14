@@ -57,6 +57,7 @@
 - [x] DOM → Markdown 落地 — 2026-12-14，见 ADR-0008：`markdown.js`（从 mudra 的 `content.js` 整套移植的转换器，页面侧跑）→ `/export_md` → `skiffd/src/export.rs` 写 `<data>/md/<slug>.md`（frontmatter: title/url/author/exported；先写临时文件再 rename）。`m` 键触发，另留 `window.__skiff_export()`。实测一篇文章：标题、二级标题、嵌套列表、有序列表、引用、`rust` 代码块、表格都在；`nav`/`footer`/`hidden` 的文本与 1×1 `data:` 图都按规则丢掉。抽取规则表已接上（2026-12-14）：`/extract_for {url}` 按"默认 → 配置文件 `extract{}`（按 host 后缀由宽到窄）→ 库里 `tpl:`/`site:` 行（site 行压过它指定的模板，空字段不覆盖下层）"给规则，页面拿到后才转换；文件名模式 `{title}/{host}/{date}` 也由规则决定。实测 `tpl:article(content=div.body, h1, filename={date}-{title})` + `site:127.0.0.1(images=drop, links=strip)` → `2026-12-14-Rule-check.md`，正文只有 `div.body` 的内容、链接只剩文字、首行 `# Rule check`
 - [ ] DOM → Markdown **不需要 OSR**（结论已写进 ADR-0007；本轮把落点做出来了）：`execute_java_script` / `frame.get_source` 在可见标签里就有；readability + HTML→MD 是本地纯文本处理，AI 摘要走外部 HTTP。下一步：`/collect` 动词（取 HTML → 转 MD → 落库）
 - [ ] 缩略图存哪/什么格式：现在 PNG（无 C 编解码器），终态大概率 WebP（mudra 用的那个），要转码器不要渲染器
+- [x] **批量导出落地** — 2026-12-14：`skiffd md <url>…` / `--from-store [--limit N]`；一页一个**无窗口**浏览器（`browser_host_create_browser` + 空 `WindowInfo`），按序排队，**导出落到 verbs 的那一刻就关**（不是定时关），加载超 30s / 导出超 10s 记错误并跳过。规则由浏览器侧 `/extract_for` 算好推进页面（`__skiff_rules`），再 `__skiff_export_now()` 一条消息完成——页面侧那版在两条消息之间 await，在队列里就是会挂（实测三页全部无导出）。实测三页：`{"errors":[],"ok":3,"requested":3}`，三个文件内容正确
 - [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
 
 ## P3 — 窗口模式与 hint 四态
