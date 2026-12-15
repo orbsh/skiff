@@ -13,7 +13,12 @@
 (() => {
   if (window.__skiff_scroll) return
 
+  // `strip { width }` is read as screen pixels, not CSS pixels: on a scaled display the two differ by
+  // devicePixelRatio, and "four pixels" that renders as seven is not four pixels. Everything below is
+  // authored in device pixels and divided once, here.
   const cfg = { width: 4, inset: 4, colour: 'rgba(0,0,0,.40)' }
+  const dpr = () => window.devicePixelRatio || 1
+  const px = (n) => n / dpr() + 'px'
 
   function mount() {
     // The native bar goes. `display:none` on the pseudo-element is what actually removes it in this
@@ -38,8 +43,8 @@
       const view = doc.clientHeight
       const total = Math.max(doc.scrollHeight, view)
       const visible = total > view + 1
-      line.style.right = cfg.inset + 'px'
-      line.style.width = cfg.width + 'px'
+      line.style.right = px(cfg.inset)
+      line.style.width = px(cfg.width)
       line.style.background = cfg.colour
       // Nothing to scroll: no line. A thumb that fills the track and cannot move is noise.
       line.style.opacity = visible ? '1' : '0'
