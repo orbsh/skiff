@@ -300,7 +300,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripLength",
-        "how long the indicator bar is -- fixed: more tabs make thinner bands, not a shorter bar",
+        "how long the whole indicator is -- one chip per page shares it, and chips stop shrinking at a floor",
     ),
     (
         "stripInset",

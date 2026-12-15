@@ -120,12 +120,13 @@ default {
     // The gutter. The page indicator and the scrollbar are one strip seen twice, so their width, the
     // air between them and the window's edges, and their end shape are one place — change it here and
     // both move. They differ in length only: the scrollbar is as long as what it scrolls, in one
-    // colour; the indicator's length is fixed, it is centred, and it grows both ways.
+    // colour; the indicator has one chip per page, its length is a budget shared out, and it is centred.
+    // All four numbers are device pixels (divided once by devicePixelRatio in the page).
     strip {
-        width 4                          // px — one line, both the indicator and the scrollbar
+        width 4                          // px — one line, both the indicator and the scrollbar; also the gap between chips
         inset 4                          // px between that line and the window's edge — both
-        length 120                       // px — the indicator; fixed, more tabs make thinner bands
-        corner "round"                   // round | square — the indicator's ends; a line has no cap
+        length 120                       // px — the indicator's total budget; more pages make shorter chips, down to a floor
+        corner "round"                   // round | square — each chip's ends; a line has no cap
     }
 
     console {

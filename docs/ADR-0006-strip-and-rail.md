@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
-pages.
+pages. Amended 2026-12-15: the rail draws **one chip per page**, not one bar divided into bands — with
+several pages the bands merged into one continuous strip, and the one question the indicator exists to
+answer ("where does this page end and the next begin") had no answer in it.
 
 ## The window
 
@@ -37,44 +39,57 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - width: the same as the scrollbar's — **one line**, 4 px by default, configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
   and both are that same width;
-- **one bar, fixed length** (configurable, default 120 px), vertically centred. Its interior is divided
-  into **bands**, one per tab, each in its page's own colour;
-- the bar never shrinks and never scrolls. More tabs means **thinner bands**, not a shorter bar: the
-  indicator's job is to answer "how many, and which" at a glance, and a bar that changes length answers
-  neither;
-- every band is a **solid block of colour**, and what separates the tabs is strength rather than a frame:
-  the active band is at full opacity, the others are the same colours at half. That is how a carousel
-  draws its dots, and it is the only treatment that survives a three-pixel width — a hollow border needs
-  thickness to read, and a ring around the bar doubles the width of the thing it frames;
-- **hovering a band shows its name**, not a picture: a five-pixel band cannot show a page, and the
-  tooltip answers "which tab" precisely.
+- **one chip per page**, a solid block each, with a gap between them; the group is vertically centred.
+  A tab that holds several tiles contributes one chip per tile, and the console gets its own chip like
+  any other tab. One bar divided into bands was the first design and it was wrong: with several pages
+  the bands ran together into one continuous strip, and the one thing an indicator must show — where one
+  page ends and the next begins — was the one thing it could not;
+- every chip is a **solid block of colour**, and what separates the active page from the rest is strength
+  rather than a frame: the active chip is at full opacity, the others are the same colours at half. That
+  is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
+  hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
+  frames;
+- the gap between chips is `width` by default — the same air the gutter already has from the window edge;
+- `length` is the group's **budget**, not a promise. More pages mean shorter chips, and below a floor
+  (8 px) the group grows rather than truncating a chip or dropping one — the gap is never sacrificed,
+  because a gap is the separation the whole model is built on;
+- **hovering a chip shows its name**, not a picture: a four-pixel chip cannot show a page, and the
+  tooltip answers "which page" precisely.
 
-A tab that holds several **tiled pages** uses the same bar: its band subdivides into sub-bands, one per
-tile, each in that tile's theme colour, still without shrinking. Hovering there shows a thumbnail of the
-**whole window** together with the title of the tile under the cursor — the window is the unit a reader
-recognises, and the tile is what the cursor is over. That thumbnail is not a live grab: a native window
-has no pixels to grab (ADR-0007), so it is a collected render of the page, which means hovering a tile
-costs one capture the first time and nothing after.
+A tab that holds several **tiled pages** is several pages, so it is several chips, one per tile, each in
+that tile's theme colour. Hovering one shows a thumbnail of the **whole window** together with the title
+of the tile under the cursor — the window is the unit a reader recognises, and the tile is what the
+cursor is over. That thumbnail is not a live grab: a native window has no pixels to grab (ADR-0007), so
+it is a collected render of the page, which means hovering a tile costs one capture the first time and
+nothing after.
 
-**A tab's own surfaces subdivide its band.** The console used to carry a rotated column of words down
-one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`); that column is gone. The
-page publishes what it can be — name and colour, seven of them — and the rail divides the console's band
-into seven sub-bands, the current one bright, the rest dimmed. Hovering names the surface, lowercase,
-because those words have always been lowercase. A click sets the surface: the rail is injected into the
-console's own page, so the click is a call in that page, not a message.
+**A tab's own surfaces colour its chip's interior.** The console used to carry a rotated column of words
+down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`); that column is gone.
+The page publishes what it can be — name and colour, seven of them — and the console's chip divides
+internally into seven parts, the current one bright, the rest dimmed. The chip stays one object: its
+outside is the console's own boundary, its inside is what the console is made of. Hovering names the
+surface, lowercase, because those words have always been lowercase. A click sets the surface: the rail is
+injected into the console's own page, so the click is a call in that page, not a message.
 
 The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
-from, so it has to be legible at six pixels. It is, one band per surface, and the alternative — one
-column of words per window — was costing a column of the working area for seven fixed words.
+from, so it has to be legible at five or six pixels. It is, one part per surface, and the alternative —
+one column of words per window — was costing a column of the working area for seven fixed words.
 
-Both the rail segments and the scrollbar may be **rounded or square**, configured independently
-(`corner = round | square`, or a radius per surface). This is a taste knob, not a semantic one: the
-layout does not change with it.
+Both the rail's chips and the scrollbar may be **rounded or square**, configured independently
+(`corner = round | square`). This is a taste knob, not a semantic one: the layout does not change with
+it. Separate chips are also why `corner` finally reads: it shapes each chip's two ends, where it used to
+shape only the bar's outermost ones.
 
-The numbers are config keys, in the `strip` group: `width` (6), `inset` (4), `length` (120), `corner`
-(`round` | `square`). The first two and the last are the **gutter** -- indicator and scrollbar are one
-strip seen twice, so they share width, the air between the strip and the window's edges, and end shape;
-only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+The numbers are config keys, in the `strip` group: `width` (4), `inset` (4), `length` (120), `corner`
+(`round` | `square`) — plus the gap, which is `width` and therefore not a key of its own. The first two
+and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width,
+the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and
+the scrollbar's length is whatever it is scrolling.
+
+All four are **device pixels**, not CSS pixels. On a 1.75× display a 4 px chip authored in CSS would paint
+7 physical pixels, and a "thin line" that arrives thicker than asked for is a bug the reader sees without
+being able to name it. The division by `devicePixelRatio` therefore happens exactly once, where a design
+number becomes a CSS length, and the 8 px floor is a device number for the same reason.
 
 `inset` exists because a strip glued to the window edge reads as a frame, not as a control: the bar sits
 in from the edge by the same amount as the scrollbar does on the other side.
@@ -91,22 +106,22 @@ around a line is only a thicker line; `corner` is the indicator's key alone.
 
 It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.
 The differences are the two the numbers do not express: the scrollbar's length follows what it scrolls,
-and its colour carries no information, where the indicator's length is fixed and its bands carry the
-identity of their pages.
+and its colour carries no information, where the indicator's length is a budget shared out and its chips
+carry the identity of their pages.
 
 ### Drawn by the page, not by the window
 
 CEF Views offers no paint hook — `CefViewDelegate` has layout and size, no drawing — so a native rail
 is not on the table. The rail is therefore an **injected overlay**: `rail.js` runs in every page's
-context, pins a 5px column of segments to the page's own left edge, asks the browser process what tabs
+context, pins a column of chips to the page's own left edge, asks the browser process what tabs
 exist (`/rail_state`) and tells it what was clicked (`/rail_activate`). Three consequences worth
 naming:
 
 - it cannot be displaced by a layout, because it is `position: fixed` in the page's own compositor;
 - every page shows it, so there is no window without a strip, in either mode;
-- each segment carries a **hairline ring**. The fill is the page's dominant colour, and on the page you
-  are looking at that colour *is* the background — without a ring the indicator is invisible exactly
-  where it matters most.
+- its numbers are **device pixels**, divided once by `devicePixelRatio` where they become CSS lengths.
+  A four-pixel chip authored in CSS paints seven physical pixels on a 1.75× display, and the reader is
+  the one who notices.
 
 ### Where the colours and thumbnails come from
 
