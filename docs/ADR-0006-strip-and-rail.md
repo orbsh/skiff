@@ -138,12 +138,14 @@ neither a dominant colour nor a thumbnail can be computed from what we hold.
 Two honest paths, and they are not equivalent:
 
 1. **Page-side heuristics** (chosen for the first implementation): a script in every page reports
-   `meta[name=theme-color]`, else the computed background of the body and of the largest visible block,
-   else the average of the first large image through a canvas (same-origin only). Cheap, no rendering
-   change, and wrong often enough that the colour must be treated as a hint.
+   `meta[name=theme-color]` when it is chromatic and distinct from the background, else the most
+   prominent chromatic colour among the visible elements' computed styles (backgrounds weighted by
+   area, text by length); the background and white/black/grey are excluded. Cheap, no rendering
+   change, and still a hint.
 2. **Windowless rendering** (the exact path): render each tab off-screen, own the bitmap, and compute
-   both the dominant colour and the thumbnail from real pixels. Exact by construction, and it means
-   drawing the window ourselves — the whole reason this project exists, but a large change.
+   both the theme colour (most frequent chromatic bucket after discarding the border's background
+   cluster) and the thumbnail from real pixels. Exact by construction, and it means drawing the window
+   ourselves — the whole reason this project exists, but a large change.
 
 The first is implemented; the second stays on the table. Nothing in the rail's layout depends on which
 one supplies the colour.

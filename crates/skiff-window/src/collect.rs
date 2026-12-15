@@ -172,7 +172,7 @@ fn capture() -> Result<String, String> {
     if frame.is_empty() {
         return Err("the page never painted".to_string());
     }
-    let colour = dominant(&frame);
+    let colour = dominant(&frame, size.0 as usize, size.1 as usize);
     write_webp(&out, size.0, size.1, &frame)?;
     Ok(serde_json::json!({
         "ok": true,
@@ -186,37 +186,95 @@ fn capture() -> Result<String, String> {
     .to_string())
 }
 
-/// The page's dominant colour, from its own pixels.
+/// The page's theme colour, from its own pixels.
 ///
-/// Buckets of 5 bits per channel, weighted by area, skipping almost-transparent pixels; a bucket that
-/// is nearly white only wins if nothing else does, because a page's margins are white far more often
-/// than they are the page's colour.
-fn dominant(rgba: &[u8]) -> String {
-    let mut buckets = std::collections::HashMap::<u32, u32>::new();
-    let mut white = 0u32;
-    for px in rgba.chunks_exact(4) {
-        let (r, g, b, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
-        if a < 16 {
-            continue;
-        }
-        if r > 240 && g > 240 && b > 240 {
-            white += 1;
-            continue;
-        }
-        let key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-        *buckets.entry(key).or_default() += 1;
+/// "Most frequent colour" is the background on almost every page (white, black, the page's own
+/// fill), and a chip in the background's colour is invisible on the page it names. So: find the
+/// background from the frame's border pixels, discard the background cluster and every neutral
+/// (white/black/grey) colour, and take the most frequent chromatic colour left. A page with no
+/// chromatic colour gets `""` — the rail's own grey is better than a lie.
+fn dominant(rgba: &[u8], width: usize, height: usize) -> String {
+    let pixels = width.saturating_mul(height);
+    if pixels == 0 || rgba.len() < pixels * 4 {
+        return String::new();
     }
-    let best = buckets.into_iter().max_by_key(|(_, count)| *count);
+    let key_of = |r: u32, g: u32, b: u32| -> usize {
+        (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as usize
+    };
+    let rgb_of = |key: usize| -> (u32, u32, u32) {
+        let r = (((key >> 10) & 0x1f) as u32) * 8 + 4;
+        let g = (((key >> 5) & 0x1f) as u32) * 8 + 4;
+        let b = ((key & 0x1f) as u32) * 8 + 4;
+        (r, g, b)
+    };
+    let chroma = |r: u32, g: u32, b: u32| r.max(g).max(b) - r.min(g).min(b);
+    let dist2 = |a: (u32, u32, u32), b: (u32, u32, u32)| -> u32 {
+        let dr = a.0 as i32 - b.0 as i32;
+        let dg = a.1 as i32 - b.1 as i32;
+        let db = a.2 as i32 - b.2 as i32;
+        (dr * dr + dg * dg + db * db) as u32
+    };
+
+    let mut counts = vec![0u32; 1 << 15];
+    let mut edge_counts = vec![0u32; 1 << 15];
+    let edge = 4usize;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 4;
+            let (r, g, b, a) = (
+                rgba[i] as u32,
+                rgba[i + 1] as u32,
+                rgba[i + 2] as u32,
+                rgba[i + 3] as u32,
+            );
+            if a < 16 {
+                continue;
+            }
+            let key = key_of(r, g, b);
+            counts[key] += 1;
+            if x < edge || y < edge || x + edge >= width || y + edge >= height {
+                edge_counts[key] += 1;
+            }
+        }
+    }
+
+    // The background is what the border is made of; fall back to the overall mode for a frame with
+    // no opaque border pixels (a full-bleed picture or a transparent capture).
+    let background = (0..counts.len())
+        .max_by_key(|&k| (edge_counts[k], counts[k]))
+        .map(|k| (k, rgb_of(k)))
+        .filter(|(_, _)| edge_counts.iter().any(|&c| c > 0))
+        .or_else(|| {
+            (0..counts.len())
+                .max_by_key(|&k| counts[k])
+                .map(|k| (k, rgb_of(k)))
+        });
+    let Some((bg_key, bg_rgb)) = background else {
+        return String::new();
+    };
+
+    let mut best: Option<(usize, u32)> = None;
+    for (key, &count) in counts.iter().enumerate() {
+        if count == 0 || key == bg_key {
+            continue;
+        }
+        let (r, g, b) = rgb_of(key);
+        if chroma(r, g, b) < 24 {
+            continue;
+        }
+        if dist2((r, g, b), bg_rgb) < 48 * 48 {
+            continue;
+        }
+        if best.is_none() || best.is_some_and(|(_, best_count)| count > best_count) {
+            best = Some((key, count));
+        }
+    }
     match best {
         Some((key, _)) => {
-            let r = ((key >> 10) & 0x1f) * 8 + 4;
-            let g = ((key >> 5) & 0x1f) * 8 + 4;
-            let b = (key & 0x1f) * 8 + 4;
+            let (r, g, b) = rgb_of(key);
             format!("#{r:02x}{g:02x}{b:02x}")
         }
-        // A page that is nothing but white is a white page.
-        None if white > 0 => "#ffffff".to_string(),
-        None => "#000000".to_string(),
+        None => String::new(),
     }
 }
 
