@@ -36,7 +36,7 @@ strip's model does not assume one view per tab forever.
 
 The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
 
-- width: the same as the scrollbar's — **one line**, 4 px by default, configurable;
+- width: the same as the scrollbar's — **one line**, 4 px (logical) by default, configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
   and both are that same width;
 - **one chip per page**, a solid block each, with a gap between them; the group is vertically centred.
@@ -86,10 +86,10 @@ and the last are the **gutter** -- indicator and scrollbar are one strip seen tw
 the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and
 the scrollbar's length is whatever it is scrolling.
 
-All four are **device pixels**, not CSS pixels. On a 1.75× display a 4 px chip authored in CSS would paint
-7 physical pixels, and a "thin line" that arrives thicker than asked for is a bug the reader sees without
-being able to name it. The division by `devicePixelRatio` therefore happens exactly once, where a design
-number becomes a CSS length, and the 8 px floor is a device number for the same reason.
+All four are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
+different thickness on a different monitor would ask its owner to know their display's scale factor, and a
+browser has no business asking that: the same number must look the same on every screen. The one place the
+scale factor appears is the compositor's.
 
 `inset` exists because a strip glued to the window edge reads as a frame, not as a control: the bar sits
 in from the edge by the same amount as the scrollbar does on the other side.
@@ -119,7 +119,7 @@ naming:
 
 - it cannot be displaced by a layout, because it is `position: fixed` in the page's own compositor;
 - every page shows it, so there is no window without a strip, in either mode;
-- its numbers are **device pixels**, divided once by `devicePixelRatio` where they become CSS lengths.
+- its numbers are **logical pixels** — the same number looks the same on every display.
   A four-pixel chip authored in CSS paints seven physical pixels on a 1.75× display, and the reader is
   the one who notices.
 

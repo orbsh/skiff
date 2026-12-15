@@ -17,11 +17,9 @@
 // than 8 px is a speck, not a mark), and the group then grows rather than truncating a chip or dropping
 // one. The gap is never sacrificed — a gap is the separation this whole model is built on.
 //
-// Every number below is a **device** pixel, not a CSS pixel. On a 1.75× display a chip authored as 4 px
-// CSS paints 7 physical pixels, and a "thin line" that arrives thicker than asked for is a bug the user
-// sees and cannot name. So the division by `devicePixelRatio` happens exactly once, where a design number
-// becomes a CSS length (`css`), and the floor is a device number too, so "8 px" means the same amount of
-// screen on any display.
+// Every number below is a **logical** pixel — a CSS pixel, which is what a person means when they say
+// "four". A setting whose meaning changes with the display's scale factor asks its owner to know their
+// monitor's DPI, which is not a thing a browser should ask. So nothing here divides anything.
 //
 // A page's own surfaces (`__skiff_sections`, written by the console) colour the inside of its chip; they
 // never split it into several chips. Hovering a chip names it. A thumbnail belongs to the *window* (in
@@ -34,22 +32,20 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 8, inset: 4, length: 120, corner: 'round' }
+  const cfg = { width: 4, inset: 4, length: 120, corner: 'round' }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
 
-  // The floor a chip shrinks to, in device pixels. Below this two chips read as one fat line, which is
-  // the thing this model exists to avoid.
+  // The floor a chip shrinks to. Below this two chips read as one fat line, which is the thing this
+  // model exists to avoid.
   const MIN_CHIP = 8
 
-  // Device pixels to CSS pixels, in one place. The config's four numbers (`strip { width inset length
-  // corner }`) are quantities of screen, so each of them — and the gap that derives from `width`, and the
-  // radius that derives from it — is divided here and nowhere else. Read on every paint rather than
-  // captured once, so a window dragged to a denser display is redrawn at the right thickness on the next
-  // poke instead of staying wrong until it is reloaded.
-  const ratio = () => window.devicePixelRatio || 1
-  const css = (device) => device / ratio()
+  // The config's numbers (`strip { width inset length corner }`) are **logical pixels**: what the reader
+  // typed is what the reader sees. A setting that means a different thickness on a different monitor —
+  // that asks its owner to know their display's scale factor — is a setting that is wrong. CSS pixels are
+  // already logical, so nothing here divides anything.
+  const css = (n) => n
 
   let seq = 0
   const pending = new Map()
@@ -87,7 +83,7 @@
   group.style.cssText = 'display:flex;flex-direction:column;pointer-events:auto'
   host.appendChild(group)
 
-  // The ends, in device pixels as well: a 4 px chip's radius is 1 device px, which is a rounding at 4 px
+  // The ends, in logical pixels as well: a 4 px chip's radius is 1 px, which is a rounding at 4 px
   // and must not silently become a different one at 7.
   const radius = () =>
     cfg.corner === 'square' ? '0' : css(Math.max(1, Math.round(cfg.width / 3))) + 'px'

@@ -13,12 +13,10 @@
 (() => {
   if (window.__skiff_scroll) return
 
-  // `strip { width }` is read as screen pixels, not CSS pixels: on a scaled display the two differ by
-  // devicePixelRatio, and "four pixels" that renders as seven is not four pixels. Everything below is
-  // authored in device pixels and divided once, here.
-  const cfg = { width: 8, inset: 4, colour: 'rgba(0,0,0,.40)' }
-  const dpr = () => window.devicePixelRatio || 1
-  const px = (n) => n / dpr() + 'px'
+  // `strip { width }` is logical pixels — CSS pixels, which is what a reader means by "four". Dividing by
+  // devicePixelRatio would make the same setting mean a different thickness on a different monitor.
+  const cfg = { width: 4, inset: 4, colour: 'rgba(0,0,0,.40)' }
+  const px = (n) => n + 'px'
 
   function mount() {
     // The native bar goes. `display:none` on the pseudo-element is what actually removes it in this
