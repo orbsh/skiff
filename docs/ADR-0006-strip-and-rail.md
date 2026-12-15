@@ -144,12 +144,16 @@ one supplies the colour.
 
 ## Keys
 
-Single keys belong to the page (`s`, `d`, `e`, and the hint labels). Everything about the strip or the
-console therefore rides on `Alt`:
+Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a text field above all:
+while the focused element takes text, the page keeps every key in this table, `Alt` included. A `d`
+that scrolls the page someone is typing into is the bug that rule exists to stop. The page reports the
+fact through `/editable` (the injected `editable.js`), and the browser process reads a flag instead of
+asking, because a pre-key event cannot wait for a renderer.
 
 | key | meaning |
 | --- | --- |
-| `Alt+q` | the console's tab — focus it, or open it in this window |
+| `q` | the index page — focus the console's tab, or open it in this window |
+| `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
 | `Alt+k` / `Alt+j` | next / previous tab, wrapping |
 | `z` | close this tab; the last tab closes the window |
 

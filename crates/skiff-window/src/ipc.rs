@@ -27,6 +27,7 @@
 use std::cell::RefCell;
 
 use cef::*;
+use serde_json::json;
 
 /// The process-message name. Renderers see only messages under this name.
 pub const MESSAGE: &str = "skiff";
@@ -58,6 +59,14 @@ pub const SCROLL: &str = include_str!("scroll.js");
 
 /// The page as markdown: the DOM half of the export (ADR-0007 — text needs no rendering).
 pub const MARKDOWN: &str = include_str!("markdown.js");
+
+/// Whether the focused element takes text. Reported, never asked: a pre-key event cannot wait for a
+/// renderer, so the answer has to have arrived before the key does.
+pub const EDITABLE: &str = include_str!("editable.js");
+
+/// The console's surfaces, as a list `Alt+q` can move through. The list itself is the panel's
+/// (`__skiff_sections`); this only draws it where the rail's chips already are.
+pub const MENU: &str = include_str!("menu.js");
 
 /// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
 pub const CHANNEL: &str = r#"
@@ -142,6 +151,12 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             let url = value.get("url")?.as_str()?;
             crate::app::tile_at(browser, url);
             Some(r#"{"ok":true}"#.to_string())
+        }
+        // Whether the focused element takes text: `s`, `d`, `z` are the page's while one does. The
+        // answer repeats what the window now holds, so a report can be seen to have landed.
+        "/editable" => {
+            let value = value.get("value")?.as_bool()?;
+            Some(json!({ "ok": true, "editable": crate::app::set_editable(value) }).to_string())
         }
         // A page reporting the colour it thinks it is.
         "/page_color" => {
@@ -290,6 +305,10 @@ wrap_render_process_handler! {
             // answers registers with `__skiff_on_answer`.
             let prelude = CefString::from(CHANNEL);
             frame.execute_java_script(Some(&prelude), None, 0);
+            // Before anything else that reads keys: a page whose first field is focused on load has to
+            // have reported that by the time a key can arrive.
+            let editable = CefString::from(EDITABLE);
+            frame.execute_java_script(Some(&editable), None, 0);
             // Hints live with the page: installed once per context, not re-parsed on every keypress.
             let hints = CefString::from(HINTS);
             frame.execute_java_script(Some(&hints), None, 0);
@@ -303,6 +322,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&scroll), None, 0);
             let markdown = CefString::from(MARKDOWN);
             frame.execute_java_script(Some(&markdown), None, 0);
+            let menu = CefString::from(MENU);
+            frame.execute_java_script(Some(&menu), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }

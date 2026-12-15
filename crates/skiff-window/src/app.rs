@@ -44,6 +44,15 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// by a load, or by the next session.
 static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// The focused element takes text (`/editable`, reported by `editable.js`): the page keeps the keys, so
+/// `d` types instead of scrolling. Kept as a flag because the browser process cannot see a renderer's
+/// focus, and a pre-key event has no time to ask.
+static EDITABLE: AtomicBool = AtomicBool::new(false);
+
+/// `Alt+q` was pressed while the console was still coming up. The page has no listener before its first
+/// script runs, so the menu is asked for again when the load ends (`Page::on_load_end`).
+static MENU_PENDING: AtomicBool = AtomicBool::new(false);
+
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
@@ -330,7 +339,7 @@ impl Strip {
         Some(index)
     }
 
-    /// The console's tab, made if this strip has none. `Alt+q` is the reason it exists as a function:
+    /// The console's tab, made if this strip has none. Bare `q` is the reason it exists as a function:
     /// the console is not a special window, so finding it is a tab lookup.
     fn console(&self) {
         if let Some(index) = self
@@ -342,6 +351,34 @@ impl Strip {
             self.show(index);
         } else {
             self.open(CONSOLE, true);
+        }
+    }
+
+    /// `Alt+q`: the console's surfaces, listed by the page that publishes them (`__skiff_sections`).
+    /// Nothing here knows their names — the console is the one thing that does.
+    fn menu(&self) {
+        match self
+            .tabs
+            .borrow()
+            .iter()
+            .position(|t| t.url().starts_with(CONSOLE))
+        {
+            Some(index) => {
+                self.show(index);
+                let frame = self.tabs.borrow()[index]
+                    .browser()
+                    .and_then(|browser| browser.main_frame());
+                if let Some(frame) = frame {
+                    let code = CefString::from(MENU_CALL);
+                    frame.execute_java_script(Some(&code), None, 0);
+                }
+            }
+            // A console that does not exist yet has no script to hear the call: the request waits for
+            // the load, and the page there draws the menu once it has published its list.
+            None => {
+                MENU_PENDING.store(true, Ordering::Relaxed);
+                self.open(CONSOLE, true);
+            }
         }
     }
 
@@ -620,16 +657,20 @@ wrap_keyboard_handler! {
             if event.modifiers & !(ALT_DOWN | SHIFT_DOWN) != 0 {
                 return 0;
             }
-            // While hints are up, their labels are the page's to read: `s`, `d` and `e` would otherwise
-            // never reach the listener that is choosing a link.
-            if SESSION_OPEN.load(Ordering::Relaxed) {
-                return 0;
-            }
-            let Some(action) = shortcut(event.character as u8, alt) else {
+            // Two claims the page can have on the keyboard, both read here rather than asked for: hints
+            // up (their labels are the page's to read, so `s`, `d` and `e` must reach the listener
+            // choosing a link), and a caret in a text field (where `d` is a letter).
+            let Some(action) = take(
+                event.character as u8,
+                alt,
+                SESSION_OPEN.load(Ordering::Relaxed),
+                EDITABLE.load(Ordering::Relaxed),
+            ) else {
                 return 0;
             };
             let hit = match action {
                 Action::Console => console(browser),
+                Action::ConsoleMenu => menu(browser),
                 Action::StepTab(by) => step_tab(browser, by),
                 Action::Session(call) => session(browser, call),
                 Action::Close => close(browser),
@@ -644,6 +685,7 @@ wrap_keyboard_handler! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Console,
+    ConsoleMenu,
     StepTab(isize),
     Session(&'static str),
     Close,
@@ -655,11 +697,12 @@ pub enum Action {
 ///
 /// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
 /// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
-/// modifier rather than a mode switch. `Alt+q` is the index page: a tab like any other, since the
-/// console is also just a page (ADR-0006).
+/// modifier rather than a mode switch. `q` is the index page: a tab like any other, since the console is
+/// also just a page (ADR-0006) — and `Alt+q` lists the pages inside that page.
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
     Some(match (key, alt) {
-        (b'q', true) => Action::Console,
+        (b'q', false) => Action::Console,
+        (b'q', true) => Action::ConsoleMenu,
         (b'k', true) => Action::StepTab(1),
         (b'j', true) => Action::StepTab(-1),
         (b'S', _) => Action::Session(session::HINT_TAB),
@@ -676,6 +719,18 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'd', false) => Action::Scroll(SCROLL),
         _ => return None,
     })
+}
+
+/// What a keypress takes, if anything: the table above, minus the keys the page has claimed.
+///
+/// Both claims arrive as flags the handler reads before doing any work, since a pre-key event cannot
+/// wait for the renderer to answer. One gate for both, and Alt does not escape them: while a field is
+/// being typed into, the keyboard is the field's.
+pub fn take(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action> {
+    if session || editable {
+        return None;
+    }
+    shortcut(key, alt)
 }
 
 /// The three places a page session can send what it found, plus the two in-place ones.
@@ -708,6 +763,27 @@ fn console(browser: Option<&mut Browser>) -> bool {
         }
         None => false,
     }
+}
+
+/// One call, because the list is the console's own: `menu.js` reads `__skiff_sections` and switches with
+/// `__skiff_set_view`, the same call the rail's sub-chips make.
+const MENU_CALL: &str = "window.__skiff_menu && window.__skiff_menu()";
+
+fn menu(browser: Option<&mut Browser>) -> bool {
+    match browser.and_then(|b| strip_of(&b)) {
+        Some(strip) => {
+            strip.menu();
+            true
+        }
+        None => false,
+    }
+}
+
+/// The page's report on its focus (`/editable`). Answers with what the window now holds, so a report can
+/// be seen to have landed.
+pub fn set_editable(value: bool) -> bool {
+    EDITABLE.store(value, Ordering::Relaxed);
+    value
 }
 
 fn step_tab(browser: Option<&mut Browser>, by: isize) -> bool {
@@ -889,8 +965,11 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _transition_type: TransitionType,
         ) {
-            // A hint session cannot outlive the page it was drawn on.
+            // Neither claim outlives the page that made it: a hint session was drawn on it, and a
+            // focused field was in it — the next document reports its own focus, but the key that
+            // arrives first would be a key stolen from it.
             SESSION_OPEN.store(false, Ordering::Relaxed);
+            EDITABLE.store(false, Ordering::Relaxed);
             // A page row is written when the page starts: a navigation in this window is a page
             // the console must be able to name, and the title arrives later (on_title_change).
             let (Some(browser), Some(frame)) = (browser, frame) else { return };
@@ -926,6 +1005,26 @@ wrap_load_handler! {
                 drop(tabs);
                 strip.publish();
             }
+        }
+
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            // `Alt+q` on a window with no console opened one: the request was made before the page that
+            // draws the menu had a script, so it is made again here, where there is one.
+            let Some(frame) = frame else { return };
+            if frame.is_main() != 1 {
+                return;
+            }
+            let url = crate::ipc::userfree_to_string(&frame.url());
+            if !url.starts_with(CONSOLE) || !MENU_PENDING.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            let code = CefString::from(MENU_CALL);
+            frame.execute_java_script(Some(&code), None, 0);
         }
 
         fn on_load_error(

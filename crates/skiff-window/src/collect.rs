@@ -419,5 +419,16 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(Life::new())
         }
+        // The channel a window has, and for the same reason: a collector that renders with `--scripts`
+        // runs the page's own scripts, and they ask the same verbs.
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            crate::ipc::received(frame, message)
+        }
     }
 }
