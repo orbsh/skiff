@@ -1393,14 +1393,11 @@ fn close(browser: Option<&mut Browser>) -> bool {
     let Some(strip) = strip_of(&browser) else {
         return false;
     };
-    // The console itself is never closed, so `z` on it closes the window instead: the main window
-    // is the reader's to quit, and the index is just its floor — the next start brings the window
-    // back with the same console tab. Every other tab can go tab by tab.
+    // The console is the window's floor: it never closes, so `z` on it does nothing. The console
+    // never exits through `z`; the window is closed through the window manager. Every other tab
+    // closes tab by tab, and the window stays with its console.
     if strip.on_console() {
-        if let Some(window) = strip.window.borrow().as_ref() {
-            window.close();
-        }
-        return true;
+        return false;
     }
     let last = closes_window(strip.count());
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
@@ -1434,8 +1431,9 @@ pub fn closes_window(tabs: usize) -> bool {
 
 /// Whether the tab at `url` may be closed at all. The console may not: it is the window's floor —
 /// the index exists in every window, even one with no pages in it, and `q` finds it there
-/// (ADR-0006). `z` on the console closes the window instead of the tab (see [`close`]); the count a
-/// `z` closes down to is one, and the window manager or `z` on the console ends the window.
+/// (ADR-0006). `z` on the console does nothing: the console never exits through `z`; closing the
+/// main window is the window manager's job. Every nest window holds the console, so the count a
+/// `z` closes down to is one, and the window closes through the WM.
 pub fn closable(url: &str) -> bool {
     !url.starts_with(CONSOLE)
 }
