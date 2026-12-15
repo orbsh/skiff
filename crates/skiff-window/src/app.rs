@@ -1431,7 +1431,7 @@ pub fn closes_window(tabs: usize) -> bool {
 /// Whether the tab at `url` may be closed at all. The console may not: it is the window's floor — the
 /// index exists in every window, even one with no pages in it, and `q` finds it there (ADR-0006).
 ///
-/// Also the reason `z` never empties a window: every integrated window holds the console, so the count a
+/// Also the reason `z` never empties a window: every nest window holds the console, so the count a
 /// `z` closes down to is one, and what closes a window is the window manager.
 pub fn closable(url: &str) -> bool {
     !url.starts_with(CONSOLE)
@@ -1935,7 +1935,7 @@ pub fn app() -> App {
 /// means there is nothing on screen, which the caller that promised a window must report instead of
 /// returning as if it had opened one.
 ///
-/// This is a **swarm** window: one page, one window, no console (ADR-0003/0006). The integrated shape is
+/// This is a **swarm** window: one page, one window, no console (ADR-0003/0006). The nest shape is
 /// [`open_window_with`] with `console`: its strip always carries the index as its first tab.
 pub fn open_window(target: &str) -> bool {
     open_window_with(&[(target.to_string(), None)], false)
@@ -1947,7 +1947,7 @@ pub fn open_window(target: &str) -> bool {
 /// `on_window_created` adds every pane it finds, so a window is never shown with fewer tabs than it was
 /// asked for, and a restored session arrives as one window rather than as a flicker of one-tab windows.
 ///
-/// `console` says which shape this is. An integrated window gets the console as tab 0 and keeps it for
+/// `console` says which shape this is. A nest window gets the console as tab 0 and keeps it for
 /// the window's whole life — there is no window without an index in it, not even one with no pages
 /// (ADR-0006) — so the visible tab is the first target, or the console when there is none. A swarm
 /// window gets exactly what it was asked for and no index at all.

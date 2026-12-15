@@ -5,7 +5,7 @@
 ## 前置（2026-12-14）
 
 - [x] 立项与命名 — skiff / `skiffd` / `skiff://panel/` / `window.__skiff_invoke` / `skiff:before_navigate` — 见 `docs/ideas` 前身（mudra `docs/ideas/skiff-cef.md`）与 README
-- [x] 架构文档 — 三种形态（swarm / 集成 / 混合）、四态 hint、单进程裁决 — `docs/ADR-0001..0003`
+- [x] 架构文档 — 三种形态（swarm / 巢穴 / 混合）、四态 hint、单进程裁决 — `docs/ADR-0001..0003`
 - [x] 名字占位 — 远端 `git@github-orbit:orbsh/skiff.git` 与 `git@iffy.me:ai/skiff.git` 都已可读写（push 落到两处）；旧的 `iffy.me:infra/skiff` 说法作废
 
 ## P1 — 把 mudra 搬过来（能用的直接复制）
@@ -66,7 +66,7 @@
 
 判据：同一条链接能落在四处（原地 / 主窗口标签前 / 主窗口标签背 / 独立窗口前后），console 始终是主窗口，swarm 窗口在 niri 下能分到 workspace 并记住列宽。
 
-- [x] 集成模式：一窗多标签（strip）— 2026-12-14，见 ADR-0006。一个窗口持有 N 个 browser view，切换只是 `set_visible`（每个标签保留自己的 browser、历史、滚动位置）；`Alt+q` 找 console 标签（没有就开一个）、`Alt+k`/`Alt+j` 前后切换、`z` 关当前标签（最后一个标签关掉就关窗）。**卡点当场解决**：CEF 一个窗口只允许一个 *Chrome style* browser view（`browser_view_impl.cc:322` 报 `Cannot add multiple Chrome style BrowserViews`），而 strip 天生是多个 —— 窗口与 view 双双声明 `alloy` runtime style（CEF 158 的 `CEF_RUNTIME_STYLE_ALLOY`，默认是 chrome style）。实测：`Alt+q` 在同一窗口开出 console 标签，窗口标题随之变成 `mudra console`
+- [x] 巢穴模式：一窗多标签（strip）— 2026-12-14，见 ADR-0006。一个窗口持有 N 个 browser view，切换只是 `set_visible`（每个标签保留自己的 browser、历史、滚动位置）；`Alt+q` 找 console 标签（没有就开一个）、`Alt+k`/`Alt+j` 前后切换、`z` 关当前标签（最后一个标签关掉就关窗）。**卡点当场解决**：CEF 一个窗口只允许一个 *Chrome style* browser view（`browser_view_impl.cc:322` 报 `Cannot add multiple Chrome style BrowserViews`），而 strip 天生是多个 —— 窗口与 view 双双声明 `alloy` runtime style（CEF 158 的 `CEF_RUNTIME_STYLE_ALLOY`，默认是 chrome style）。实测：`Alt+q` 在同一窗口开出 console 标签，窗口标题随之变成 `mudra console`
 - [x] hint/omnibar 三去向 — 2026-12-14：`s`/`o` 本页跟随，`S`/`O` 本窗口新标签（页面发 `/tab_open`），`Alt+s`/`Alt+o` swarm 窗口（`/window_open`）。`s` 的 `alt` 分支与 `S` 含义相同，所以 Shift 与 Alt 是两种不同动作而不是同一动作的两种拼写
 - [x] rail 的第一版（几何 + 主色 + 点击）— 2026-12-14：**画在页面里**（`rail.js` 注入每个 context，`position:fixed` 贴左缘），因为 CEF Views 没有 paint 钩子。段宽/段高/间隔/圆角来自新加的 `strip` 配置组（`stripWidth`/`stripSegment`/`stripGap`/`stripCorner`，各带 range 与 help）；主色由 `colour.js` 在页面侧启发式算出（`meta[name=theme-color]` → body 背景 → 最大可见块），页面用 `/page_color` 报给浏览器进程。**每段都带一道 1px 亮环**——填充是页面主色，而在当前页上主色就是背景色，没有环的话恰好最该看见的那一段看不见。实测（全屏截图）：同一个窗口 2 个标签 → 左侧居中两段、间隔正确
 - [x] rail 改成「一条固定长度的条 + 分段」— 2026-12-14（用户裁决）：不再是一段一个胶囊、也不再缩短；整条固定长度（`stripLength`，默认 120px），内部按标签等分成带，每带用自己页面的主色；带之间一条 1px 分隔线、整条一道亮环（原因同上：当前页的主色就是背景）；悬停显示**名称**而不是缩略图。实测两页 #2b4f7f / #7f4f2b：上蓝下棕、有分隔线与环、长度不变

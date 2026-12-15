@@ -151,7 +151,7 @@ fn z_closes_a_tab_and_only_the_last_tab_takes_its_window() {
 
 #[test]
 fn the_console_is_never_closed() {
-    // The index is the window's floor: an integrated window always holds it, so `z` can empty the pages
+    // The index is the window's floor: a nest window always holds it, so `z` can empty the pages
     // out of a window but never the window out of its console.
     assert!(!closable("skiff://panel/"));
     assert!(!closable("skiff://panel/?surface=tag"));

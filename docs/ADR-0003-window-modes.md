@@ -1,4 +1,4 @@
-# ADR: swarm and integrated windows, mixed, with four hint destinations
+# ADR: swarm and nest windows, mixed, with four hint destinations
 
 Date: 2026-12-14  Status: **Accepted** — design only.
 
@@ -20,7 +20,7 @@ Two window modes, mixable at runtime:
 - **swarm** — one window per page. The WM is asked for workspaces, focus and column width through the
   `wm.rs` capability interface (niri today). This is a *capability*, not a dependency: with no WM the
   windows still open, they just do not tile.
-- **integrated** — one main window with pages as tabs: one CEF browser per tab, stacked inside the
+- **nest** — one main window with pages as tabs: one CEF browser per tab, stacked inside the
   window, with the rail drawn per page and switched by the key table. The console is a tab like any
   other: it is opened because the index is a page, not because a window owns one.
 
@@ -41,9 +41,9 @@ the WM to place.
 ## Consequences
 
 - **A window does not record a mode.** Its shape is its tab list, and the only two facts a mode would
-  have to express are already in that list: a window holding the console page is the main (integrated)
+  have to express are already in that list: a window holding the console page is the main (nest)
   window, and every other window is a page of its own. Storing a flag would make a second source of
-  truth that can disagree with what is on screen — a "swarm" window holding two tabs, an "integrated"
+  truth that can disagree with what is on screen — a "swarm" window holding two tabs, a "nest"
   window with no console — and the mode of a *link following* is the key you pressed, not the window
   you were looking at (`s` here, `S` a tab, `Alt+s` a window). Promotion and collapse are then just
   moving a browser between windows, with nothing to flip.
@@ -54,7 +54,7 @@ the WM to place.
   window operations, so the page's identity in the store does not change.
 - The hint UI is ours in both modes (an injected leptos layer), so a hint's label, size and key are the
   same whether the target is a tab or a window.
-- The WM path stays the only place that knows about workspaces. Integrated mode works without any WM
+- The WM path stays the only place that knows about workspaces. Nest mode works without any WM
   cooperation at all, which is what makes the WM dependency a fallback rather than a requirement.
 - Keymap grows by four entries (`hintTab`, `hintTabBg`, `hintSwarm`, `hintSwarmBg`); mudra's `hint` and
   `hintNew` keep their meanings and their keys.
