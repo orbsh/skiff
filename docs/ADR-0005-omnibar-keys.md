@@ -1,12 +1,11 @@
-# ADR: the omnibar is `o`, and `a` stays free
+# ADR: the omnibar is `o`
 
-Date: 2026-12-14  Status: **Accepted**
+Date: 2026-12-14  Status: **Accepted** — amended: `a`/`A` came back as the omnibar's second pair of names when the rest of mudra's table was ported.
 
 ## The question
 
 Two verbs need a key each: *open a name I type* and *open that name as another window*. mudra bound them
-to `a` and `A`, with `o` and `O` as aliases. skiff binds `o` and `O`, and leaves `a`/`A` unbound. Why
-move a key that muscle memory already knows?
+to `a` and `A`, with `o` and `O` as aliases. Why does skiff name them `o` and `O`?
 
 ## Context
 
@@ -19,9 +18,7 @@ on the page. Open/new is a *say* verb: it summons an input and waits for a name.
 
 ## Decision
 
-`o` opens the omnibar in place, `O` opens it aimed at a new window — with `Alt+o` and `Alt+s` as the
-second spelling of "new window" for a compositor that owns the bare shift forms. `s`/`S` keep the hints.
-`a` and `A` are left unbound.
+`o` opens the omnibar in place, `O` opens it aimed at a new tab of this window, and `Alt+o` at a window of its own — `Alt+s` is the same spelling for a hint. `s`/`S` keep the hints. `a`/`A` are the omnibar's other two names, in place and in a new tab: they were left unbound at first and came back with the rest of mudra's table, because a key that did something in mudra and nothing here reads as a broken keyboard.
 
 The omnibar is the component: one field that takes an address, a search, and (next) `:verb` commands.
 
@@ -33,19 +30,12 @@ breaks that premise: it always ends with a name typed into a field, so both hand
 before the action can complete. The cheap key is being spent on a step that is going to cost a sentence
 anyway.
 
-**`o` names the verb.** The two families then read the same way — `s`hint and `o`pen are verbs, `S` and `O`
-are those verbs aimed at another window. A reader learns one rule (plain = here, shift = elsewhere) and
-gets four destinations. `a` reads as *address*: it names the field, not the action, and the field is not
-only an address bar — it searches, and it will take commands.
+**`o` names the verb.** The two families then read the same way — `s`hint and `o`pen are verbs, `S` and `O` are those verbs aimed elsewhere in this window, `Alt+s`/`Alt+o` at a window of their own. A reader learns one rule (plain = here, shift = a new tab, alt = a new window) and gets the destinations without a mode. `a` reads as *address*: it names the field, not the action, and the field is not only an address bar — it searches, and it will take commands.
 
-**Aliases are not free.** mudra carried `o`/`O` as aliases of `a`/`A`, which meant two keys for one verb
-and a keymap where the same letter meant different things in different generations of muscle memory.
-Keeping only the mnemonic pair leaves no ambiguity to resolve at the keyboard.
+**Aliases are not free, until the rest of the table is not either.** mudra carried `o`/`O` as aliases of `a`/`A`, which meant two keys for one verb and a keymap where the same letter meant different things in different generations of muscle memory; keeping only the mnemonic pair leaves no ambiguity to resolve at the keyboard. What changed is the company these keys keep: skiff binds most of the alphabet now, so `a` is not a key held in reserve but a dead one, and the ambiguity two names create is smaller than the silence a dead key gives back.
 
 ## Consequences
 
-- `a`/`A` stay free for an action that *is* one-handed, instead of being a second name for a typed one.
-- The four destinations (hint/omnibar × here/new) share one shape, so the next two (a tab in the
-  integrated window, a background tab) extend the same rule rather than adding keys.
-- A reader coming from mudra loses a key they used; the ADR says so on purpose rather than quietly
-  keeping both.
+- `a`/`A` are names, not a mechanism: one session call, four keys for the omnibar. A one-handed action that wanted `a` has to arrive as a different verb, because the name is taken.
+- The destinations (hint/omnibar × here / new tab / new window) share one shape, so the background forms extend the same rule rather than adding keys — `Alt+Shift` is where they go.
+- A reader coming from mudra keeps the keys they used, which is the point of porting the whole table rather than the tidy part of it.

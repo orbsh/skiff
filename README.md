@@ -2,53 +2,53 @@
 
 > 中文：skiff —— 专为高通量信息流冲浪与提纯设计的全键盘纯净浏览器引擎。
 
-skiff is mudra's successor. mudra drove a browser it did not own: it spawned chromium, watched its
-lock file, spoke CDP over a socket, polled `/json` for titles, and relayed every verb through an
-MV3 service worker — all of that because the renderer belonged to someone else. skiff owns the
-renderer: **CEF runs inside `skiffd`**, so the window, the keys, the error page, the popups and the
-network layer are ours to define instead of ours to work around.
+skiff is mudra's successor. mudra drove a browser it did not own: it spawned chromium, watched its lock file, spoke CDP over a socket, polled `/json` for titles, and relayed every verb through an MV3 service worker — all of that because the renderer belonged to someone else. skiff owns the renderer: **CEF runs inside the `skiffd` binary**, in the process that hosts the windows, so the window, the keys, the error page, the popups and the network layer are ours to define instead of ours to work around.
 
-Nothing about the model changes. A page is a store write first and a window second; pages live in a
-tag forest (multi-axis, no sessions) and are scored by importance and urgency, so the browser sorts
-the inflow instead of just showing it.
+Nothing about the model changes. A page is a store write first and a window second; pages live in a tag forest (multi-axis, no sessions) and are scored by importance and urgency, so the browser sorts the inflow instead of just showing it.
 
 ## Two window modes, mixable
 
-- **swarm** — one window per page, tiled and filed by the window manager. This is what mudra does
-  today and it stays: for reading a flood, a column per page is the point. It asks the WM for
-  workspaces and widths (a *capability*, not a dependency: without a WM it degrades to plain windows).
-- **integrated** — one main window holding the pages as tabs, like an ordinary browser. For the
-  long tail: checking three things, comparing two pages, keeping one open while scrolling another.
+- **swarm** — one window per page, tiled and filed by the window manager. This is what mudra does today and it stays: for reading a flood, a column per page is the point. It asks the WM for workspaces and widths (a *capability*, not a dependency: without a WM it degrades to plain windows).
+- **integrated** — one window holding the pages as tabs, like an ordinary browser. For the long tail: checking three things, comparing two pages, keeping one open while scrolling another.
 
-The console is the main window in both modes. Hints decide where a link lands, and each destination
-has a foreground and a background form:
+A window records no mode: its shape is its tab list, and a window holding the console page is the main window. The destination of a followed link is the key, not a property of the window you were looking at —
 
-    hint          open in place                    (today's `hint`)
-    hintTab       open as a tab in the main window
-    hintTabBg     ... in the background
-    hintSwarm     open as its own window, focused  (today's `hintNew`)
-    hintSwarmBg   ... in the background
+    s       follow a link here
+    S       ... in a new tab of this window
+    Alt+s   ... in a window of its own
 
-## One process
+— and `o` / `O` / `Alt+o` are the omnibar's answer to the same three. Background forms (`Alt+Shift`…) are not bound; the tab verb already takes a `background` flag and no key presses it. The whole key table, and the keys deliberately left free, are in `docs/ADR-0006-strip-and-rail.md`.
 
-`skiffd` is the process: store, tag forest, recall index, extension bus, and the CEF browser process
-that renders every window. The main window is one of its windows — a face, not a host. `skiff` is the
-CLI and talks to it over a local socket. Why the windows are not a separate service is
-`docs/ADR-0002-one-process.md`; the alternative puts back the exact boundary that made mudra fragile.
+## One process per thing
+
+`skiffd` is one binary with two processes, each the only owner of one thing:
+
+- `skiffd run` — the daemon. It opens the store, binds `$XDG_RUNTIME_DIR/skiffd.sock`, and answers the verbs the CLI, the console and the windows speak. It never boots a renderer, and nothing about it needs a screen.
+- `skiffd browse` — the browser process. It boots CEF, owns the profile, and **every window of the session is a window of it**: one profile means one cookie jar, so two windows see the same logins. It opens no store — pages are rows it reaches over the daemon's socket, exactly as the CLI does.
+
+The console is not a third thing. It is a tab (`skiff://panel/`) among the others, so closing it kills nothing: not the store, not the other windows, not the keys.
+
+**Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With no url it is the browser as you left it: the last session restored into one window when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/window_open`) down that lease.
+
+`skiffd check`, `save`, `md` and `collect` never create a window. Why the windows live in one process of their own — and why a window per process was built and then given up — is `docs/ADR-0002-one-process.md`.
 
 ## Documents
 
 - `PLAN.md` — the ledger: what is done, what is open, what "done" means for each item.
 - `docs/ADR-0001-own-the-renderer.md` — CEF in-process, and what it costs.
-- `docs/ADR-0002-one-process.md` — why the daemon is the process and the main window is not the service.
-- `docs/ADR-0003-window-modes.md` — swarm / integrated / mixed, and the hint matrix.
-- `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one
-  handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP
-  notifies, the store carries standing policy).
+- `docs/ADR-0002-one-process.md` — the daemon owns the store, one browser process owns the windows, a window is a verb.
+- `docs/ADR-0003-window-modes.md` — swarm / integrated / mixed, and the hint destinations.
+- `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP notifies, the store carries standing policy).
+- `docs/ADR-0005-omnibar-keys.md` — why the omnibar is `o`, and why `a` is its other name.
+- `docs/ADR-0006-strip-and-rail.md` — the window as a strip of tabs, the strip as a rail, and the key table.
+- `docs/ADR-0007-offscreen-collect.md` — rendering a page with no window, and what a thumbnail costs.
+- `docs/ADR-0008-markdown-export.md` — the page as markdown.
+- `docs/ADR-0009-tiling-blocked.md` — a tab split into panes, and the geometry CEF will not give us.
+- `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 
 ## Status
 
-Pre-alpha: the documents above are the design; no code yet. The first slice is a copy of mudra's
-store, tag forest and console into this workspace, running on CEF with the window, keys and error
-page owned by `skiffd`. Data is copied, not migrated.
+Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is wasm served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.
+
+Not there yet: a tab split into panes (the geometry is blocked, ADR-0009, so `t` is unbound rather than opening pages nobody can see); the background forms of the hint destinations; a picture on the rail's hover (a chip names its page, and a thumbnail needs pixels a native window does not give us — ADR-0007's off-screen render is the path); and the window-manager half of swarm mode, where `wm.rs` can identify niri and place a column but nothing in the window path asks it yet. Data is copied from mudra, not migrated.

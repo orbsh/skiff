@@ -36,9 +36,8 @@ strip's model does not assume one view per tab forever.
 
 The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
 
-- width: the same as the scrollbar's — **one line**, 4 px (logical) by default, configurable;
-- the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right,
-  and both are that same width;
+- width: the same as the scrollbar's — **one line**, 4 px (logical) by default, sitting on the window's edge (`inset` 0); both numbers are configurable;
+- the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right, and both are that same width;
 - **one chip per page**, a solid block each, with a gap between them; the group is vertically centred.
   A tab that holds several tiles contributes one chip per tile, and the console gets its own chip like
   any other tab. One bar divided into bands was the first design and it was wrong: with several pages
@@ -49,7 +48,7 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
   hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
   frames;
-- the gap between chips is `width` by default — the same air the gutter already has from the window edge;
+- the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on the edge, so the gap is what separates one page from the next;
 - `length` is the group's **budget**, not a promise. More pages mean shorter chips, and below a floor
   (8 px) the group grows rather than truncating a chip or dropping one — the gap is never sacrificed,
   because a gap is the separation the whole model is built on;
@@ -80,19 +79,14 @@ Both the rail's chips and the scrollbar may be **rounded or square**, configured
 it. Separate chips are also why `corner` finally reads: it shapes each chip's two ends, where it used to
 shape only the bar's outermost ones.
 
-The numbers are config keys, in the `strip` group: `width` (4), `inset` (4), `length` (120), `corner`
-(`round` | `square`) — plus the gap, which is `width` and therefore not a key of its own. The first two
-and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width,
-the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and
-the scrollbar's length is whatever it is scrolling.
+The numbers are config keys, in the `strip` group: `width` (4), `inset` (0), `length` (120), `corner` (`round` | `square`) — plus the gap, which is `width` and therefore not a key of its own. The first two and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
 
 All four are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a
 browser has no business asking that: the same number must look the same on every screen. The one place the
 scale factor appears is the compositor's.
 
-`inset` exists because a strip glued to the window edge reads as a frame, not as a control: the bar sits
-in from the edge by the same amount as the scrollbar does on the other side.
+`inset` is how far the line stands off the window's edge, and it is 0 by default: the strip is a stack of chips rather than one bar, and a chip that reaches the edge reads as the boundary of the page it names — the same thing a scrollbar is at the right edge — where a chip held a few pixels off reads as an ornament hanging beside nothing. A frame is a border on every side of a rectangle; one line down one side, as tall as its own content, is a gauge. At `width` 4 an `inset` of 4 also spends as much width on air as on the line itself, and takes that width from the page on both sides. It stays a key for a reader who wants the air back.
 
 ## The scrollbar is the same strip
 
@@ -144,28 +138,57 @@ one supplies the colour.
 
 ## Keys
 
-Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a text field above all:
-while the focused element takes text, the page keeps every key in this table, `Alt` included. A `d`
-that scrolls the page someone is typing into is the bug that rule exists to stop. The page reports the
-fact through `/editable` (the injected `editable.js`), and the browser process reads a flag instead of
-asking, because a pre-key event cannot wait for a renderer.
+The table is mudra's whole set, not a subset of it: a reader who came from mudra should not have to learn a second keymap for something skiff still does. `app::shortcut(key, alt)` is that table — one pure function, `Option<Action>`, no match arms hidden in the key handler — and `tests/keys.rs` asserts every row of it without a display, which is the difference between "I bound it" and "it is bound".
 
 | key | meaning |
 | --- | --- |
-| `q` | the index page — focus the console's tab, or open it in this window |
+| `s` / `S` / `Alt+s` | hints: the three destinations below |
+| `o` / `O` / `Alt+o` | the omnibar, the same three |
+| `a` / `A` | the omnibar's other two names — mudra's pair, here and in a new tab |
+| `q` | the index page: the console's tab, opened in this window when it is not there |
 | `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
 | `Alt+k` / `Alt+j` | next / previous tab, wrapping |
-| `z` | close this tab; the last tab closes the window |
+| `x` / `c` | the same walk under mudra's names: previous / next tab |
+| `z` | close this page; only the last page in a window takes the window with it |
+| `e` / `E` | half a page up / a page up |
+| `d` / `D` / `SPC` | half a page down / a page down |
+| `j` / `k` | one line down / up |
+| `h` / `l` | one column left / right |
+| `g` / `G` | the top / the bottom |
+| `w` / `r` | back / forward in the page's own history |
+| `f` | reload |
+| `i` | the caret in the page's first field |
+| `m` | the page as markdown |
+| `y y` / `y t` | copy the address / the title; the second key has 1200 ms |
 
-The same modifier settles the four destinations a hint (or an omnibar entry) can have, without a mode
-switch:
+The plain key is the move a reader repeats and its shift form the one taken when skipping ahead, which is why `d` is half a page and `D` a whole one, and why `SPC` is page-down's second spelling — where a thumb already rests. The arithmetic is the page's (`scroll.js`): a keypress says *what* moved, never *how much*, because only the page knows its own line height and viewport.
+
+The same modifier settles the destination a hint (or an omnibar entry) has, without a mode switch — Shift is the same verb elsewhere in this window, Alt a window of its own:
 
 | | this tab | new tab, this window | swarm window |
 | --- | --- | --- | --- |
 | hint | `s` | `S` | `Alt+s` |
 | omnibar | `o` | `O` | `Alt+o` |
 
-Background variants (`Alt+Shift`… ) are not bound yet; the four cells above are the foreground four.
+Background variants (`Alt+Shift`… ) are not bound: the tab verb already takes a `background` flag, and no key presses it yet.
+
+Ctrl and Meta are never taken — a press carrying either is the page's or the compositor's, and the handler lets it through untouched. Alt is ours, because the strip needs keys no page may claim.
+
+Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a text field above all: while the focused element takes text, the page keeps every key in this table, `Alt` included, and while a hint or omnibar session is open it keeps them too. A `d` that scrolls the page someone is typing into is the bug that rule exists to stop. The page reports the fact through `/editable` (the injected `editable.js`), and the browser process reads a flag instead of asking, because a pre-key event cannot wait for a renderer.
+
+A key that carries no text — `Home`, `End`, the arrows, `Esc`, `Tab` — is not in the table at all: CEF reports it with character 0, so a row there would take every one of them on the way past, and what they do already (the browser's own scrolling, leaving a field, closing a find bar) is right.
+
+Seven keys name nothing skiff has, and each is unbound for a reason rather than by omission:
+
+| key | why not |
+| --- | --- |
+| `t` | mudra's tag prompt: tags are the console's, and `q` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
+| `P` | mudra's page list: the strip is that list |
+| `b` | password fill: no page-side fill exists in skiff yet |
+| `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
+| `:` | a command line: the omnibar is the address line (ADR-0005) |
+| `?` | the keymap panel: a surface nobody has drawn |
+| `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
 
 ## Consequences
 
