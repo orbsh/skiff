@@ -19,7 +19,26 @@
         glib gtk3 libdrm libgbm libxkbcommon libx11 libxcb libxcomposite libxdamage libxext
         libxfixes libxrandr libxrender libglvnd mesa nspr nss pango systemd
       ];
+
+      # Precompiled release artifacts staged in the nix store (`nix/build-prebuilt.sh` rewrites the
+      # two file URLs and hashes). The package below only lays out CEF and wraps the binary; it does
+      # not compile Rust inside a builder.
+      prebuilt = builtins.fromJSON (builtins.readFile ./nix/prebuilt.json);
+      skiffdSrc = pkgs.fetchurl {
+        name = "skiffd";
+        inherit (prebuilt.skiffd) url hash;
+      };
+      cefSrc = pkgs.fetchurl { inherit (prebuilt.cef) url hash; };
+      skiffVersion = "0.2.0";
+      skiff = pkgs.callPackage ./nix/package.nix {
+        inherit skiffdSrc cefSrc;
+        version = skiffVersion;
+      };
     in {
+      packages.${system} = {
+        skiff = skiff;
+        default = skiff;
+      };
       devShells.${system}.default = pkgs.mkShell {
         # lld is the wasm linker the console's trunk build needs; rustc ships no rust-lld here.
         packages = with pkgs; [ cargo rustc cmake ninja clang lld pkg-config rustfmt clippy ];

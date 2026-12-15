@@ -47,6 +47,10 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 
+## Build
+
+Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime library path) and `cargo build -p skiffd --features window` / `trunk build --release` for the console. A precompiled release package is built with `nix/build-prebuilt.sh` (release binary + CEF distribution published to the local mirror, `nix/prebuilt.json` rewritten) followed by `nix build .#skiff`: the package lays out CEF beside the binary and wraps `skiffd` with `CEF_PATH` and the runtime libraries, compiling nothing in nix.
+
 ## Status
 
 Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is wasm served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.

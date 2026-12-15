@@ -112,6 +112,6 @@
 
 ## P5 — 收尾
 
-- [ ] flake 打包：`libcef.so`、`locales/`、`icudtl.dat` 布局与校验；`WAYLAND_DISPLAY` 自动加 `--ozone-platform=wayland`
+- [x] flake 打包：预编译包 — 2026-12-15：`nix/build-prebuilt.sh` 构建 release 二进制并把二进制与 CEF 分发包 tar 放进 `~/pub/Assets/nixos`（`http://box.d/nixos/…`），写 `nix/prebuilt.json`（url + flat hash）；`nix/package.nix` 只做布局与 wrapper（不编译 Rust）：`libcef.so` + `locales/` + `icudtl.dat` + pak 等在 `$out/share/skiff/cef/158.0.7/cef_linux_x86_64`，wrapper 设置 `CEF_PATH` 和运行库 `LD_LIBRARY_PATH`。`nix build .#skiff` 实测产出 `result/bin/skiffd`（`CEF_PATH`/`LD_LIBRARY_PATH` 清空仍能 `window --help` 与 `check`；无 DISPLAY 时 CEF 正常报缺 X server）。Mod+grave 的启动器改为只认 release：优先 `result/bin/skiffd`，否则 `target/release/skiffd`，不再回退 debug。**未做**：`--ozone-platform=wayland`（ADR-0001 明确 CEF 需要 X11 Window，强制 wayland 反而没句柄）
 - [ ] systemd user 单元 `skiffd`，替代 `mudrad`
 - [ ] `docs/SCHEMA.md`、`docs/KEYS.md`、`docs/EXTENSIONS.md` 从 mudra 复制并去掉扩展段落
