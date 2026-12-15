@@ -70,10 +70,38 @@ impl Verbs {
     /// Dispatch one request. A malformed request is an answer too, never a transport failure.
     pub fn dispatch(&mut self, request: &str) -> String {
         let answer = match serde_json::from_str::<Value>(request) {
-            Ok(req) => self.answer(&req),
+            Ok(req) => {
+                let answer = self.answer(&req);
+                self.publish_delta();
+                answer
+            }
             Err(e) => json!({ "ok": false, "err": format!("bad request: {e}") }),
         };
         answer.to_string()
+    }
+
+    /// Turn this write's touched rows into one delta frame and hand it to every console window.
+    ///
+    /// Reads drain an empty set and send nothing. The frame travels the window lease the daemon
+    /// already keeps (`/delta`), so the console patches the rows that moved instead of re-reading
+    /// the whole list (`Initialize + Update`); the panel's own write answer is not the carrier
+    /// because writes also arrive from the browser process and the CLI, and all of them must reach
+    /// the console.
+    fn publish_delta(&mut self) {
+        let Some(inventory) = self.inventory.clone() else {
+            // No windows in this process: drain so the next frame in a windowed process starts clean.
+            let _ = self.store.take_touched();
+            return;
+        };
+        let exclude = self.exclusions();
+        match crate::delta::build(&mut self.store, &exclude) {
+            Ok(delta) if !delta.is_empty() => {
+                let frame = json!({ "verb": "/delta", "delta": delta.to_json() }).to_string();
+                inventory.broadcast_console(&frame);
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("delta: {e}"),
+        }
     }
 
     fn answer(&mut self, req: &Value) -> Value {
@@ -458,16 +486,26 @@ pub fn ctx_name(store: &SkiffStore) -> Result<String, String> {
 
 /// One live tag row per tag, in id order, plus parent → row indexes. Rows stay id-ordered (the tree's
 /// own `tag_children` sorts by rank and is deliberately not used: the console re-derives what it shows).
-type ForestRows = Vec<(skiff_store::TagKey, skiff_store::Tag)>;
-type KidMap = std::collections::HashMap<i64, Vec<usize>>;
+pub(crate) type ForestRows = Vec<(skiff_store::TagKey, skiff_store::Tag)>;
+pub(crate) type KidMap = std::collections::HashMap<i64, Vec<usize>>;
 
-fn forest_rows(store: &SkiffStore) -> Result<(ForestRows, KidMap), String> {
+pub(crate) fn forest_rows(store: &SkiffStore) -> Result<(ForestRows, KidMap), String> {
+    // One pass over the by_parent index: every tag is an entry under some parent. This replaces
+    // the all_keys + get_row loop one-for-one — measured the same (~70 ms debug on a 66-tag table,
+    // 52 of them soft-deleted): the Row part of a scan still does a point read per entry, so the
+    // index scan removes the sort, not the per-row fetch. A moved tag can leave an entry under
+    // its old parent, and the row is the truth: dedupe by id and keep the row's own `parent_id`.
+    let mut seen = std::collections::HashSet::new();
     let mut rows: ForestRows = Vec::new();
-    for k in skiff_store::all_keys(&store.tags).map_err(err)? {
-        if let Some(t) = store.tags.get_row(&k).map_err(err)?
-            && t.deleted == 0
-        {
-            rows.push((k, t));
+    for (_key, pk, row) in store
+        .tags
+        .scan::<skiff_store::ByTagParent>(&[])
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?
+    {
+        let Some(t) = row else { continue };
+        if t.deleted == 0 && seen.insert(pk.decoded.id) {
+            rows.push((pk.decoded, t));
         }
     }
     rows.sort_by_key(|(k, _)| k.id);
@@ -502,7 +540,7 @@ fn build_kid(rows: &ForestRows, by_parent: &KidMap, i: usize, prefix: &str) -> V
 }
 
 /// One root node — the wrapper `/forest` lists.
-fn build_root(rows: &ForestRows, by_parent: &KidMap, i: usize) -> Value {
+pub(crate) fn build_root(rows: &ForestRows, by_parent: &KidMap, i: usize) -> Value {
     let (k, t) = &rows[i];
     let children: Vec<Value> = by_parent
         .get(&(k.id as i64))
@@ -532,7 +570,7 @@ fn all_instances(
 }
 
 /// Is `url` under one of the exclusion prefixes?
-fn hidden_in<S: AsRef<str>>(exclude: &[S], url: &str) -> bool {
+pub(crate) fn hidden_in<S: AsRef<str>>(exclude: &[S], url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
     exclude.iter().any(|p| {
         let p = p.as_ref().trim().to_ascii_lowercase();
@@ -542,7 +580,7 @@ fn hidden_in<S: AsRef<str>>(exclude: &[S], url: &str) -> bool {
 
 /// The console's row. `title` falls back to the host: a page with no title is still recognisable by
 /// where it points, and an empty row is not.
-fn page_row(
+pub(crate) fn page_row(
     pk: PageKey,
     p: &Page,
     inst: &skiff_store::Instance,
@@ -933,8 +971,7 @@ impl Verbs {
     /// A digest is dismissed as a whole: the page and the pages it opened.
     fn brief_done(&mut self, req: &Value) -> Result<Value, String> {
         let page_id = req.get("page_id").and_then(Value::as_u64).unwrap_or(0);
-        let page = self
-            .store
+        self.store
             .pages
             .get_row(&PageKey { id: page_id })
             .map_err(err)?
@@ -942,15 +979,10 @@ impl Verbs {
         let ts = now_ms();
         let mut marked = 1u32;
         self.store.mark_done(page_id, ts).map_err(err)?;
-        for (k, p) in self
-            .store
-            .pages_of_instance(page.instance_id, false)
-            .map_err(err)?
-        {
-            if p.parent_id == page_id && p.deleted_at == 0 {
-                self.store.mark_done(k.id, ts).map_err(err)?;
-                marked += 1;
-            }
+        // Children of this page, by the parent index — not a walk over every page of the instance.
+        for (k, _) in self.store.page_children(page_id).map_err(err)? {
+            self.store.mark_done(k.id, ts).map_err(err)?;
+            marked += 1;
         }
         Ok(json!({ "page_id": page_id, "marked": marked }))
     }
@@ -1342,76 +1374,45 @@ impl Verbs {
         Ok(json!({ "page_id": k.id, "mode": format!("{mode:?}") }))
     }
 
-    /// A title (or a url) arriving for a page that is already a row. The browser knows the title
-    /// before it knows anything else, so this must work without a url: the row is found by target.
-    /// `observe` stays false -- a title is metadata, not a page-open.
+    /// A title arriving for a page that is already a row. The browser knows the title before it
+    /// knows anything else, so this must work without a url: the row is found by id. `observe` stays
+    /// false -- a title is metadata, not a page-open.
+    ///
+    /// The browser process knows the id from the `/page_open` answer it stored on the pane; a page
+    /// with no row (the console itself, `about:blank`) reports no id and this says nothing.
     fn page_title(&mut self, req: &Value) -> Result<Value, String> {
-        let inst = self.instance()?;
-        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("");
-        if target_id.is_empty() {
-            return Err("target_id required".into());
-        }
+        let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
+            return Ok(json!({ "skipped": "no page id" }));
+        };
         let title = req.get("title").and_then(Value::as_str).unwrap_or("");
-        let url = req.get("url").and_then(Value::as_str).unwrap_or("");
-        let existing = self
-            .store
-            .pages_of_instance(inst, false)
-            .map_err(err)?
-            .into_iter()
-            .find(|(_, p)| p.target_id == target_id);
-        match existing {
-            Some((k, row)) => {
-                let url = if url.is_empty() {
-                    row.url.clone()
-                } else {
-                    url.to_string()
-                };
-                if row.url != url || (!title.is_empty() && row.title != title) {
-                    let info = TargetInfo {
-                        target_id: target_id.to_string(),
-                        url,
-                        title: if title.is_empty() {
-                            row.title.clone()
-                        } else {
-                            title.to_string()
-                        },
-                        opener_id: String::new(),
-                    };
-                    self.store
-                        .upsert_target(inst, &info, now_ms(), false, None)
-                        .map_err(err)?;
-                }
-                Ok(json!({ "page_id": k.id }))
-            }
-            None => {
-                if url.is_empty() {
-                    return Ok(json!({ "skipped": "no row and no url" }));
-                }
-                let info = TargetInfo {
-                    target_id: target_id.to_string(),
-                    url: url.to_string(),
-                    title: title.to_string(),
-                    opener_id: String::new(),
-                };
-                let (k, _) = self
-                    .store
-                    .upsert_target(inst, &info, now_ms(), false, None)
-                    .map_err(err)?;
-                Ok(json!({ "page_id": k.id, "created": true }))
-            }
+        if title.is_empty() {
+            return Ok(json!({ "page_id": page_id, "skipped": "empty title" }));
         }
+        let Some(_) = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+        else {
+            return Ok(json!({ "skipped": "no row", "page_id": page_id }));
+        };
+        self.store
+            .set_page_title(page_id, title)
+            .map_err(err)?;
+        Ok(json!({ "page_id": page_id }))
     }
 
+    /// Close the row a browser just closed, by its id. The window reports the id it stored from
+    /// `/page_open`; closing the console tab has no row and is a no-op here.
     fn page_close(&mut self, req: &Value) -> Result<Value, String> {
-        let inst = self.instance()?;
-        let target_id = req.get("target_id").and_then(Value::as_str).unwrap_or("");
-        if target_id.is_empty() {
-            return Err("target_id required".into());
-        }
-        let moved = self
+        let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
+            return Ok(json!({ "skipped": "no page id" }));
+        };
+        let closed = self
             .store
-            .close_target(inst, target_id, now_ms())
-            .map_err(err)?;
-        Ok(json!({ "closed": moved }))
+            .close_page(&PageKey { id: page_id }, now_ms())
+            .map_err(err)?
+            .is_some();
+        Ok(json!({ "page_id": page_id, "closed": closed }))
     }
 }

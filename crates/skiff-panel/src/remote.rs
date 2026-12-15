@@ -24,15 +24,19 @@ use wasm_bindgen_futures::JsFuture;
 use crate::http::{PageInfo, TagNode};
 
 /// One push frame's content: the rows a store write moved.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub struct Delta {
     /// Page rows to insert or replace, keyed by `id`.
+    #[serde(default)]
     pub pages: Vec<PageInfo>,
     /// Page ids that left the list.
+    #[serde(default)]
     pub gone: Vec<u64>,
     /// Root subtrees to replace (or insert) by `id`.
+    #[serde(default)]
     pub roots: Vec<TagNode>,
     /// Roots that left the forest (a deleted tag, or a broken chain).
+    #[serde(default)]
     pub roots_gone: Vec<u32>,
 }
 
@@ -47,7 +51,18 @@ extern "C" {
 }
 
 /// Verbs that only read. Everything else is a write, and a write is followed by a resync.
-const READ_VERBS: &[&str] = &["/config", "/forest", "/ctx_pages", "status", "pages"];
+const READ_VERBS: &[&str] = &[
+    "/config",
+    "/forest",
+    "/ctx_pages",
+    "status",
+    "pages",
+    // Not store verbs at all: the console publishing its surfaces, and the chrome being told to redraw.
+    "/sections",
+    "/chrome_changed",
+    // Who is on screen: the browser process answers it, no store involved.
+    "/active_page",
+];
 
 /// The link. Rc/RefCell by construction: wasm is main-thread only, no atomics.
 pub struct Link {
@@ -55,6 +70,9 @@ pub struct Link {
     resync_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     config_listeners: Listeners<serde_json::Map<String, Value>>,
     open_listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    /// The config as this page last saw it. A write is followed by a re-read, and only the keys that
+    /// moved are handed to the listeners.
+    last_config: RefCell<Option<serde_json::Map<String, Value>>>,
 }
 
 impl Link {
@@ -66,6 +84,7 @@ impl Link {
             resync_listeners: RefCell::new(Vec::new()),
             config_listeners: RefCell::new(Vec::new()),
             open_listeners: RefCell::new(Vec::new()),
+            last_config: RefCell::new(None),
         })
     }
 
@@ -82,10 +101,73 @@ impl Link {
         self.resync_listeners.borrow_mut().push(Box::new(f));
     }
 
-    /// Fire the resync listeners: a write landed, so every surface re-reads what it draws.
+    /// Fire the resync listeners: every surface re-reads what it draws.
     pub fn resynced(&self) {
         for l in self.resync_listeners.borrow().iter() {
             l();
+        }
+    }
+
+    /// Run the delta listeners over one frame the daemon pushed.
+    pub fn delivered(&self, delta: Delta) {
+        for l in self.delta_listeners.borrow().iter() {
+            l(delta.clone());
+        }
+    }
+
+    /// A write landed and this page knows only that something moved (the rows themselves arrive as
+    /// the daemon's delta frame): fire the listeners with an empty frame so the surfaces that are
+    /// not tree rows — hook, adblock, extractor, setting — read again, and the tree patch no-ops.
+    pub fn touched(&self) {
+        self.delivered(Delta::default());
+    }
+
+    /// Re-read `/config` and hand the listeners the keys that moved. `true` when something moved —
+    /// the only moment the chrome in other tabs has to be told to re-read its numbers.
+    ///
+    /// Nothing pushes config in skiff — one process, and the writer is the notifier — so the listeners
+    /// used to exist and never fire: a setting written on the `SETTING` surface left every consumer of
+    /// it (the theme, the indent, the strip's own numbers) drawing the value it had at load, for the
+    /// rest of the page's life. The diff is why a push still looks like a push, and why a key that did
+    /// not move is not repainted.
+    pub async fn refresh_config(self: &Rc<Self>) -> bool {
+        let Ok(answer) = self.request("/config", Value::Null).await else {
+            return false;
+        };
+        let Some(next) = answer.get("config").and_then(|c| c.as_object()).cloned() else {
+            return false;
+        };
+        let changed: serde_json::Map<String, Value> = {
+            let last = self.last_config.borrow();
+            match last.as_ref() {
+                // A baseline, not a change: the page read `/config` on load and `remember_config`
+                // stored it; reaching None here means nothing was read yet.
+                None => {
+                    drop(last);
+                    *self.last_config.borrow_mut() = Some(next);
+                    return false;
+                }
+                Some(last) => next
+                    .iter()
+                    .filter(|(key, value)| last.get(*key) != Some(*value))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            }
+        };
+        *self.last_config.borrow_mut() = Some(next);
+        if changed.is_empty() {
+            return false;
+        }
+        for l in self.config_listeners.borrow().iter() {
+            l(changed.clone());
+        }
+        true
+    }
+
+    /// Keep what a `/config` read answered, so the next write's diff is against the loaded values.
+    fn remember_config(&self, answer: &Value) {
+        if let Some(next) = answer.get("config").and_then(|c| c.as_object()) {
+            *self.last_config.borrow_mut() = Some(next.clone());
         }
     }
 
@@ -140,22 +222,37 @@ pub fn set_link(link: Rc<Link>) {
 
 /// A verb, sent over the page's link. `Err` carries the verb's own error text — `{"ok":false,"err":…}`
 /// is not a transport failure and must read like the failure the CLI prints.
+///
+/// A write moves rows the daemon reports in one delta frame (the `/delta` frame it pushes down the
+/// window lease, applied by `__skiff_delta`): the page does not re-read the tree or the page list.
+/// What is left here is what a delta does not carry — the tick that wakes the views which are not
+/// tree rows, and the config re-read that turns a setting into the pixels it draws.
 pub async fn call(verb: &str, args: Value) -> Result<Value, String> {
-    let Some(link) = LINK.with(|c| c.borrow().clone()) else {
-        return Err(format!("{verb}: link down"));
-    };
+    let link = link()?;
     let v = link.request(verb, args).await?;
     if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
-        // Reads leave the store where it was; anything else moved it. Nothing pushes deltas yet, so a
-        // write is followed by a re-read -- one round trip against a view that quietly disagrees with
-        // the store.
+        if verb == "/config" {
+            link.remember_config(&v);
+        }
         if !READ_VERBS.contains(&verb) {
-            link.resynced();
+            link.touched();
+            // A write can also move a setting, and a setting is drawn (the theme, the indent, the
+            // strip's own numbers). Re-reading the config here is what makes a change reach the screen
+            // without a reload; the chrome in the other tabs is only told when a key actually moved.
+            if link.refresh_config().await {
+                let _ = link.request("/chrome_changed", Value::Null).await;
+            }
         }
         return Ok(v);
     }
     let err = v.get("err").and_then(|x| x.as_str()).unwrap_or("unknown").to_string();
     Err(format!("{verb}: {err}"))
+}
+
+/// The page's link, or why there is none.
+fn link() -> Result<Rc<Link>, String> {
+    LINK.with(|c| c.borrow().clone())
+        .ok_or_else(|| "link down".to_string())
 }
 
 /// A JS error as text (no Display on the web-sys error types).

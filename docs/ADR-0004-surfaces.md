@@ -42,6 +42,13 @@ so there is one table and two carriers:
 Same verbs, same payloads, one dispatch. HTTP is a convenience for foreign callers, never the console's
 road, and never on a critical path inside the daemon.
 
+**Landed 2026-12-15 — the delta frame travels the window lease.** A write moves rows the store marks in
+`take_touched`; `skiffd` shapes them (`delta.rs`) into the `/ctx_pages` and `/forest` shapes and pushes
+one `/delta` frame down every console window's lease, wherever the write came from — console, CLI, or
+the browser process's own `/page_open`. The browser process hands the frame to each console page
+(`__skiff_delta`), and the panel patches by id instead of re-reading either list: "initialize once, then
+minimal updates" (Fractal's Initialize + Update), not a full re-pull after every write.
+
 **Landed 2026-12-15 — the socket also carries windows, because the store has one writer.** A window
 process is a client: `skiffd run` owns the fjall store, and `skiffd window` reaches it only through this
 socket (`crates/skiffd/src/client.rs` — one line out, one line back for a verb; one kept connection for

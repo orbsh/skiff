@@ -123,9 +123,20 @@ impl Window {
         assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
     }
 
-    /// The next frame the daemon pushed. Skips nothing: a frame is the only thing that arrives
-    /// unprompted, so the first line read is the answer this test is waiting for.
+    /// The next frame the daemon pushed to this window, skipping the delta frames every write
+    /// broadcasts to a console window. Tests that are about the click frames (`/focus_page`,
+    /// `/window_open`) ask for *that* frame; the delta stream has its own test.
     fn frame(&mut self) -> Value {
+        loop {
+            let frame = read(&mut self.reader);
+            if frame.get("verb") != Some(&json!("/delta")) {
+                return frame;
+            }
+        }
+    }
+
+    /// The next frame as it arrives, delta frames included.
+    fn raw_frame(&mut self) -> Value {
         read(&mut self.reader)
     }
 }
@@ -231,6 +242,31 @@ fn a_closed_row_is_reopened_in_a_window() {
     assert_eq!(frame["verb"], json!("/window_open"));
     assert_eq!(frame["page_id"], json!(page));
     assert_eq!(frame["url"], json!("https://example.org/three"));
+}
+
+#[test]
+fn a_write_pushes_a_delta_of_the_rows_it_moved() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 7);
+    window.report(&[], true);
+
+    // A write anywhere — here the CLI's own call — reaches a console window as a delta: the new row
+    // arrives as one page, never as a re-read of the whole list.
+    let page = filed(&daemon, "https://example.org/delta");
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/delta"), "{frame}");
+    assert_eq!(frame["delta"]["gone"], json!([]), "{frame}");
+    let rows = frame["delta"]["pages"].as_array().expect("pages");
+    assert_eq!(rows.len(), 1, "{frame}");
+    assert_eq!(rows[0]["id"], json!(page));
+
+    // Delete: the row leaves as one `gone` id.
+    let answer = daemon.call(json!({"verb": "/delete", "page_id": page}));
+    assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/delta"), "{frame}");
+    assert_eq!(frame["delta"]["gone"], json!([page]), "{frame}");
+    assert_eq!(frame["delta"]["pages"], json!([]), "{frame}");
 }
 
 #[test]

@@ -76,6 +76,20 @@ type Roots = Arc<Vec<TagNode>>;
 type IdMap = Arc<HashMap<u32, std::sync::Arc<TagNode>>>;
 type Leaves = Arc<Vec<(u32, String)>>;
 
+/// One `/ctx_pages` read into the list's signals. A free function because two closures share it: the
+/// ordinary `do_pages` pull and the `reload_pages` callback a failed local change falls back to.
+fn fetch_pages(q: String, set_hidden: WriteSignal<Option<u32>>, set_pages: WriteSignal<Pages>) {
+    spawn_local(async move {
+        match http::pages(&q).await {
+            Ok(r) => {
+                set_hidden.set(r.hidden);
+                set_pages.update(|p| *p = Arc::new(r.pages.into_iter().map(Arc::new).collect()))
+            }
+            Err(e) => web_sys::console::warn_1(&format!("pages: {e}").into()),
+        }
+    });
+}
+
 /// One turn of the event loop, long enough for a DOM change to be laid out before it is measured.
 async fn turn() {
     let p = js_sys::Promise::new(&mut |resolve, _reject| {
@@ -470,8 +484,9 @@ struct RowCtx {
     /// a deep child while its ancestors stay untouched, and a captured `kids`
     /// list would leave that child showing the state it had at build time.
     tree: ReadSignal<Vec<Node>>,
-    /// The page this console last activated (a click on its row): the only
-    /// "current page" mark the list has, and the feedback a click makes.
+    /// The page the reader is looking at, as the browser process reports it: the visible pane of a
+    /// window, across all windows (see `__skiff_set_active`). Not a press on a row — clicking changes
+    /// it only by making the browser show that page, and a switch elsewhere moves it too.
     active: RwSignal<Option<u64>>,
     ui: crate::uistate::UiState,
     /// A row's capsules name themselves by the leaf, or by the whole path when
@@ -696,6 +711,36 @@ pub fn App() -> impl IntoView {
         keys.forget(); // one page, one listener
     }
 
+    // The console never navigates (ADR-0006): a link inside it opens a tab beside it. The browser
+    // process already moves `s`/`S`/`o`/`O` off this page for the same reason; this is the other way a
+    // page can leave itself, and it is the panel's own DOM, so the panel is where it is caught.
+    {
+        use wasm_bindgen::JsCast;
+        let guard = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+            let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+                return;
+            };
+            let Some(anchor) = target.closest("a[href]").ok().flatten() else {
+                return;
+            };
+            let Some(href) = anchor.get_attribute("href") else {
+                return;
+            };
+            if !(href.starts_with("http://") || href.starts_with("https://")) {
+                return;
+            }
+            e.prevent_default();
+            e.stop_propagation();
+            spawn_local(async move {
+                let _ = crate::remote::call("/tab_open", serde_json::json!({ "url": href })).await;
+            });
+        });
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let _ = doc.add_event_listener_with_callback("click", guard.as_ref().unchecked_ref());
+        }
+        guard.forget(); // one page, one listener
+    }
+
     // The console's surfaces, published to the rail: name, colour, and the one that is current.
     // Seven bands need seven colours, and they are the console's own identity, so they are declared
     // here rather than guessed at by the rail.
@@ -732,6 +777,20 @@ pub fn App() -> impl IntoView {
                 on_pick.forget(); // one page, one handler
 
                 let view_now = view;
+                // The same list goes to the browser process, because the rail is drawn in **every** tab:
+                // a rail painted in another renderer cannot read this page's globals, so the surfaces
+                // have to travel. `/sections` is a read — it moves no store — and the browser process
+                // keeps the copy and hands it back inside `/rail_state`.
+                let publish = move |current: String| {
+                    let parts: Vec<serde_json::Value> = BANDS
+                        .iter()
+                        .map(|(name, colour)| serde_json::json!({ "name": name, "colour": colour }))
+                        .collect();
+                    let body = serde_json::json!({ "sections": parts, "view": current });
+                    spawn_local(async move {
+                        let _ = crate::remote::call("/sections", body).await;
+                    });
+                };
                 Effect::new(move |_| {
                     let current = view_now.get();
                     let Some(win) = web_sys::window() else { return };
@@ -747,6 +806,7 @@ pub fn App() -> impl IntoView {
                             let _ = poke.call0(&wasm_bindgen::JsValue::NULL);
                         }
                     }
+                    publish(current);
                 });
             }
         }
@@ -771,18 +831,7 @@ pub fn App() -> impl IntoView {
             });
         }
     };
-    let do_pages = move || {
-        let q = qrun.get_untracked();
-        spawn_local(async move {
-            match http::pages(&q).await {
-                Ok(r) => {
-                    set_hidden.set(r.hidden);
-                    set_pages.update(|p| *p = Arc::new(r.pages.into_iter().map(Arc::new).collect()))
-                }
-                Err(e) => web_sys::console::warn_1(&format!("pages: {e}").into()),
-            }
-        });
-    };
+    let do_pages = move || fetch_pages(qrun.get_untracked(), set_hidden, set_pages);
     do_forest(());
 
     // the first pull, and every Enter afterwards: the effect watches the
@@ -804,11 +853,17 @@ pub fn App() -> impl IntoView {
     // frame. The only unshaped change left is the header's `current` context,
     // and that one costs a /forest pull — never a page pull.
     let patch_pages = move |rows: Vec<PageInfo>, gone: Vec<u64>| {
+        // A committed query narrows the list server-side (the store's
+        // recall); a row already in the list is refreshed by id, a gone id
+        // leaves by id, and a brand-new row is not guessed into a filtered
+        // list — membership is the list fetch's answer (on the next Enter).
+        let filtered = !qrun.get_untracked().is_empty();
         let mut list: Vec<Arc<PageInfo>> = (*pages.get_untracked()).clone();
         for row in rows {
             match list.iter_mut().find(|p| p.id == row.id) {
                 Some(slot) => *slot = Arc::new(row),
-                None => list.push(Arc::new(row)),
+                None if !filtered => list.push(Arc::new(row)),
+                None => {}
             }
         }
         if !gone.is_empty() {
@@ -838,15 +893,11 @@ pub fn App() -> impl IntoView {
         set_leaves.update(|l| *l = Arc::new(plain));
     };
     link.on_delta(move |d: remote::Delta| {
+        // Rows move by id, in both list modes: an update never re-pulls the
+        // list. Inside a committed query a new row is not guessed in (the
+        // filter's answer comes with the next list fetch).
         if !d.pages.is_empty() || !d.gone.is_empty() {
-            // a committed query narrows the list server-side (the store's
-            // recall); patching around it would add rows the query excluded,
-            // so that mode re-reads — the one case where a pull is honest
-            if qrun.get_untracked().is_empty() {
-                patch_pages(d.pages, d.gone);
-            } else {
-                do_pages();
-            }
+            patch_pages(d.pages, d.gone);
         }
         if !d.roots.is_empty() || !d.roots_gone.is_empty() {
             patch_roots(d.roots, d.roots_gone);
@@ -866,6 +917,14 @@ pub fn App() -> impl IntoView {
     let row_leaf = RwSignal::new(true);
     link.on_config(move |patch| {
         http::apply_theme_push(&patch);
+        // Every setting this page draws from, not only the two tag paths: a key the panel reads at load
+        // and never again is a key that looks like it did not save.
+        if let Some(v) = patch.get("thumbnails").and_then(|v| v.as_bool()) {
+            set_thumbnails.set(v);
+        }
+        if let Some(v) = patch.get("indent").and_then(|v| v.as_f64()) {
+            set_indent.set(v);
+        }
         if let Some(v) = patch.get("consoleTagPath") {
             chip_leaf.set(!http::wants_full_path(Some(v)));
         }
@@ -1167,6 +1226,49 @@ pub fn App() -> impl IntoView {
     };
 
     let active = RwSignal::new(None::<u64>);
+    // The browser process owns the answer to "which page is on screen" (it owns every window) and
+    // pushes it here on every move: tab switch, focus pane, load, window activation. This is the one
+    // consumer, so the call is a plain global like `__skiff_set_view`.
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            let on_active = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(
+                move |value: wasm_bindgen::JsValue| {
+                    let id = value.as_f64().unwrap_or(0.0) as u64;
+                    active.set((id != 0).then_some(id));
+                },
+            );
+            let _ = js_sys::Reflect::set(&win, &"__skiff_set_active".into(), on_active.as_ref());
+            on_active.forget(); // one page, one handler
+
+            // The daemon's delta frames: rows a write moved, applied by id. Registered before any
+            // write can land; the handler in App patches the list and the forest.
+            let link_delta = Rc::clone(&link);
+            let on_delta = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(
+                move |value: wasm_bindgen::JsValue| {
+                    let text = js_sys::JSON::stringify(&value)
+                        .ok()
+                        .and_then(|s| s.as_string())
+                        .unwrap_or_default();
+                    if let Ok(d) = serde_json::from_str::<remote::Delta>(&text) {
+                        link_delta.delivered(d);
+                    }
+                },
+            );
+            let _ =
+                js_sys::Reflect::set(&win, &"__skiff_delta".into(), on_delta.as_ref());
+            on_delta.forget(); // one page, one handler
+        }
+        // Read once on load: a push that landed before this script ran has no listener yet.
+        spawn_local(async move {
+            if let Ok(v) = crate::remote::call("/active_page", serde_json::Value::Null).await {
+                let id = v.get("page_id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if id != 0 {
+                    active.set(Some(id));
+                }
+            }
+        });
+    }
     let cx = RowCtx {
         row_leaf,
         collapsed: set_collapsed,
@@ -2041,8 +2143,8 @@ fn page_node(nd: Node, cx: RowCtx, depth: usize) -> AnyView {
     let page_id = p.id;
     let cur_tags = std::sync::Arc::new(p.tag_ids.clone());
     let page = (*p).clone();
-    // the row wears `on` once the console has activated it; `closed` dims it,
-    // and both can be true (a closed row is still the one you clicked)
+    // The row wears `on` while its page is what the reader is looking at (the browser process's
+    // active page, pushed through `__skiff_set_active`). `closed` dims it.
     let active = cx.active;
     let node_cls = move || {
         let mut s = String::from("node");
@@ -2077,6 +2179,8 @@ fn page_node(nd: Node, cx: RowCtx, depth: usize) -> AnyView {
             disabled=pinned_now
             on:click={move |e: leptos::ev::MouseEvent| {
                 e.stop_propagation();
+                // The store's answer is followed by the daemon's delta frame (`__skiff_delta`):
+                // the row this removes leaves the list as one `gone` id, not as a re-read.
                 let path = state_path;
                 let body = serde_json::json!({"page_id": page_id});
                 spawn_local(async move {
@@ -2191,14 +2295,10 @@ fn page_node(nd: Node, cx: RowCtx, depth: usize) -> AnyView {
     let open_path = if closed { "/reopen" } else { "/focus_page" };
     let act: Arc<dyn Fn() + Send + Sync> = {
         Arc::new(move || {
+            // Acting makes the browser show the page; the active mark follows from that, not from
+            // the press (a verb that refuses leaves the previous active page alone).
             spawn_local(async move {
-                // only a press that landed may light the row: `/reopen` can refuse
-                // (the page is gone, its instance is down) and a row painted active
-                // while nothing opened is a lie the reader cannot undo
-                match http::verb(open_path, serde_json::json!({"page_id": page_id})).await {
-                    Ok(_) => active.set(Some(page_id)),
-                    Err(_) => active.set(None),
-                }
+                let _ = http::verb(open_path, serde_json::json!({"page_id": page_id})).await;
             });
         })
     };

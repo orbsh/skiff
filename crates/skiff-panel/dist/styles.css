@@ -269,10 +269,11 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    selector stays because a row's colour still must not leak into its own tags.) */
 .node.closed > .ncard .link { color: var(--muted); }
 
-/* The row you pressed reads as active by colour alone — the page's own blue,
-   not an extra highlight: no bar, no background, nothing that competes with the
-   list. `:not(.closed)` is the whole point: a closed page stays muted even when
-   it is the row you pressed, or a dead row would wear a live row's colour. */
+/* The page the reader is looking at wears the console's own selection mark: the chip colour
+   behind the row and a 2px amber edge on its left. It is the browser process's active page, not
+   the row last pressed — the rail, the tab, and this entry are one fact seen in three places.
+   `:not(.closed)` keeps a dead row from wearing a live page's card. */
+.node.on:not(.closed) > .ncard { background: var(--chip); box-shadow: inset 2px 0 0 var(--on); border-radius: 6px; }
 .node.on:not(.closed) > .ncard .link { color: var(--sel); }
 /* tags stay on the link's line; more capsules than fit scroll sideways */
 /* ONE pill for the whole row, not a pill per tag: this strip is a single control

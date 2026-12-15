@@ -175,6 +175,29 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::page_colour(browser, colour);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // The console reporting what it can be: its surfaces and the current one. Published rather than
+        // known here, because the console is the only thing that names its own surfaces — and published
+        // rather than read off the page, because the rail is drawn in *every* tab.
+        "/sections" => {
+            let sections = value.get("sections")?.as_array()?.clone();
+            let view = value.get("view").and_then(serde_json::Value::as_str).unwrap_or("");
+            crate::app::set_sections(browser, sections, view);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // The page the reader is looking at, across every window: the console asks once when its
+        // panel loads, and gets later moves pushed through `__skiff_set_active`.
+        "/active_page" => Some(crate::app::active_page()),
+        // The rows a write burst moved, pushed down the window lease by the daemon.
+        "/delta" => {
+            let delta = value.get("delta")?.clone();
+            crate::app::delta(delta);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A write moved the config, and the chrome is drawn from it: every tab re-reads its numbers.
+        "/chrome_changed" => {
+            crate::app::chrome_changed();
+            Some(r#"{"ok":true}"#.to_string())
+        }
         _ => None,
     }
 }

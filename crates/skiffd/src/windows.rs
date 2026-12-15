@@ -164,6 +164,23 @@ impl Inventory {
         }
     }
 
+    /// Send a frame to every registered window that holds a console tab.
+    ///
+    /// A delta belongs to the console, and there may be more than one console window; a failed
+    /// delivery drops that registration (see [`deliver`](Self::deliver)) without touching the rest.
+    pub fn broadcast_console(&self, request: &str) {
+        let ids: Vec<String> = self
+            .lock()
+            .windows
+            .iter()
+            .filter(|w| w.info.console)
+            .map(|w| w.info.id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.deliver(&id, request);
+        }
+    }
+
     /// What to do with `page_id`. `url` is the row's address, used only when nobody holds it.
     pub fn decide(&self, page_id: u64, url: &str) -> Decision {
         decide(&self.windows(), page_id, url)

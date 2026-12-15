@@ -92,8 +92,8 @@ fn a_clean_quit_restores_the_pages_that_were_on_screen() {
     );
 
     // What a window does on its way out: every row it held is closed, so the store says nothing is open.
-    for target in ["w1", "w2"] {
-        call(&mut verbs, json!({ "verb": "/page_close", "target_id": target }));
+    for id in [one, two] {
+        call(&mut verbs, json!({ "verb": "/page_close", "page_id": id }));
     }
 
     assert_eq!(

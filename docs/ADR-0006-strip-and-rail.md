@@ -22,7 +22,12 @@ things follow, and both are the point:
 
 The console's `PAGE` view keeps showing **every row**, not only the open ones. It is the archive with a
 marker on what happens to be open; hiding closed rows would make it a task switcher, which is not what
-it is for.
+it is for. One row is the active page — the visible pane of the focused window, in either window mode —
+and it wears the console's selection mark (chip colour + amber edge), not a row someone pressed: the
+browser process owns every window, so it answers the question directly and pushes `__skiff_set_active`
+to every console page (a console loaded later reads `/active_page`). Switching to the console tab does
+not clear the mark: the index is read *from* the console while the page it names was the last one on
+screen.
 
 Pages opened from the console or a hint land in the strip, the console included. **Swarm windows are the
 exception**: one page, one window, no strip (ADR-0003's tiling is why it exists). A swarm page still

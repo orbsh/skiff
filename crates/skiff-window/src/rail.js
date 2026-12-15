@@ -107,8 +107,25 @@
   }
 
   // One chip per page: a tab with n panes is n pages, a tab with one pane is the tab. Sections are not
-  // chips — they are the colour of the inside of the console's chip, and only the page you are looking at
-  // can be asked what its surfaces are.
+  // chips — they are the colour of the inside of the console's chip.
+  //
+  // The interior is drawn in **every** tab's rail, not only the console's own: the console publishes its
+  // list to the browser process, which hands it back inside `/rail_state`, so the copy is the same
+  // wherever the strip is drawn. A chip whose page holds several surfaces has to read as several colours
+  // even while another tab is on screen — that is the whole reason the chip is subdivided.
+  function sections_of(tab) {
+    if (Array.isArray(tab.sections) && tab.sections.length > 1) return tab.sections
+    // Before the report has landed, the console's own page still has the list in its own global.
+    if (
+      tab.active &&
+      Array.isArray(window.__skiff_sections) &&
+      window.__skiff_sections.length > 1
+    ) {
+      return window.__skiff_sections
+    }
+    return null
+  }
+
   function chips_of(tabs) {
     const chips = []
     for (const tab of tabs) {
@@ -122,47 +139,48 @@
             colour: pane.colour || FALLBACK,
             active: !!pane.active,
             sections: null,
+            view: '',
           })
         }
         continue
       }
-      const sections =
-        tab.active && Array.isArray(window.__skiff_sections) && window.__skiff_sections.length > 1
-          ? window.__skiff_sections
-          : null
       chips.push({
         index: tab.index,
         pane: null,
         title: tab.title || '',
         colour: tab.colour || FALLBACK,
         active: !!tab.active,
-        sections,
+        sections: sections_of(tab),
+        view: tab.view || (tab.active ? window.__skiff_view || '' : ''),
       })
     }
     return chips
   }
 
   // A page's surfaces, inside its own chip: the chip stays one object, its interior carries the section
-  // colours. Only the current surface is at full strength.
-  function subdivide(chip, parts) {
+  // colours. The division is never dropped — an index that shows one colour is an index you cannot tell
+  // from an ordinary page. What strength says is only which surface is current, and only while this tab
+  // is the one on screen: an inactive chip is dimmed as a whole by its own opacity, and its parts keep
+  // their colours so the interior still reads.
+  function subdivide(chip, parts, view, active) {
     chip.style.display = 'flex'
     chip.style.flexDirection = 'column'
     chip.style.overflow = 'hidden'
-    const current = window.__skiff_view
     for (const part of parts) {
-      const active = part.name === current
+      const current = part.name === view
+      const strength = active && !current ? 0.5 : 1
       const sub = document.createElement('div')
       sub.className = '__skiff_chip_part'
       sub.style.cssText =
         `flex:1 1 0;min-height:0;background:${part.colour || FALLBACK};` +
-        `opacity:${active ? 1 : 0.5};transition:opacity 120ms ease`
+        `opacity:${strength};transition:opacity 120ms ease`
       // The name, lowercase: a chip is too thin to show anything else.
       sub.title = String(part.name).toLowerCase()
       sub.addEventListener('mouseenter', () => {
         sub.style.opacity = '1'
       })
       sub.addEventListener('mouseleave', () => {
-        sub.style.opacity = active ? '1' : '0.5'
+        sub.style.opacity = strength
       })
       sub.addEventListener('mousedown', (event) => {
         event.preventDefault()
@@ -210,7 +228,7 @@
         if (chip.pane !== null) request.pane = chip.pane
         ask(request)
       })
-      if (chip.sections) subdivide(el, chip.sections)
+      if (chip.sections) subdivide(el, chip.sections, chip.view, chip.active)
       group.appendChild(el)
     }
   }

@@ -5,7 +5,9 @@
 //! a key can be moved and checked without a display, which is the difference between "I bound it" and
 //! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
 //! is what was wrong.
-use skiff_window::app::{Action, Move, Yank, closes_window, session, shortcut, take, yank};
+use skiff_window::app::{
+    Action, Move, Yank, closable, closes_window, session, shortcut, take, yank,
+};
 
 #[test]
 fn q_is_the_index_page_and_alt_q_is_its_menu() {
@@ -145,6 +147,28 @@ fn z_closes_a_tab_and_only_the_last_tab_takes_its_window() {
     // A strip with nothing in it is not a window worth keeping: it cannot be read, and the process would
     // hold a window no key could reach.
     assert!(closes_window(0));
+}
+
+#[test]
+fn the_console_is_never_closed() {
+    // The index is the window's floor: an integrated window always holds it, so `z` can empty the pages
+    // out of a window but never the window out of its console.
+    assert!(!closable("skiff://panel/"));
+    assert!(!closable("skiff://panel/?surface=tag"));
+    assert!(closable("https://example.org"));
+    assert!(closable("about:blank"));
+}
+
+#[test]
+fn a_session_beside_the_console_lands_in_a_tab_and_alt_still_makes_a_window() {
+    // The console never navigates, so an in-place destination is not available there: `s` and `S` both
+    // open a tab beside it, and `Alt+s` keeps its meaning.
+    assert_eq!(session::HINT.beside(), session::HINT_TAB);
+    assert_eq!(session::HINT_TAB.beside(), session::HINT_TAB);
+    assert_eq!(session::HINT_WINDOW.beside(), session::HINT_WINDOW);
+    assert_eq!(session::OMNIBAR.beside(), session::OMNIBAR_TAB);
+    assert_eq!(session::OMNIBAR_TAB.beside(), session::OMNIBAR_TAB);
+    assert_eq!(session::OMNIBAR_WINDOW.beside(), session::OMNIBAR_WINDOW);
 }
 
 #[test]
