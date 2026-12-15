@@ -15,8 +15,70 @@
 
   // `strip { width }` is logical pixels — CSS pixels, which is what a reader means by "four". Dividing by
   // devicePixelRatio would make the same setting mean a different thickness on a different monitor.
-  const cfg = { width: 4, inset: 4, colour: 'rgba(0,0,0,.40)' }
+  const cfg = { width: 4, inset: 0, colour: 'rgba(0,0,0,.40)' }
+
+  // The scroll keys' own numbers (`scroll { }` in the config). They live here because the arithmetic
+  // does: one line is a line of *this* document's text, and a page is a share of a viewport only the
+  // page can measure.
+  const scroll = { stepLines: 1, overlapPercent: 20 }
+
   const px = (n) => n + 'px'
+
+  // What scrolls: the document, in every page skiff can see into. (`mudra` also hunted a container in
+  // the middle of the viewport for `chrome://` pages; skiff serves its own console, and a page whose
+  // document does not scroll is a page with nothing to scroll.)
+  const scroller = () => document.scrollingElement || document.documentElement
+
+  // A line is one line of the page's own type, which is what `scrollStepLines 1` means.
+  function lineHeight() {
+    const size = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    return Number.isFinite(size) && size > 0 ? size : 16
+  }
+
+  // The bar's own placement, once there is a bar to place. A scroll key moves the page and the line
+  // follows on its own `scroll` event a frame later; this only saves that frame, so a bar that is not
+  // mounted yet costs nothing.
+  let refreshBar = null
+
+  /**
+   * One scroll key, carried out. `what` is the move's name (the key table names moves, not pixels) and
+   * `count` its direction and repetition: `page`, 1 is one screenful forward.
+   *
+   * A whole page keeps a share of the previous one (`scroll { overlapPercent }`, 20% by default), so
+   * paging never replaces all the context at once — the same rule mudra had, for the same reason.
+   */
+  function scrollBy(what, count) {
+    const target = scroller()
+    const n = Number(count) || 1
+    const view = target.clientHeight || window.innerHeight || 0
+    switch (what) {
+      case 'line':
+        target.scrollTop += n * scroll.stepLines * lineHeight()
+        break
+      case 'column':
+        target.scrollLeft += n * scroll.stepLines * lineHeight()
+        break
+      case 'half':
+        target.scrollTop += (n * view) / 2
+        break
+      case 'page': {
+        const share = Math.max(0, Math.min(95, scroll.overlapPercent)) / 100
+        target.scrollTop += n * view * (1 - share)
+        break
+      }
+      case 'top':
+        target.scrollTop = 0
+        break
+      case 'bottom':
+        target.scrollTop = target.scrollHeight
+        break
+      default:
+        return
+    }
+    if (refreshBar) refreshBar()
+  }
+
+  window.__skiff_scroll_by = scrollBy
 
   function mount() {
     // The native bar goes. `display:none` on the pseudo-element is what actually removes it in this
@@ -57,6 +119,7 @@
 
     addEventListener('scroll', place, { passive: true })
     addEventListener('resize', place)
+    refreshBar = place
 
     line.addEventListener('mousedown', (event) => {
       event.preventDefault()
@@ -82,15 +145,30 @@
 
     // The gutter's numbers come from the same config the indicator reads (`strip { }`), so the two can
     // never drift into looking like different strips. `corner` is deliberately not consumed here.
+    // The scroll keys' two numbers ride the same channel, from a verb of their own: the keys are read by
+    // the browser process, which knows the move but not the page's line height, and the page knows the
+    // geometry but must be told how far a key means.
     if (typeof window.__skiff_invoke === 'function' && window.__skiff_on_answer) {
       window.__skiff_on_answer((id, answer) => {
-        if (id !== 990001 || !answer || !answer.ok) return
-        const geometry = answer.geometry || {}
-        if (geometry.width) cfg.width = geometry.width
-        if (typeof geometry.inset === 'number') cfg.inset = geometry.inset
-        place()
+        if (!answer || !answer.ok) return
+        if (id === stateId) {
+          const geometry = answer.geometry || {}
+          if (geometry.width) cfg.width = geometry.width
+          if (typeof geometry.inset === 'number') cfg.inset = geometry.inset
+          place()
+        }
+        if (id === configId) {
+          const keys = answer.config || {}
+          if (Number.isFinite(Number(keys.scrollStepLines))) {
+            scroll.stepLines = Math.max(1, Number(keys.scrollStepLines))
+          }
+          if (Number.isFinite(Number(keys.pageOverlapPercent))) {
+            scroll.overlapPercent = Number(keys.pageOverlapPercent)
+          }
+        }
       })
-      window.__skiff_invoke(990001, JSON.stringify({ verb: '/rail_state' }))
+      window.__skiff_invoke(stateId, JSON.stringify({ verb: '/rail_state' }))
+      window.__skiff_invoke(configId, JSON.stringify({ verb: '/config' }))
     }
 
     window.__skiff_scroll = true

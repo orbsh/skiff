@@ -99,5 +99,39 @@
 
   // Installed means "nothing is focused yet": a fresh document must clear what the last one left.
   report()
+
+  /** Whether an element is on screen: `i` must not put the caret in a field nobody can see. */
+  function shown(el) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width < 1 || rect.height < 1) return false
+    const st = getComputedStyle(el)
+    return st.visibility !== 'hidden' && st.display !== 'none'
+  }
+
+  /**
+   * `i` — put the caret in the page's first field, which is the one thing a reader wants that the
+   * mouse is the only way to do otherwise.
+   *
+   * The predicate is the one above: a field is a field here for the same reason it is a field for
+   * `take()`, so `i` cannot land on an element that then refuses to swallow the next key. `mudra` asked
+   * which one when a page had several; skiff takes the first, in document order, because a picker is a
+   * mode and this is a keystroke.
+   */
+  window.__skiff_focus_field = () => {
+    for (const el of document.querySelectorAll(
+      'input,textarea,select,[contenteditable=""],[contenteditable=true]',
+    )) {
+      if (!takes_text(el) || !shown(el)) continue
+      el.focus()
+      try {
+        el.select()
+      } catch (error) {
+        // A `select()` the element does not offer is not a failure to focus it.
+      }
+      return true
+    }
+    return false
+  }
+
   window.__skiff_editable_report = true
 })()

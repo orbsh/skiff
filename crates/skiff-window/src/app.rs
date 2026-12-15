@@ -17,6 +17,12 @@
 //!
 //! Windows also exist *outside* a strip (swarm mode, `Alt+s`): one page, one window, no tabs. Same
 //! objects — a strip of one whose strip nothing draws.
+//!
+//! **One process holds all of them.** A second window is not a second browser process: it is a request
+//! (`/window_open`) over the control socket in [`crate::host`], answered here on the UI thread. That is
+//! what one profile buys — every window of this process shares one cookie jar, one login, one
+//! `localStorage` — and it is also the only shape CEF has: chromium's `ProcessSingleton` refuses a
+//! second process on the same profile, which is what the `cef-cache/w<pid>` workaround used to be for.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,15 +35,18 @@ use serde_json::{Value, json};
 use crate::panel;
 use crate::{Registry, Sink};
 
-/// Set once by `run`: the URL the first window opens.
-static URL: OnceLock<String> = OnceLock::new();
-
 /// Key flags as CEF defines them (`cef_event_flags_t`); the binding exposes no enum for these.
 const SHIFT_DOWN: u32 = 1 << 1;
 const ALT_DOWN: u32 = 1 << 3;
 
 /// Windows alive in this process. The last one closing ends the message loop.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many windows this process is showing. `/host_status` answers it, and it is the number that makes
+/// "one browser process, many windows" checkable from outside (`ps` shows the pid, this shows the count).
+pub fn live_windows() -> usize {
+    LIVE.load(Ordering::SeqCst)
+}
 
 /// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
 /// (`s`, `d`, `e`) belong to the page until the page says the session ended. Cleared by `/session_done`,
@@ -73,6 +82,10 @@ thread_local! {
     /// browser process cannot see pixels, so the page is the only thing that can look at itself).
     static COLOURS: RefCell<std::collections::HashMap<i32, String>> =
         RefCell::new(std::collections::HashMap::new());
+
+    /// When `y` was pressed, while the sequence waits for its second key. A cell rather than a bool:
+    /// the wait is finite, and a sequence that outlived its moment must not swallow the next key.
+    static YANK_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
 /// A second owned reference to a CEF browser (the collector keeps the browser it created).
@@ -732,12 +745,20 @@ wrap_keyboard_handler! {
             // Two claims the page can have on the keyboard, both read here rather than asked for: hints
             // up (their labels are the page's to read, so `s`, `d` and `e` must reach the listener
             // choosing a link), and a caret in a text field (where `d` is a letter).
-            let Some(action) = take(
-                event.character as u8,
-                alt,
-                SESSION_OPEN.load(Ordering::Relaxed),
-                EDITABLE.load(Ordering::Relaxed),
-            ) else {
+            let claimed = SESSION_OPEN.load(Ordering::Relaxed);
+            let typing = EDITABLE.load(Ordering::Relaxed);
+            let key = event.character as u8;
+            // A `y` waiting for its second key takes this one — and only if it is one of the two. Any
+            // other key acts as if the sequence had never started: a swallowed keystroke reads as a
+            // broken keyboard, and the wait has expired by then, so nothing stays pending for ever.
+            if !alt
+                && !claimed
+                && !typing
+                && let Some(what) = waiting_yank(key)
+            {
+                return i32::from(yank_now(browser, what));
+            }
+            let Some(action) = take(key, alt, claimed, typing) else {
                 return 0;
             };
             let hit = match action {
@@ -746,7 +767,15 @@ wrap_keyboard_handler! {
                 Action::StepTab(by) => step_tab(browser, by),
                 Action::Session(call) => session(browser, call),
                 Action::Close => close(browser),
-                Action::Scroll(by) => scroll(browser, by),
+                Action::Scroll(mv) => scroll(browser, mv),
+                Action::History(by) => history(browser, by),
+                Action::Reload => reload(browser),
+                Action::Focus => call(browser, FOCUS_FIELD),
+                Action::Export => call(browser, session::EXPORT_MD),
+                Action::Yank => {
+                    YANK_AT.with(|at| at.set(Some(std::time::Instant::now())));
+                    true
+                }
             };
             i32::from(hit)
         }
@@ -761,34 +790,121 @@ pub enum Action {
     StepTab(isize),
     Session(&'static str),
     Close,
-    Scroll(i32),
+    Scroll(Move),
+    /// History, by `-1` (back) or `+1` (forward).
+    History(i32),
+    Reload,
+    /// Put the caret in the page's first field (`i`).
+    Focus,
+    /// Write the page out as markdown (`m`).
+    Export,
+    /// `y`: the first key of a two-key sequence (`yy` address, `yt` title).
+    Yank,
 }
 
-/// The key table (ADR-0006). Pure on purpose: the interesting part is *which* key does what, and that
-/// is worth a test that needs no window.
+/// A scroll move, named the way the page understands it.
+///
+/// The arithmetic is the page's, and it has to be: one line is a line of *that document's* text, a page
+/// is a share of a viewport the browser process cannot measure, and the share itself is a config key
+/// (`scroll { overlapPercent }`). So the table names the move and `scroll.js` carries it out — the same
+/// split mudra had, for the same reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// Lines of the document's own type, signed.
+    Line(i32),
+    /// Columns, signed: one column is one line high, as it is in every terminal and in mudra.
+    Column(i32),
+    /// Half a viewport, signed.
+    Half(i32),
+    /// A whole viewport less the overlap, signed.
+    Page(i32),
+    Top,
+    Bottom,
+}
+
+impl Move {
+    /// The call into `scroll.js`. One place, so a name cannot drift between the table and the page.
+    fn call(self) -> String {
+        let (what, count) = match self {
+            Move::Line(n) => ("line", n),
+            Move::Column(n) => ("column", n),
+            Move::Half(n) => ("half", n),
+            Move::Page(n) => ("page", n),
+            Move::Top => ("top", 0),
+            Move::Bottom => ("bottom", 0),
+        };
+        format!("window.__skiff_scroll_by && window.__skiff_scroll_by(\"{what}\", {count})")
+    }
+}
+
+/// The key table: ADR-0006's, plus every row of mudra's that still names something skiff has.
+///
+/// Pure on purpose: the interesting part is *which* key does what, and that is worth a test that needs
+/// no window.
 ///
 /// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
 /// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
 /// modifier rather than a mode switch. `q` is the index page: a tab like any other, since the console is
 /// also just a page (ADR-0006) — and `Alt+q` lists the pages inside that page.
+///
+/// The rest is mudra's table, ported rather than paraphrased (docs/ADR-0006 carries the two side by
+/// side):
+///
+/// - moving, `e`/`E` and `d`/`D`+`SPC`: half a page on the plain key, a whole page on its shift form, the
+///   small move on the cheap key because it is the one you repeat. `h`/`j`/`k`/`l` move a line at a time,
+///   `g`/`G` jump to the ends;
+/// - `w`/`r` walk the page's own history, `f` reloads it, `i` puts the caret in the first field;
+/// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
+///   tabs, so `Alt+k`/`Alt+j` (ADR-0006) gained two aliases rather than a second mechanism;
+/// - `a`/`A` are mudra's aliases for the address line, which skiff calls `o`/`O`;
+/// - `m` exports the page as markdown, `yy`/`yt` copy its address or title.
+///
+/// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `q` is the way
+/// there), `P` (its page list — the strip is that list), `b` (Bitwarden fill — no page-side fill exists
+/// yet), `M` (back to a markdown document's source — `markdown.js` does not keep it), `:` and `?` (a
+/// command line is the omnibar's job; a keymap panel is a surface nobody has drawn), and the digit
+/// prefix (`30g`), which needs a count that outlives one keypress. `t` for tiling is not mudra's `t` and
+/// stays unbound until the geometry works (ADR-0009).
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
     Some(match (key, alt) {
+        // The index, and the surfaces inside it.
         (b'q', false) => Action::Console,
         (b'q', true) => Action::ConsoleMenu,
+        // The strip, by ADR-0006's keys and by mudra's walk.
         (b'k', true) => Action::StepTab(1),
         (b'j', true) => Action::StepTab(-1),
-        (b'S', _) => Action::Session(session::HINT_TAB),
-        (b's', true) => Action::Session(session::HINT_WINDOW),
-        (b'O', _) => Action::Session(session::OMNIBAR_TAB),
-        (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
-        // `t` (tile beside this page) is deliberately unbound: the pane split is wired but the geometry
-        // is not (ADR-0009), and a key that opens a page nobody can see is worse than a key that does
-        // nothing.
+        (b'c', false) => Action::StepTab(1),
+        (b'x', false) => Action::StepTab(-1),
+        // Two families, three destinations.
         (b's', false) => Action::Session(session::HINT),
+        (b'S', false) => Action::Session(session::HINT_TAB),
+        (b's', true) => Action::Session(session::HINT_WINDOW),
         (b'o', false) => Action::Session(session::OMNIBAR),
+        (b'O', false) => Action::Session(session::OMNIBAR_TAB),
+        (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
+        // The address line's second pair of names: mudra's `a`/`A` were the same two verbs as `o`/`O`.
+        (b'a', false) => Action::Session(session::OMNIBAR),
+        (b'A', false) => Action::Session(session::OMNIBAR_TAB),
+        // Moving in the page.
+        (b'e', false) => Action::Scroll(Move::Half(-1)),
+        (b'E', false) => Action::Scroll(Move::Page(-1)),
+        (b'd', false) => Action::Scroll(Move::Half(1)),
+        (b'D', false) => Action::Scroll(Move::Page(1)),
+        (b' ', false) => Action::Scroll(Move::Page(1)),
+        (b'k', false) => Action::Scroll(Move::Line(-1)),
+        (b'j', false) => Action::Scroll(Move::Line(1)),
+        (b'h', false) => Action::Scroll(Move::Column(-1)),
+        (b'l', false) => Action::Scroll(Move::Column(1)),
+        (b'g', false) => Action::Scroll(Move::Top),
+        (b'G', false) => Action::Scroll(Move::Bottom),
+        (b'w', false) => Action::History(-1),
+        (b'r', false) => Action::History(1),
+        // The page itself.
+        (b'f', false) => Action::Reload,
+        (b'i', false) => Action::Focus,
+        (b'm', false) => Action::Export,
+        (b'y', false) => Action::Yank,
         (b'z', false) => Action::Close,
-        (b'e', false) => Action::Scroll(-SCROLL),
-        (b'd', false) => Action::Scroll(SCROLL),
         _ => return None,
     })
 }
@@ -805,6 +921,25 @@ pub fn take(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action>
     shortcut(key, alt)
 }
 
+/// The second key of a `y` sequence: `yy` copies the page's address, `yt` its title.
+///
+/// A table of its own rather than a row in [`shortcut`], because the first key is the only one that can
+/// be decided without knowing what came before it.
+pub fn yank(key: u8) -> Option<Yank> {
+    Some(match key {
+        b'y' => Yank::Url,
+        b't' => Yank::Title,
+        _ => return None,
+    })
+}
+
+/// What a `y` sequence's second key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Yank {
+    Url,
+    Title,
+}
+
 /// The three places a page session can send what it found, plus the two in-place ones.
 pub mod session {
     pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
@@ -813,7 +948,20 @@ pub mod session {
     pub const OMNIBAR: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")";
     pub const OMNIBAR_TAB: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")";
     pub const OMNIBAR_WINDOW: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")";
+    /// `m`: the page as markdown. `markdown.js` walks the DOM and the daemon writes the file — the page
+    /// half is here, and it is not a key session: nothing about the page's keys changes while it runs.
+    pub const EXPORT_MD: &str = "window.__skiff_export && window.__skiff_export()";
 }
+
+/// `i`: the caret in the page's first field. Installed with `editable.js`, which owns the judgement of
+/// what a field is, so `i` cannot focus something `take()` would not yield to.
+const FOCUS_FIELD: &str = "window.__skiff_focus_field && window.__skiff_focus_field()";
+
+/// How long a `y` waits for its second key, in milliseconds. `sequence { timeout }`'s default; the
+/// config reaches every window from the daemon, and a key sequence is the one thing that cannot wait
+/// for a round trip to ask.
+const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
+
 
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
 /// `ipc::OMNIBAR`), so this is one call — and until the page reports the session over, its keys are the
@@ -903,11 +1051,63 @@ pub fn open_window_at(url: &str) {
 
 /// A window opened *because a row was clicked* (`/reopen`): the url is the row's, and the row must be
 /// the one that lights up when it loads. See [`REVIVALS`].
-pub fn open_window_for(url: &str, page_id: Option<u64>) {
+///
+/// Returns whether CEF made the window, which is what `/window_open` over the control socket answers.
+pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
     if let Some(page_id) = page_id {
         remember_revive(url, page_id);
     }
-    open_window(url);
+    open_window(url)
+}
+
+/// How long a control request may wait for CEF's UI thread before the answer is "no window, and here is
+/// why". Generous next to a window's 400 ms: what this catches is a process that is not running a
+/// message loop at all, which is exactly the case a caller must not read as success.
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+// A window asked for over the control socket: `/window_open` from `skiffd window <url>`.
+//
+// The request arrives on the socket's own thread, and a window may only be made on CEF's UI thread — so
+// it is posted, and the answer travels back down a channel. Posting is what makes "the window exists" and
+// "the request was answered" the same moment: the task runs after `window_create_top_level` has returned,
+// and not before.
+wrap_task! {
+    struct Open {
+        url: String,
+        page_id: Option<u64>,
+        reply: std::sync::mpsc::Sender<Value>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let made = open_window_for(&self.url, self.page_id);
+            let answer = if made {
+                json!({ "ok": true, "url": self.url, "windows": live_windows() })
+            } else {
+                json!({ "ok": false, "err": format!("CEF made no window for {:?}", self.url) })
+            };
+            // A closed channel means the socket that asked is already gone; the window is still there,
+            // which is the outcome that matters.
+            if self.reply.send(answer).is_err() {
+                crate::trace("no one is waiting for this window any more");
+            }
+        }
+    }
+}
+
+/// Open a window for a request from the control socket, from any thread: post to the UI thread and wait
+/// for its answer. Blocks the *calling* thread only, which is one connection's.
+pub fn open_on_ui(url: &str, page_id: Option<u64>) -> Value {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut task = Open::new(url.to_string(), page_id, reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    match answer.recv_timeout(OPEN_TIMEOUT) {
+        Ok(answer) => answer,
+        Err(_) => json!({
+            "ok": false,
+            "err": format!("the browser process did not make a window for {url:?} within {:?}", OPEN_TIMEOUT),
+        }),
+    }
 }
 
 /// A tab in the window this browser belongs to. Called from the page (a hint taken with `Shift`), so it
@@ -919,7 +1119,9 @@ pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool) {
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
-        None => open_window(url),
+        None => {
+            open_window(url);
+        }
     }
 }
 
@@ -954,37 +1156,110 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// One keypress worth of scrolling, in CSS pixels.
-const SCROLL: i32 = 120;
-
-/// `z`: close the tab you are looking at. The last tab closing closes the window, which is what makes
-/// one key enough for both modes.
-fn close(browser: Option<&mut Browser>) -> bool {
-    let Some(browser) = browser else { return false };
-    match strip_of(&browser) {
-        Some(strip) => {
-            let last = strip.count() <= 1;
-            let closed = browser.host().map(|h| h.try_close_browser()).unwrap_or(0) != 0;
-            if last && closed {
-                if let Some(window) = strip.window.borrow().as_ref() {
-                    window.close();
-                }
-            }
-            closed
-        }
-        None => false,
-    }
-}
-
-/// Scroll the main frame by `by` pixels. JavaScript rather than a synthesized key event: the page may
-/// have its own scroll container, and `window.scrollBy` is the one call that means "what the user sees".
-fn scroll(browser: Option<&mut Browser>, by: i32) -> bool {
+/// One keypress worth of scrolling: the move the table named, carried out by the page.
+///
+/// JavaScript rather than a synthesized key event, and in the page rather than here: `scroll.js` is the
+/// only code that knows what this document's line height is, and it is also the code that draws the
+/// scrollbar — one place for both, so a key and a drag cannot disagree about where the page is.
+fn scroll(browser: Option<&mut Browser>, mv: Move) -> bool {
     let Some(frame) = browser.and_then(|b| b.main_frame()) else {
         return false;
     };
-    let code = CefString::from(format!("window.scrollBy(0, {by})").as_str());
+    let code = CefString::from(mv.call().as_str());
     frame.execute_java_script(Some(&code), None, 0);
     true
+}
+
+/// `w`/`r`: the page's own history. CEF's calls rather than `history.go` in the page, because the two
+/// are the same thing to the reader and the browser's version still works on a page that failed to load.
+fn history(browser: Option<&mut Browser>, by: i32) -> bool {
+    let Some(browser) = browser else { return false };
+    match by {
+        0 => return false,
+        n if n < 0 => browser.go_back(),
+        _ => browser.go_forward(),
+    }
+    true
+}
+
+/// `f`: reload the page you are looking at. `bypass_cache` stays off, as it does in every browser whose
+/// reload is not a developer tool.
+fn reload(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    browser.reload();
+    true
+}
+
+/// Run a script in the page. For the calls that are one page function and nothing else — `i` and `m` —
+/// so neither grows a handler of its own.
+fn call(browser: Option<&mut Browser>, code: &str) -> bool {
+    let Some(frame) = browser.and_then(|b| b.main_frame()) else {
+        return false;
+    };
+    frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+    true
+}
+
+/// The second key of a `y` sequence, if one is waiting and this key is one of its two.
+///
+/// The wait ends on the next keypress whatever that key is: a sequence is a prefix, not a mode, so a key
+/// that is not part of it acts as if the `y` had never been pressed.
+fn waiting_yank(key: u8) -> Option<Yank> {
+    YANK_AT.with(|at| {
+        let since = at.get()?;
+        at.set(None);
+        if since.elapsed() > SEQUENCE_WAIT {
+            return None;
+        }
+        yank(key)
+    })
+}
+
+/// Write the page's address (or its title) to the clipboard.
+///
+/// `navigator.clipboard` needs an activation in the document that asks, and the key was handled in the
+/// browser process — this renderer never saw it, so it has none to spend. The textarea and `execCommand`
+/// pair is the path that works without one, which is why it is the only path here.
+fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
+    let value = match what {
+        Yank::Url => "location.href",
+        Yank::Title => "document.title",
+    };
+    let code = format!(
+        "(() => {{ const el = document.createElement('textarea'); el.value = {value}; \
+el.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; \
+document.body.appendChild(el); el.select(); document.execCommand('copy'); el.remove() }})()"
+    );
+    call(browser, &code)
+}
+
+/// `z`: close the tab you are looking at — not the window you are looking at it in.
+///
+/// The window closes with its last tab (ADR-0006), so one key is enough for both shapes and a page never
+/// costs a window's worth of pages. Which of the two this is, is [`closes_window`].
+fn close(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    let Some(strip) = strip_of(&browser) else {
+        return false;
+    };
+    let last = closes_window(strip.count());
+    // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
+    // when the tab actually did, or `z` would take a window and leave the page it could not close.
+    let closed = browser.host().map(|h| h.try_close_browser()).unwrap_or(0) != 0;
+    if last && closed
+        && let Some(window) = strip.window.borrow().as_ref()
+    {
+        window.close();
+    }
+    closed
+}
+
+/// Whether closing a tab takes its window with it: only when it is the window's last one.
+///
+/// Pure because it is the whole of the rule, and the rule is what was wrong: a window holding two tabs
+/// must lose one and survive.
+pub fn closes_window(tabs: usize) -> bool {
+    tabs <= 1
 }
 
 wrap_display_handler! {
@@ -1374,8 +1649,15 @@ wrap_browser_process_handler! {
             if crate::batch::start() {
                 return;
             }
-            let url = URL.get().map(String::as_str).unwrap_or("about:blank").to_string();
-            open_window(&url);
+            // A browser process is told where its control socket goes before `initialize`: from here on,
+            // windows arrive as requests (`/window_open`) instead of as argv. This is the moment the
+            // listener may start, because this is the first moment a request can make a browser.
+            if crate::host::start() {
+                return;
+            }
+            // Nobody asked for windows to be made on request — the `cef` probe, which is here to show
+            // that the renderer boots. One blank window is the visible form of that.
+            let _ = open_window("about:blank");
         }
     }
 }
@@ -1386,7 +1668,21 @@ pub fn app() -> App {
 }
 
 /// One window showing `target`. Called on CEF's UI thread, which is where a browser may be created.
-pub fn open_window(target: &str) {
+///
+/// Returns whether CEF made the window. `window_create_top_level` runs the delegate's
+/// `on_window_created` before it returns, so the strip's own window slot answers the question: `false`
+/// means there is nothing on screen, which the caller that promised a window must report instead of
+/// returning as if it had opened one.
+pub fn open_window(target: &str) -> bool {
+    open_window_with(&[(target.to_string(), None)])
+}
+
+/// One window holding `targets` as tabs, in order; the first is the one on screen.
+///
+/// A strip is filled *before* it is handed to `window_create_top_level`: the delegate's
+/// `on_window_created` adds every pane it finds, so a window is never shown with fewer tabs than it was
+/// asked for, and a restored session arrives as one window rather than as a flicker of one-tab windows.
+fn open_window_with(targets: &[(String, Option<u64>)]) -> bool {
     let strip = Rc::new(Strip {
         window: Rc::new(RefCell::new(None)),
         tabs: RefCell::new(Vec::new()),
@@ -1394,13 +1690,175 @@ pub fn open_window(target: &str) {
         registration: RefCell::new(None),
     });
     STRIPS.with(|strips| strips.borrow_mut().push(strip.clone()));
-    strip.open(target, true);
-    let mut window_delegate = SkiffWindow::new(strip, Cell::new(false));
+    for (index, (url, page_id)) in targets.iter().enumerate() {
+        // A restored tab names the row it was opened for, so the load revives that row instead of
+        // archiving the same url a second time (`/reopen`'s mechanism, which is the same fact: a page
+        // that comes back is the page that left).
+        if let Some(page_id) = page_id {
+            remember_revive(url, *page_id);
+        }
+        strip.open(url, index == 0);
+    }
+    if targets.is_empty() {
+        strip.open(CONSOLE, true);
+    }
+    let mut window_delegate = SkiffWindow::new(Rc::clone(&strip), Cell::new(false));
     window_create_top_level(Some(&mut window_delegate));
+    let made = strip.window.borrow().is_some();
+    if !made {
+        // A strip nobody holds is a strip no keypress may find: forget it, so the next request starts
+        // from the same state a fresh process would.
+        STRIPS.with(|strips| strips.borrow_mut().retain(|s| !Rc::ptr_eq(s, &strip)));
+    }
+    made
 }
 
-pub fn set_url(url: &str) {
-    let _ = URL.set(url.to_string());
+// ================= the last session =================
+
+/// The pages the last session left open, as the daemon knows them: `(url, row id)`.
+///
+/// The store is the daemon's (ADR-0002), so this asks rather than reads: a row with no `closed_at` is a
+/// page a window still held, and the daemon is the one that can say which those are. Nothing is
+/// remembered here — a browser process that kept its own list would be a second copy of the store, and
+/// the copy is the thing that goes stale.
+///
+/// An answer that cannot be read is no pages, which is the same outcome as an empty store: the index
+/// page opens, and that is a browser nobody has to explain.
+fn remembered() -> Vec<(String, Option<u64>)> {
+    let answer = crate::ipc::daemon(r#"{"verb":"/session"}"#);
+    let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+        return Vec::new();
+    };
+    value
+        .get("pages")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let url = row.get("url")?.as_str()?.trim();
+                    // The console and the rail are skiff itself, not pages a reader went to: the store
+                    // never holds them, and a session that "restored" one would be restoring chrome.
+                    if !(url.starts_with("http://") || url.starts_with("https://")) {
+                        return None;
+                    }
+                    Some((url.to_string(), row.get("id").and_then(Value::as_u64)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A browser process's first window when nobody named a page: the last session, or the index.
+///
+/// One window with the remembered tabs — the previous session was one window in every case this can
+/// tell apart: the store records pages, not windows, so "a window per page" would be a guess, and a
+/// guess that opens five windows is worse than a strip of five tabs.
+fn restore() -> (bool, usize) {
+    let targets = remembered();
+    let made = open_window_with(&targets);
+    crate::trace(&format!(
+        "restored {} page(s) from the last session ({made})",
+        targets.len()
+    ));
+    (made, targets.len())
+}
+
+// A restore asked for over the control socket: `/window_open` with no address.
+//
+// The daemon round trip has to happen on the UI thread, because that is the thread the verb dispatcher
+// was installed on (`ipc::set_invoke` is thread-local) — and it is the same thread a browser may be made
+// on, which is why the whole of it is one task and not two.
+wrap_task! {
+    struct Restore {
+        reply: std::sync::mpsc::Sender<Value>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let (made, pages) = restore();
+            let answer = if made {
+                json!({ "ok": true, "restored": pages, "windows": live_windows() })
+            } else {
+                json!({ "ok": false, "err": "CEF made no window for the last session" })
+            };
+            if self.reply.send(answer).is_err() {
+                crate::trace("no one is waiting for this restored window any more");
+            }
+        }
+    }
+}
+
+/// Restore the last session, from any thread: post to the UI thread and wait for its answer.
+pub fn restore_on_ui() -> Value {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut task = Restore::new(reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    match answer.recv_timeout(OPEN_TIMEOUT) {
+        Ok(answer) => answer,
+        Err(_) => json!({
+            "ok": false,
+            "err": format!("the browser process did not restore a window within {OPEN_TIMEOUT:?}"),
+        }),
+    }
+}
+
+// ================= what the windows are showing =================
+
+/// Every window's tabs, in strip order, with the one that is on screen.
+///
+/// `live_windows()` is a count, and a count cannot answer "did the restore bring both pages back" or
+/// "did `z` close a tab or a window". This is that answer, from outside the process: the strip is the
+/// only thing that knows it, and it lives on the UI thread.
+fn tab_report() -> Value {
+    STRIPS.with(|strips| {
+        let windows: Vec<Value> = strips
+            .borrow()
+            .iter()
+            .map(|strip| {
+                let tabs = strip.tabs.borrow();
+                json!({
+                    "tabs": tabs.len(),
+                    "active": strip.active.get(),
+                    "pages": tabs
+                        .iter()
+                        .map(|tab| json!({ "url": tab.url(), "title": tab.pane().title.borrow().clone() }))
+                        .collect::<Vec<Value>>(),
+                })
+            })
+            .collect();
+        json!({ "windows": windows })
+    })
+}
+
+// A report asked for over the control socket: `/host_tabs`, which is a question only the UI thread can
+// answer (the strips are thread-local), so it travels the same way a window request does.
+wrap_task! {
+    struct Report {
+        reply: std::sync::mpsc::Sender<Value>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let answer = tab_report();
+            if self.reply.send(answer).is_err() {
+                crate::trace("no one is waiting for this report any more");
+            }
+        }
+    }
+}
+
+/// What this process is showing, from any thread: the window count and each window's tabs.
+pub fn tabs_on_ui() -> Value {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut task = Report::new(reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    match answer.recv_timeout(OPEN_TIMEOUT) {
+        Ok(answer) => answer,
+        Err(_) => json!({
+            "ok": false,
+            "err": format!("the browser process did not report its tabs within {OPEN_TIMEOUT:?}"),
+        }),
+    }
 }
 
 // ================= the rail's two verbs, and the page's colour =================
@@ -1548,7 +2006,9 @@ pub fn tile_at(browser: Option<&Browser>, url: &str) {
             strip.tile(url);
         }
         // A page outside any strip is a lone window; it has no tab to split, so this becomes a window.
-        None => open_window(url),
+        None => {
+            open_window(url);
+        }
     }
 }
 

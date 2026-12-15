@@ -116,6 +116,10 @@ impl Verbs {
             "/reopen" => self.reopen(req),
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
+            // What a browser process comes up with when nobody names a page: the pages the last session
+            // left open. The browser reaches the store only through this socket (ADR-0002), so the answer
+            // has to exist here rather than in the window.
+            "/session" => self.session(),
             // The other surfaces' reads: the log, the hook list, the ad filters, the extraction table,
             // the config keys. Same shapes mudrad answered with, which is why those views never changed.
             "/events" => self.events(req),
@@ -155,6 +159,32 @@ impl Verbs {
             "open_pages": live.len(),
             "ctx": ctx_name(&self.store)?,
         }))
+    }
+
+    /// The pages a session left open: a row with no `closed_at` is a page a window still held.
+    ///
+    /// This is what a browser process asks when it comes up with no address — it does not read the store
+    /// (ADR-0002), and the answer becomes one window's tabs, oldest first, so the strip comes back in the
+    /// order it was built. Rows closed by a tab closing are not in it: that page is not open, it is in the
+    /// archive, which is where the console shows it.
+    fn session(&self) -> Result<Value, String> {
+        let mut open: Vec<(u64, u64, String, String)> = self
+            .store
+            .live_pages()
+            .map_err(err)?
+            .into_iter()
+            .filter(|(_, p)| p.closed_at == 0 && p.url.starts_with("http"))
+            .map(|(k, p)| (p.opened_at, k.id, p.url, p.title))
+            .collect();
+        // Opened order, not id order: a session comes back the way it was made, and a strip is a sequence.
+        open.sort_by_key(|(opened, ..)| *opened);
+        let pages: Vec<Value> = open
+            .iter()
+            .map(|(opened, id, url, title)| {
+                json!({ "id": id, "url": url, "title": title, "opened_at": opened })
+            })
+            .collect();
+        Ok(json!({ "pages": pages }))
     }
 
     fn pages(&self, limit: usize) -> Result<Value, String> {

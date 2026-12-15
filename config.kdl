@@ -124,7 +124,7 @@ default {
     // All four numbers are logical pixels: what is written here is what the reader sees, on any display.
     strip {
         width 4                          // px (logical) — one line, both the indicator and the scrollbar; also the gap between chips
-        inset 4                          // px between that line and the window's edge — both
+        inset 0                          // px between that line and the window's edge — both; 0 puts it on the edge
         length 120                       // px — the indicator's total budget; more pages make shorter chips, down to a floor
         corner "round"                   // round | square — each chip's ends; a line has no cap
     }

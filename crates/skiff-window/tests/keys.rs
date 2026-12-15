@@ -1,9 +1,11 @@
 //! The key table, tested where no window is needed.
 //!
-//! `shortcut` is the whole of "which key does what" (ADR-0006); `take` is the same table with the two
-//! claims a page can have on the keyboard. Keeping both pure means a key can be moved and checked
-//! without a display, which is the difference between "I bound it" and "it is bound".
-use skiff_window::app::{shortcut, session, take, Action};
+//! `shortcut` is the whole of "which key does what" (ADR-0006 plus mudra's table, ported row by row);
+//! `take` is the same table with the two claims a page can have on the keyboard. Keeping both pure means
+//! a key can be moved and checked without a display, which is the difference between "I bound it" and
+//! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
+//! is what was wrong.
+use skiff_window::app::{Action, Move, Yank, closes_window, session, shortcut, take, yank};
 
 #[test]
 fn q_is_the_index_page_and_alt_q_is_its_menu() {
@@ -28,17 +30,121 @@ fn s_and_o_pick_a_destination_by_modifier() {
 }
 
 #[test]
-fn alt_k_and_alt_j_step_the_strip() {
-    assert_eq!(shortcut(b'k', true), Some(Action::StepTab(1)));
-    assert_eq!(shortcut(b'j', true), Some(Action::StepTab(-1)));
-    assert_eq!(shortcut(b'k', false), None);
+fn a_and_shift_a_are_the_address_lines_other_names() {
+    // mudra offered two entry points per verb (`a`/`o`, `A`/`O`) and they were the same command. Ported
+    // as aliases, not as a second mechanism: one session call, four keys.
+    assert_eq!(shortcut(b'a', false), Some(Action::Session(session::OMNIBAR)));
+    assert_eq!(shortcut(b'A', false), Some(Action::Session(session::OMNIBAR_TAB)));
 }
 
 #[test]
-fn z_closes_and_letters_scroll() {
+fn alt_k_and_alt_j_step_the_strip() {
+    assert_eq!(shortcut(b'k', true), Some(Action::StepTab(1)));
+    assert_eq!(shortcut(b'j', true), Some(Action::StepTab(-1)));
+    // Bare `k` is mudra's line up, not a tab: the shift of meaning is the Alt, exactly as it is for `s`.
+    assert_eq!(shortcut(b'k', false), Some(Action::Scroll(Move::Line(-1))));
+}
+
+#[test]
+fn x_and_c_walk_the_strip_mudras_way() {
+    // mudra's prevPage/nextPage walked its list of open pages; in skiff that list is the strip, so the
+    // two keys are the walk ADR-0006 already had, reached from the keys a mudra hand knows.
+    assert_eq!(shortcut(b'c', false), Some(Action::StepTab(1)));
+    assert_eq!(shortcut(b'x', false), Some(Action::StepTab(-1)));
+}
+
+#[test]
+fn e_and_d_move_half_a_page_and_their_shift_forms_a_whole_one() {
+    // The layout's whole idea: the plain key is the move you repeat, its shift form the one you take
+    // when you are skipping ahead. `SPC` is page-down's second key, where a thumb already rests.
+    assert_eq!(shortcut(b'e', false), Some(Action::Scroll(Move::Half(-1))));
+    assert_eq!(shortcut(b'E', false), Some(Action::Scroll(Move::Page(-1))));
+    assert_eq!(shortcut(b'd', false), Some(Action::Scroll(Move::Half(1))));
+    assert_eq!(shortcut(b'D', false), Some(Action::Scroll(Move::Page(1))));
+    assert_eq!(shortcut(b' ', false), Some(Action::Scroll(Move::Page(1))));
+}
+
+#[test]
+fn h_j_k_l_move_one_line_at_a_time() {
+    assert_eq!(shortcut(b'k', false), Some(Action::Scroll(Move::Line(-1))));
+    assert_eq!(shortcut(b'j', false), Some(Action::Scroll(Move::Line(1))));
+    assert_eq!(shortcut(b'h', false), Some(Action::Scroll(Move::Column(-1))));
+    assert_eq!(shortcut(b'l', false), Some(Action::Scroll(Move::Column(1))));
+}
+
+#[test]
+fn g_and_shift_g_go_to_the_top_and_the_bottom() {
+    // The two the reader noticed were missing. mudra had them as `scrollTop`/`scrollBottom` on exactly
+    // these keys (with an `N%` prefix on `g`, which needs a count that outlives one keypress).
+    assert_eq!(shortcut(b'g', false), Some(Action::Scroll(Move::Top)));
+    assert_eq!(shortcut(b'G', false), Some(Action::Scroll(Move::Bottom)));
+    // Neither is reachable with Alt: the Alt column of this table belongs to the strip and the windows.
+    assert_eq!(shortcut(b'g', true), None);
+    assert_eq!(shortcut(b'G', true), None);
+}
+
+#[test]
+fn home_and_end_stay_the_pages_own_keys() {
+    // mudra bound neither, and skiff must not either: a key with no text arrives as `character` 0, so an
+    // entry there would take every arrow, `Home`, `End` and `Esc` on the way past. What those keys do is
+    // the browser's own scrolling, which is the right behaviour for both.
+    for key in [0u8, b'\t', 0x1b, 0x7f] {
+        assert_eq!(shortcut(key, false), None, "key {key}");
+        assert_eq!(shortcut(key, true), None, "alt+key {key}");
+    }
+}
+
+#[test]
+fn w_and_r_walk_the_pages_history() {
+    assert_eq!(shortcut(b'w', false), Some(Action::History(-1)));
+    assert_eq!(shortcut(b'r', false), Some(Action::History(1)));
+}
+
+#[test]
+fn f_reloads_and_i_takes_the_caret_and_m_exports() {
+    assert_eq!(shortcut(b'f', false), Some(Action::Reload));
+    // `i` is mudra's insert mode; skiff has no modes, so it is the one thing that mode did first — the
+    // caret in the page's first field.
+    assert_eq!(shortcut(b'i', false), Some(Action::Focus));
+    assert_eq!(shortcut(b'm', false), Some(Action::Export));
+}
+
+#[test]
+fn y_starts_a_two_key_sequence() {
+    // `y` alone is a prefix, not a command: it opens the sequence and the next key names the text.
+    assert_eq!(shortcut(b'y', false), Some(Action::Yank));
+    assert_eq!(yank(b'y'), Some(Yank::Url));
+    assert_eq!(yank(b't'), Some(Yank::Title));
+    // Any other key is not part of the sequence, and must act as if the `y` had never been pressed: a
+    // keystroke whose effect nobody can see reads as a broken keyboard.
+    assert_eq!(yank(b'd'), None);
+    assert_eq!(yank(b'Y'), None);
+}
+
+#[test]
+fn z_closes_and_mudras_other_page_keys_are_named() {
     assert_eq!(shortcut(b'z', false), Some(Action::Close));
-    assert_eq!(shortcut(b'e', false), Some(Action::Scroll(-120)));
-    assert_eq!(shortcut(b'd', false), Some(Action::Scroll(120)));
+    // Each of these named something skiff does not have, or has somewhere else. A key bound to nothing is
+    // worse than a free one, so they are named here rather than forgotten:
+    //   `t` tag this page      — tags are the console's, and `q` is the way there
+    //   `P` switch page        — the strip is that list
+    //   `b` fill a password    — no page-side fill exists in skiff yet
+    //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url
+    //   `:` command line       — the omnibar is the address line (ADR-0005)
+    //   `?` the keymap panel   — a surface nobody has drawn yet
+    for key in [b't', b'P', b'b', b'M', b':', b'?'] {
+        assert_eq!(shortcut(key, false), None, "{}", key as char);
+    }
+}
+
+#[test]
+fn z_closes_a_tab_and_only_the_last_tab_takes_its_window() {
+    assert!(closes_window(1), "a one-tab window closes with its tab");
+    assert!(!closes_window(2), "a two-tab window loses a tab and survives");
+    assert!(!closes_window(3));
+    // A strip with nothing in it is not a window worth keeping: it cannot be read, and the process would
+    // hold a window no key could reach.
+    assert!(closes_window(0));
 }
 
 #[test]
@@ -50,25 +156,29 @@ fn t_stays_unbound_until_the_geometry_works() {
 
 #[test]
 fn nothing_is_taken_while_a_text_field_is_focused() {
-    // The bug this settles: `d` in a search box scrolled the page instead of typing.
-    for key in [b's', b'S', b'o', b'O', b'z', b'e', b'd', b'q', b'k', b'j'] {
-        assert_eq!(take(key, false, false, true), None, "bare {}", key as char);
-        assert_eq!(take(key, true, false, true), None, "alt+{}", key as char);
+    // The bug this settles: `d` in a search box scrolled the page instead of typing. Every ASCII key,
+    // because the table now holds most of the letters and this rule is the only thing between a form and
+    // a scroll.
+    assert_eq!(take(b'd', false, false, true), None);
+    for key in 0..=127u8 {
+        assert_eq!(take(key, false, false, true), None, "bare {key}");
+        assert_eq!(take(key, true, false, true), None, "alt+{key}");
     }
 }
 
 #[test]
 fn a_hint_or_omnibar_session_keeps_every_key() {
     // Its labels are the page's to read, so the whole table waits, Alt included.
-    for key in [b's', b'o', b'z', b'd', b'q'] {
-        assert_eq!(take(key, false, true, false), None, "bare {}", key as char);
-        assert_eq!(take(key, true, true, false), None, "alt+{}", key as char);
+    for key in 0..=127u8 {
+        assert_eq!(take(key, false, true, false), None, "bare {key}");
+        assert_eq!(take(key, true, true, false), None, "alt+{key}");
     }
 }
 
 #[test]
 fn the_table_is_untouched_when_the_page_claims_nothing() {
-    assert_eq!(take(b'd', false, false, false), Some(Action::Scroll(120)));
+    assert_eq!(take(b'd', false, false, false), Some(Action::Scroll(Move::Half(1))));
+    assert_eq!(take(b'g', false, false, false), Some(Action::Scroll(Move::Top)));
     assert_eq!(take(b's', false, false, false), Some(Action::Session(session::HINT)));
     assert_eq!(take(b'z', false, false, false), Some(Action::Close));
     assert_eq!(take(b'q', false, false, false), Some(Action::Console));
