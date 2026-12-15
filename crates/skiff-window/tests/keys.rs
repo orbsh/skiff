@@ -46,12 +46,13 @@ fn a_and_shift_a_are_the_address_lines_other_names() {
 }
 
 #[test]
-fn alt_j_and_alt_k_and_alt_r_and_alt_w_step_the_strip() {
-    // j is down/next, k is up/previous; Alt+r/Alt+w is the left-hand pair.
+fn alt_j_and_alt_k_step_the_strip() {
+    // j is down/next, k is up/previous; `x`/`c` is the plain left-hand page walk.
     assert_eq!(shortcut(b'j', true), Some(Action::StepTab(1)));
     assert_eq!(shortcut(b'k', true), Some(Action::StepTab(-1)));
-    assert_eq!(shortcut(b'r', true), Some(Action::StepTab(1)));
-    assert_eq!(shortcut(b'w', true), Some(Action::StepTab(-1)));
+    // Alt+w/Alt+r are not a second walk: lowercase w/r are history back/forward.
+    assert_eq!(shortcut(b'w', true), None);
+    assert_eq!(shortcut(b'r', true), None);
     // Bare `k` is mudra's line up, not a tab: the shift of meaning is the Alt, exactly as it is for `s`.
     assert_eq!(shortcut(b'k', false), Some(Action::Scroll(Move::Line(-1))));
 }

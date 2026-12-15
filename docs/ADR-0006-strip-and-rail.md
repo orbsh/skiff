@@ -206,11 +206,10 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three |
 | `a` / `A` | the omnibar's other two names — mudra's pair, same prefills |
 | `:` | the blank omnibar command line (commands `open`, `new`, `console`, and user-defined ones) |
-| `q` | the index page: the console's tab opened in this window when it is not there, switched to its `page` surface (never wherever the console was left) |
+| `q` | toggle the index: from a page → the console tab switched to its `page` surface; from the index → the active/selected page that was showing (hints update it) |
 | `Alt+q` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
-| `Alt+r` / `Alt+w` | the left-hand pair for the same walk: next / previous tab |
-| `x` / `c` | the same walk under mudra's names: previous / next tab (mudra's `w`/`r` are history back/forward) |
+| `x` / `c` | the same walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
 | `z` | close this page; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |

@@ -923,8 +923,8 @@ impl Move {
 ///
 /// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
 /// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
-/// modifier rather than a mode switch. `q` is the index page: a tab like any other, since the console is
-/// also just a page (ADR-0006) — and `Alt+q` lists the pages inside that page.
+/// modifier rather than a mode switch. `q` is one toggle: from a page to the index, from the index back
+/// to the page that was showing (ADR-0006) — and `Alt+q` lists the surfaces of the index.
 ///
 /// The rest is mudra's table, ported rather than paraphrased (docs/ADR-0006 carries the two side by
 /// side):
@@ -934,7 +934,7 @@ impl Move {
 ///   `g`/`G` jump to the ends;
 /// - `w`/`r` walk the page's own history; `:` opens the blank command line, `o`/`O` the prefilled `open `/`new ` forms; `f` reloads it, `i` puts the caret in the first field;
 /// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
-///   tabs, so `x`/`c` and the Alt pairs `Alt+j`/`Alt+k` and `Alt+w`/`Alt+r` are aliases on one walk;
+///   tabs, so `x`/`c` and `Alt+j`/`Alt+k` are aliases on one walk;
 /// - `a`/`A` are mudra's aliases for the address line, which skiff calls `o`/`O`;
 /// - `m` exports the page as markdown, `yy`/`yt` copy its address or title.
 ///
@@ -950,11 +950,9 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'q', false) => Action::Console,
         (b'q', true) => Action::ConsoleMenu,
         // The strip, by ADR-0006's keys and by mudra's walk. `j` is down/next, `k` is up/previous;
-        // `Alt+w`/`Alt+r` is the left-hand pair, and plain `x`/`c` is mudra's page walk.
+        // `x`/`c` is mudra's left-hand page walk (plain `w`/`r` stay history back/forward).
         (b'j', true) => Action::StepTab(1),
         (b'k', true) => Action::StepTab(-1),
-        (b'r', true) => Action::StepTab(1),
-        (b'w', true) => Action::StepTab(-1),
         (b'c', false) => Action::StepTab(1),
         (b'x', false) => Action::StepTab(-1),
         // The command line: blank omnibar. `o`/`O`/`Alt+o` open the prefilled forms (`open ` / `new `).
@@ -1118,12 +1116,26 @@ fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
 }
 
 fn console(browser: Option<&mut Browser>) -> bool {
-    match browser.and_then(|b| strip_of(&b)) {
-        Some(strip) => {
-            strip.console();
-            true
+    let Some(browser) = browser else { return false };
+    let Some(strip) = strip_of(&browser) else { return false };
+    if strip.on_console() {
+        // `q` on the index returns to the page that was showing (the selected/active page; hints
+        // update it as the reader jumps around).
+        let id = ACTIVE_PAGE.with(|active| active.get());
+        if id == 0 {
+            return false;
         }
-        None => false,
+        let found = strip
+            .tabs
+            .borrow()
+            .iter()
+            .position(|tab| tab.panes.iter().any(|pane| pane.page_id.get() == id));
+        let Some(index) = found else { return false };
+        strip.show(index);
+        true
+    } else {
+        strip.console();
+        true
     }
 }
 
