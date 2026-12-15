@@ -16,7 +16,7 @@
   // `strip { width }` is read as screen pixels, not CSS pixels: on a scaled display the two differ by
   // devicePixelRatio, and "four pixels" that renders as seven is not four pixels. Everything below is
   // authored in device pixels and divided once, here.
-  const cfg = { width: 4, inset: 4, colour: 'rgba(0,0,0,.40)' }
+  const cfg = { width: 8, inset: 4, colour: 'rgba(0,0,0,.40)' }
   const dpr = () => window.devicePixelRatio || 1
   const px = (n) => n / dpr() + 'px'
 

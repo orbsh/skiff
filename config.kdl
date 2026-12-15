@@ -123,7 +123,7 @@ default {
     // colour; the indicator has one chip per page, its length is a budget shared out, and it is centred.
     // All four numbers are device pixels (divided once by devicePixelRatio in the page).
     strip {
-        width 4                          // px — one line, both the indicator and the scrollbar; also the gap between chips
+        width 8                          // px — one line, both the indicator and the scrollbar; also the gap between chips
         inset 4                          // px between that line and the window's edge — both
         length 120                       // px — the indicator's total budget; more pages make shorter chips, down to a floor
         corner "round"                   // round | square — each chip's ends; a line has no cap

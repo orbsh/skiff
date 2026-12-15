@@ -34,7 +34,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 4, length: 120, corner: 'round' }
+  const cfg = { width: 8, inset: 4, length: 120, corner: 'round' }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
