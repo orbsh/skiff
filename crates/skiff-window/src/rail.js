@@ -41,6 +41,10 @@
   // model exists to avoid.
   const MIN_CHIP = 8
 
+  // The hit column starts at the page edge and reaches at least this far in, so the indicator is not
+  // a 4 px target: the inset gap, the chip and the empty strip beside it all answer the pointer.
+  const HIT_WIDTH = 16
+
   // The config's numbers (`strip { width inset length }`) are **logical pixels** — what the reader
   // typed is what the reader sees. `corner` is a boolean switch (true rounds the ends, false is
   // square) rather than a word. A setting that means a different thickness on a different monitor —
@@ -198,12 +202,21 @@
 
   function paint(tabs) {
     const chips = chips_of(tabs)
-    host.style.left = css(cfg.inset) + 'px'
+    const hitWidth = Math.max(HIT_WIDTH, css(cfg.inset) + css(cfg.width))
+    host.style.left = '0px'
+    host.style.width = hitWidth + 'px'
     const { gap, height } = metrics(chips.length)
-    group.style.width = css(cfg.width) + 'px'
-    group.style.gap = gap + 'px'
+    group.style.width = hitWidth + 'px'
+    // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge
+    // between chips stays a trigger and the chip positions are unchanged.
+    group.style.gap = '0px'
     group.replaceChildren()
     for (const chip of chips) {
+      const row = document.createElement('div')
+      row.className = '__skiff_chip_hit'
+      row.style.cssText =
+        `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
+        `padding-left:${css(cfg.inset)}px;display:flex;align-items:center;pointer-events:auto`
       const el = document.createElement('div')
       el.className = '__skiff_chip'
       // A solid block, no outline: the active chip is at full strength and the rest are the same colour
@@ -214,14 +227,14 @@
         `border-radius:${radius()};transition:opacity 120ms ease`
       // The name, not a picture: a four-pixel chip cannot show a page, and the tooltip is where "which
       // page" is answered precisely.
-      el.title = chip.title
-      el.addEventListener('mouseenter', () => {
+      row.title = chip.title
+      row.addEventListener('mouseenter', () => {
         el.style.opacity = '1'
       })
-      el.addEventListener('mouseleave', () => {
+      row.addEventListener('mouseleave', () => {
         el.style.opacity = chip.active ? '1' : '0.5'
       })
-      el.addEventListener('mousedown', (event) => {
+      row.addEventListener('mousedown', (event) => {
         event.preventDefault()
         event.stopPropagation()
         const request = { verb: '/rail_activate', index: chip.index }
@@ -230,7 +243,8 @@
         ask(request)
       })
       if (chip.sections) subdivide(el, chip.sections, chip.view, chip.active)
-      group.appendChild(el)
+      row.appendChild(el)
+      group.appendChild(row)
     }
   }
 
