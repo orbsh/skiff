@@ -270,6 +270,22 @@ fn a_write_pushes_a_delta_of_the_rows_it_moved() {
 }
 
 #[test]
+fn a_setting_write_pushes_the_new_config_to_every_window() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 11);
+
+    let answer = daemon.call(json!({ "verb": "/setting_set", "key": "hintOpacity", "value": "0.63" }));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+
+    // Every window — console or a plain page — is told the new config; nobody polls for it.
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/config_changed"), "{frame}");
+    assert_eq!(frame["config"]["hintOpacity"], json!(0.63), "{frame}");
+    let config = daemon.call(json!({ "verb": "/config" }));
+    assert_eq!(config["config"]["hintOpacity"], json!(0.63), "{config}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

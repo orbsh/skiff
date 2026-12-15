@@ -122,14 +122,11 @@ impl Link {
         self.delivered(Delta::default());
     }
 
-    /// Re-read `/config` and hand the listeners the keys that moved. `true` when something moved —
-    /// the only moment the chrome in other tabs has to be told to re-read its numbers.
+    /// Re-read `/config` and hand the listeners the keys that moved. `true` when something moved.
     ///
-    /// Nothing pushes config in skiff — one process, and the writer is the notifier — so the listeners
-    /// used to exist and never fire: a setting written on the `SETTING` surface left every consumer of
-    /// it (the theme, the indent, the strip's own numbers) drawing the value it had at load, for the
-    /// rest of the page's life. The diff is why a push still looks like a push, and why a key that did
-    /// not move is not repainted.
+    /// A write reaches the page from the daemon's `/config_changed` frame; this local read covers
+    /// the console's own write without depending on frame order, and a second application of the
+    /// same values is a no-op because the diff is against `last_config`.
     pub async fn refresh_config(self: &Rc<Self>) -> bool {
         let Ok(answer) = self.request("/config", Value::Null).await else {
             return false;
@@ -137,6 +134,15 @@ impl Link {
         let Some(next) = answer.get("config").and_then(|c| c.as_object()).cloned() else {
             return false;
         };
+        self.apply_config(next)
+    }
+
+    /// Apply a config object the daemon pushed, narrowing it to the keys that moved.
+    pub fn delivered_config(&self, next: serde_json::Map<String, Value>) {
+        self.apply_config(next);
+    }
+
+    fn apply_config(&self, next: serde_json::Map<String, Value>) -> bool {
         let changed: serde_json::Map<String, Value> = {
             let last = self.last_config.borrow();
             match last.as_ref() {
@@ -236,12 +242,11 @@ pub async fn call(verb: &str, args: Value) -> Result<Value, String> {
         }
         if !READ_VERBS.contains(&verb) {
             link.touched();
-            // A write can also move a setting, and a setting is drawn (the theme, the indent, the
-            // strip's own numbers). Re-reading the config here is what makes a change reach the screen
-            // without a reload; the chrome in the other tabs is only told when a key actually moved.
-            if link.refresh_config().await {
-                let _ = link.request("/chrome_changed", Value::Null).await;
-            }
+            // A write can also move a setting, and a setting is drawn. The daemon pushes the new
+            // config to every window too (`/config_changed`), which is what reaches other console
+            // pages and the chrome in every tab; this local read keeps the writer's own page in
+            // step even if the frame arrives later.
+            link.refresh_config().await;
         }
         return Ok(v);
     }

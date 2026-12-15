@@ -193,6 +193,13 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::delta(delta);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // A setting write moved the config: the console pages apply the new values and every
+        // page's chrome re-reads what it draws.
+        "/config_changed" => {
+            let config = value.get("config")?.clone();
+            crate::app::config_changed(config);
+            Some(r#"{"ok":true}"#.to_string())
+        }
         // A write moved the config, and the chrome is drawn from it: every tab re-reads its numbers.
         "/chrome_changed" => {
             crate::app::chrome_changed();

@@ -164,6 +164,19 @@ impl Inventory {
         }
     }
 
+    /// Send a frame to every registered window.
+    pub fn broadcast(&self, request: &str) {
+        let ids: Vec<String> = self
+            .lock()
+            .windows
+            .iter()
+            .map(|w| w.info.id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.deliver(&id, request);
+        }
+    }
+
     /// Send a frame to every registered window that holds a console tab.
     ///
     /// A delta belongs to the console, and there may be more than one console window; a failed

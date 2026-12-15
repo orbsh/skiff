@@ -1258,6 +1258,26 @@ pub fn App() -> impl IntoView {
             let _ =
                 js_sys::Reflect::set(&win, &"__skiff_delta".into(), on_delta.as_ref());
             on_delta.forget(); // one page, one handler
+
+            // The daemon's config push: a setting write reaches every console page and the chrome
+            // in every tab without anyone re-reading first.
+            let link_config = Rc::clone(&link);
+            let on_config = Closure::<dyn Fn(wasm_bindgen::JsValue)>::new(
+                move |value: wasm_bindgen::JsValue| {
+                    let text = js_sys::JSON::stringify(&value)
+                        .ok()
+                        .and_then(|s| s.as_string())
+                        .unwrap_or_default();
+                    if let Ok(serde_json::Value::Object(map)) =
+                        serde_json::from_str::<serde_json::Value>(&text)
+                    {
+                        link_config.delivered_config(map);
+                    }
+                },
+            );
+            let _ =
+                js_sys::Reflect::set(&win, &"__skiff_config".into(), on_config.as_ref());
+            on_config.forget(); // one page, one handler
         }
         // Read once on load: a push that landed before this script ran has no listener yet.
         spawn_local(async move {

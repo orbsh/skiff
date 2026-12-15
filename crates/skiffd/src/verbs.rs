@@ -64,12 +64,13 @@ impl Verbs {
     /// Refold the store's setting overrides over the file layers. Called at startup and after
     /// `/setting_set` or `/setting_reset`: `self.config` is what `/config` serves and what the
     /// daemon's own readers (`exclusions`, `setting_ls`) consult, so a write has to move it now.
-    fn reload_config(&mut self) {
+    /// Returns whether the merged config actually changed.
+    fn reload_config(&mut self) -> bool {
         let overrides: Vec<(String, String)> = match self.store.settings_all() {
             Ok(rows) => rows.into_iter().map(|(_, r)| (r.key, r.value)).collect(),
             Err(e) => {
                 eprintln!("config: cannot read setting overrides: {e}");
-                return;
+                return false;
             }
         };
         let mut cfg = self.base_config.clone();
@@ -77,7 +78,19 @@ impl Verbs {
         if !refused.is_empty() {
             eprintln!("config: ignored override(s): {}", refused.join(", "));
         }
+        let changed = self.config != cfg;
         self.config = cfg;
+        changed
+    }
+
+    /// Every window draws some piece of the config (rail, scroll, hints, omnibar, console theme):
+    /// a config write is a push, not a note for the next reload.
+    fn publish_config(&self) {
+        let Some(inventory) = self.inventory.as_ref() else {
+            return;
+        };
+        let frame = json!({ "verb": "/config_changed", "config": self.config }).to_string();
+        inventory.broadcast(&frame);
     }
 
     /// Attach the window inventory. Called once, by whichever process has windows: `run` fills it from
@@ -845,13 +858,19 @@ impl Verbs {
             return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
         }
         let (id, created) = self.store.setting_put(key, &text, now_ms()).map_err(err)?;
-        self.reload_config();
+        if self.reload_config() {
+            self.publish_config();
+        }
         Ok(json!({ "key": key, "id": id, "created": created }))
     }
 
     /// Drop every override in one config group, so the file's values answer again.
     fn setting_reset(&mut self, req: &Value) -> Result<Value, String> {
-        let group = req.get("group").and_then(Value::as_str).unwrap_or("").trim();
+        let group = req
+            .get("group")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let Some(keys) = crate::config::group_keys(group) else {
             return Err(format!("setting: unknown group {group:?}"));
         };
@@ -861,7 +880,9 @@ impl Verbs {
                 removed += 1;
             }
         }
-        self.reload_config();
+        if self.reload_config() {
+            self.publish_config();
+        }
         Ok(json!({ "group": group, "removed": removed }))
     }
 

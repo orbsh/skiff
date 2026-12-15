@@ -2288,6 +2288,22 @@ fn with_console_frame(code: &str) {
     });
 }
 
+/// Run a snippet in every page of this process (every window, every tab, every pane).
+fn all_panes(code: &str) {
+    let code = CefString::from(code);
+    STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            for tab in strip.tabs.borrow().iter() {
+                for pane in &tab.panes {
+                    if let Some(frame) = pane.browser().and_then(|b| b.main_frame()) {
+                        frame.execute_java_script(Some(&code), None, 0);
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// A delta frame from the daemon: hand the rows that moved to every console page.
 ///
 /// The panel applies them by id (`on_delta`), so a write anywhere — this window's own report, the
@@ -2297,6 +2313,17 @@ pub fn delta(delta: Value) {
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!("window.__skiff_delta && window.__skiff_delta(JSON.parse({quoted}))");
     with_console_frame(&script);
+}
+
+/// A config frame from the daemon: every console page applies the new values, and every page's
+/// chrome re-reads the numbers it draws (rail, scrollbar, hints, omnibar).
+pub fn config_changed(config: Value) {
+    let payload = config.to_string();
+    let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!(
+        "window.__skiff_config && window.__skiff_config(JSON.parse({quoted})); {CHROME_POKE}"
+    );
+    all_panes(&script);
 }
 
 /// Whether `id` is the page currently carrying the active mark (`0` never does).
@@ -2484,18 +2511,7 @@ pub fn page_colour(browser: Option<&Browser>, colour: &str) {
 /// what it was drawn from, hidden ones included, because a hidden tab is one switch away from being the
 /// tab you are looking at and must already be right when it arrives.
 pub fn chrome_changed() {
-    let code = CefString::from(CHROME_POKE);
-    STRIPS.with(|strips| {
-        for strip in strips.borrow().iter() {
-            for tab in strip.tabs.borrow().iter() {
-                for pane in &tab.panes {
-                    if let Some(frame) = pane.browser().and_then(|b| b.main_frame()) {
-                        frame.execute_java_script(Some(&code), None, 0);
-                    }
-                }
-            }
-        }
-    });
+    all_panes(CHROME_POKE);
 }
 
 /// The console says what its surfaces are, and which one is current: recorded by browser id, then the
