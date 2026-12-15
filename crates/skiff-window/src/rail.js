@@ -38,9 +38,8 @@
   // than `length`, this only keeps the arithmetic from going negative.
   const MIN_CHIP = 8
 
-  // The hit column starts at the page edge and reaches at least this far in, so the indicator is not
-  // a 4 px target: the inset gap, the chip and the empty strip beside it all answer the pointer.
-  const HIT_WIDTH = 16
+  // The hit column starts at the page edge and ends at the chip's outer edge: the visible inset gap
+  // between the indicator and the page edge is air only to the eye — the pointer still hits the chip.
 
   // The config's numbers (`strip { width inset length }`) are **logical pixels** — what the reader
   // typed is what the reader sees. `corner` is a boolean switch (true rounds the ends, false is
@@ -236,7 +235,7 @@
 
   function paint(tabs) {
     const chips = chips_of(tabs)
-    const hitWidth = Math.max(HIT_WIDTH, css(cfg.inset) + css(cfg.width))
+    const hitWidth = css(cfg.inset) + css(cfg.width)
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
     const { gap, heights } = metrics(chips)
