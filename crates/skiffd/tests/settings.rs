@@ -87,3 +87,27 @@ fn resetting_a_group_restores_the_file_value() {
     // Another group's override is untouched.
     assert_eq!(in_force(&mut verbs, "thumbnails"), json!(true));
 }
+
+#[test]
+fn resetting_one_key_leaves_the_rest_of_its_group() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = SkiffStore::open(dir.path()).expect("store");
+    let mut verbs = Verbs::new(store, base(), dir.path().to_path_buf());
+    call(
+        &mut verbs,
+        json!({ "verb": "/setting_set", "key": "hintOpacity", "value": "0.5" }),
+    );
+    call(
+        &mut verbs,
+        json!({ "verb": "/setting_set", "key": "hintTextUpper", "value": "true" }),
+    );
+
+    let answer = call(
+        &mut verbs,
+        json!({ "verb": "/setting_reset", "key": "hintOpacity" }),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    assert_eq!(in_force(&mut verbs, "hintOpacity"), json!(0.8));
+    assert_eq!(row_of(&mut verbs, "hintOpacity")["override"], Value::Null);
+    assert_eq!(row_of(&mut verbs, "hintTextUpper")["override"], json!("true"));
+}

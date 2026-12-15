@@ -93,6 +93,8 @@ enum Cmd {
     },
     /// Read the store and the config, and report what is in them (the migration check)
     Check,
+    /// Print this executable's path (the launcher compares it with the running daemon's `/status`)
+    Exe,
     /// Send one verb to the daemon and print its answer (the CLI's half of the socket)
     Call {
         /// A request line: `{"verb":"/windows"}`
@@ -120,6 +122,9 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let out = match cli.cmd {
         Cmd::Check => check(),
+        Cmd::Exe => std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .map(|p| println!("{}", p.display())),
         Cmd::Call { request, socket } => call(&request, socket.as_deref()),
         Cmd::Save { url, title, no_thumb, ctx } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
         Cmd::Run { socket } => run(socket.as_deref()),

@@ -231,6 +231,10 @@ impl Verbs {
         Ok(json!({
             "open_pages": live.len(),
             "ctx": ctx_name(&self.store)?,
+            "pid": std::process::id(),
+            "exe": std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         }))
     }
 
@@ -864,8 +868,27 @@ impl Verbs {
         Ok(json!({ "key": key, "id": id, "created": created }))
     }
 
-    /// Drop every override in one config group, so the file's values answer again.
+    /// Drop an override so the file's value answers again. With `key`, that one key; with `group`,
+    /// every override in that config group. Either way the merged config is refolded and pushed.
     fn setting_reset(&mut self, req: &Value) -> Result<Value, String> {
+        if let Some(key) = req
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            if !crate::config::key_infos()
+                .iter()
+                .any(|info| info.key == key)
+            {
+                return Err(format!("setting: unknown key {key:?}"));
+            }
+            let removed = self.store.setting_delete(key).map_err(err)?;
+            if self.reload_config() {
+                self.publish_config();
+            }
+            return Ok(json!({ "key": key, "removed": removed }));
+        }
         let group = req
             .get("group")
             .and_then(Value::as_str)

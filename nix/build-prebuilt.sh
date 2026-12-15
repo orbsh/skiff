@@ -29,6 +29,12 @@ cef_file="$dest/$(basename "$cef_tar")"
 bin_hash="$(nix hash file --type sha256 --sri "$bin_file")"
 cef_hash="$(nix hash file --type sha256 --sri "$cef_file")"
 
+# Pre-populate the store at the FOD output path (same hash + name), so `nix build` treats the
+# fixed-output derivation as already valid and never runs curl inside the sandbox. fetchurl's name
+# for the binary is `skiffd`, not the mirror file's basename.
+nix store add --mode flat --name skiffd "$bin_file" >/dev/null
+nix store add --mode flat "$cef_file" >/dev/null
+
 cat > nix/prebuilt.json <<EOF
 {
   "skiffd": {
