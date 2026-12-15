@@ -93,8 +93,10 @@ pub fn start() -> bool {
 
     let mut client = ShotClient::new();
     let url = CefString::from(url.as_str());
-    let mut settings = BrowserSettings::default();
-    settings.background_color = 0xFFFF_FFFF;
+    // One definition of a page's settings (`app::paper_settings`), plus the rate this one paints at:
+    // 30 is CEF's documented default and 0 would be clamped to 1, i.e. a still frame cached from a
+    // page that was still reflowing.
+    let mut settings = crate::app::paper_settings();
     settings.windowless_frame_rate = 30;
 
     // A collector renders no chrome unless asked: the flag travels with the browser into its renderer
