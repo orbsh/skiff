@@ -647,6 +647,28 @@ pub fn parse(text: &str) -> Result<Value, String> {
                     kb.insert(child.name().value().to_string(), to_json(value, false));
                 }
             }
+        } else if gname == "commands" {
+            // User-defined omnibar commands: a URL template (optionally with `{q}` for the argument)
+            // plus the label, placeholder and destination the omnibar draws. The engine registers
+            // these through the same `define` call the built-in commands use.
+            let cmds = out
+                .entry("commands")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            let Some(cmds) = cmds.as_object_mut() else {
+                continue;
+            };
+            for child in children(group) {
+                let mut spec = serde_json::Map::new();
+                if let Some(arg) = first_arg(child) {
+                    spec.insert("url".to_string(), to_json(arg, false));
+                }
+                for opt in children(child) {
+                    let Some(arg) = first_arg(opt) else { continue };
+                    let key = opt.name().value().to_string();
+                    spec.insert(key, to_json(arg, false));
+                }
+                cmds.insert(child.name().value().to_string(), Value::Object(spec));
+            }
         } else if gname == "extract" {
             // Structured (ADR-export): scalar children are the global rule;
             // a child node with a block is a per-host rule whose node name
@@ -715,7 +737,7 @@ fn apply_layer(base: &mut serde_json::Map<String, Value>, parsed: Value) {
         return;
     };
     let mut mergeable: Vec<(&str, serde_json::Map<String, Value>)> = Vec::new();
-    for key in ["keybindings", "extensions", "extract"] {
+    for key in ["keybindings", "extensions", "extract", "commands"] {
         if let Some(Value::Object(group)) = parsed.remove(key)
             && !group.is_empty()
         {
@@ -1151,6 +1173,20 @@ scroll { stepLines 4 }
             cfg["pages"]["exclude"],
             json!(["https://vault.bitwarden.com", "chrome-extension://abc"])
         );
+    }
+
+    #[test]
+    fn commands_group_parses_and_merges_by_name() {
+        let cfg = parse(
+            "commands {\n    gh {\n        desc \"GitHub search\"\n        url \"https://github.com/search?q={q}\"\n        destination \"tab\"\n    }\n}\n",
+        )
+        .unwrap();
+        assert_eq!(cfg["commands"]["gh"]["desc"], json!("GitHub search"));
+        assert_eq!(
+            cfg["commands"]["gh"]["url"],
+            json!("https://github.com/search?q={q}")
+        );
+        assert_eq!(cfg["commands"]["gh"]["destination"], json!("tab"));
     }
 
     #[test]

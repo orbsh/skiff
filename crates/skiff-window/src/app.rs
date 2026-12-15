@@ -58,10 +58,6 @@ static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 /// focus, and a pre-key event has no time to ask.
 static EDITABLE: AtomicBool = AtomicBool::new(false);
 
-/// `Alt+q` was pressed while the console was still coming up. The page has no listener before its first
-/// script runs, so the menu is asked for again when the load ends (`Page::on_load_end`).
-static MENU_PENDING: AtomicBool = AtomicBool::new(false);
-
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
@@ -469,34 +465,6 @@ impl Strip {
             self.show(index);
         } else {
             self.open(CONSOLE, true);
-        }
-    }
-
-    /// `Alt+q`: the console's surfaces, listed by the page that publishes them (`__skiff_sections`).
-    /// Nothing here knows their names — the console is the one thing that does.
-    fn menu(&self) {
-        match self
-            .tabs
-            .borrow()
-            .iter()
-            .position(|t| t.url().starts_with(CONSOLE))
-        {
-            Some(index) => {
-                self.show(index);
-                let frame = self.tabs.borrow()[index]
-                    .browser()
-                    .and_then(|browser| browser.main_frame());
-                if let Some(frame) = frame {
-                    let code = CefString::from(MENU_CALL);
-                    frame.execute_java_script(Some(&code), None, 0);
-                }
-            }
-            // A console that does not exist yet has no script to hear the call: the request waits for
-            // the load, and the page there draws the menu once it has published its list.
-            None => {
-                MENU_PENDING.store(true, Ordering::Relaxed);
-                self.open(CONSOLE, true);
-            }
         }
     }
 
@@ -964,7 +932,7 @@ impl Move {
 /// - moving, `e`/`E` and `d`/`D`+`SPC`: half a page on the plain key, a whole page on its shift form, the
 ///   small move on the cheap key because it is the one you repeat. `h`/`j`/`k`/`l` move a line at a time,
 ///   `g`/`G` jump to the ends;
-/// - `w`/`r` walk the page's own history, `f` reloads it, `i` puts the caret in the first field;
+/// - `w`/`r` walk the page's own history; `:` opens the blank command line, `o`/`O` the prefilled `open `/`new ` forms; `f` reloads it, `i` puts the caret in the first field;
 /// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
 ///   tabs, so `x`/`c` and the Alt pairs `Alt+j`/`Alt+k` and `Alt+w`/`Alt+r` are aliases on one walk;
 /// - `a`/`A` are mudra's aliases for the address line, which skiff calls `o`/`O`;
@@ -989,6 +957,8 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'w', true) => Action::StepTab(-1),
         (b'c', false) => Action::StepTab(1),
         (b'x', false) => Action::StepTab(-1),
+        // The command line: blank omnibar. `o`/`O`/`Alt+o` open the prefilled forms (`open ` / `new `).
+        (b':', false) => Action::Session(session::COMMAND),
         // Two families, three destinations.
         (b's', false) => Action::Session(session::HINT),
         (b'S', false) => Action::Session(session::HINT_TAB),
@@ -1070,6 +1040,7 @@ pub mod session {
         Omnibar,
         OmnibarTab,
         OmnibarWindow,
+        Command,
     }
 
     impl Session {
@@ -1082,6 +1053,7 @@ pub mod session {
                 Session::Omnibar => "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")",
                 Session::OmnibarTab => "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")",
                 Session::OmnibarWindow => "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")",
+                Session::Command => "window.__skiff_omnibar && window.__skiff_omnibar(\"command\")",
             }
         }
 
@@ -1104,6 +1076,7 @@ pub mod session {
     pub const OMNIBAR: Session = Session::Omnibar;
     pub const OMNIBAR_TAB: Session = Session::OmnibarTab;
     pub const OMNIBAR_WINDOW: Session = Session::OmnibarWindow;
+    pub const COMMAND: Session = Session::Command;
 
     /// `m`: the page as markdown. `markdown.js` walks the DOM and the daemon writes the file — the page
     /// half is here, and it is not a key session: nothing about the page's keys changes while it runs.
@@ -1154,23 +1127,24 @@ fn console(browser: Option<&mut Browser>) -> bool {
     }
 }
 
-/// One call, because the list is the console's own: `menu.js` reads `__skiff_sections` and switches with
-/// `__skiff_set_view`, the same call the rail's sub-chips make.
-const MENU_CALL: &str = "window.__skiff_menu && window.__skiff_menu()";
-
 /// `q` lands on the index (the console's first surface, `page`), even when the console tab was last
 /// left on another surface such as settings. If the console is still loading, its default surface is
 /// already `page`, so the guard only has to avoid throwing before it renders.
 const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"page\")";
 
+/// `Alt+q`: the console's surfaces as a prefilled `console ` line in the omnibar, from whatever page
+/// the reader is on. Nothing here knows their names — the console is the one thing that does.
+const CONSOLE_OMNIBAR_CALL: &str =
+    "window.__skiff_omnibar && window.__skiff_omnibar(\"console\")";
+
 fn menu(browser: Option<&mut Browser>) -> bool {
-    match browser.and_then(|b| strip_of(&b)) {
-        Some(strip) => {
-            strip.menu();
-            true
-        }
-        None => false,
-    }
+    let Some(browser) = browser else { return false };
+    let Some(frame) = browser.main_frame() else {
+        return false;
+    };
+    SESSION_OPEN.store(true, Ordering::Relaxed);
+    frame.execute_java_script(Some(&CefString::from(CONSOLE_OMNIBAR_CALL)), None, 0);
+    true
 }
 
 /// The page's report on its focus (`/editable`). Answers with what the window now holds, so a report can
@@ -1582,11 +1556,6 @@ wrap_load_handler! {
                 let code = CefString::from(CONSOLE_BLUR);
                 frame.execute_java_script(Some(&code), None, 0);
             }
-            if !url.starts_with(CONSOLE) || !MENU_PENDING.swap(false, Ordering::Relaxed) {
-                return;
-            }
-            let code = CefString::from(MENU_CALL);
-            frame.execute_java_script(Some(&code), None, 0);
         }
 
         fn on_load_error(
@@ -2481,6 +2450,55 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         }
     }
     json!({ "ok": true, "tabs": tabs, "geometry": geometry }).to_string()
+}
+
+/// The console's surfaces, for the omnibar's `console ` command: the list the console published in
+/// `/sections`, in the console's own order. Nothing here sorts it — fixed order is the contract.
+pub fn console_sections(browser: Option<&Browser>) -> String {
+    let Some(strip) = browser.and_then(strip_of) else {
+        return r#"{"ok":false,"err":"no strip"}"#.to_string();
+    };
+    let tabs = strip.tabs.borrow();
+    let Some(tab) = tabs.iter().find(|tab| tab.url().starts_with(CONSOLE)) else {
+        return r#"{"ok":false,"err":"no console tab"}"#.to_string();
+    };
+    let id = tab.browser().map(|b| b.identifier()).unwrap_or(-1);
+    drop(tabs);
+    let (sections, view) = SECTIONS
+        .with(|s| s.borrow().get(&id).cloned())
+        .unwrap_or((Vec::new(), String::new()));
+    if sections.is_empty() {
+        return r#"{"ok":false,"err":"console has not published its surfaces"}"#.to_string();
+    }
+    json!({ "ok": true, "sections": sections, "view": view }).to_string()
+}
+
+/// Show the console tab and switch it to `view`: what the omnibar's `console ` command picks.
+pub fn console_view(browser: Option<&Browser>, view: &str) -> String {
+    let Some(strip) = browser.and_then(strip_of) else {
+        return r#"{"ok":false,"err":"no strip"}"#.to_string();
+    };
+    let found = strip
+        .tabs
+        .borrow()
+        .iter()
+        .position(|tab| tab.url().starts_with(CONSOLE));
+    let Some(index) = found else {
+        strip.open(CONSOLE, true);
+        return json!({ "ok": true, "opened": true, "view": "page" }).to_string();
+    };
+    strip.show(index);
+    let frame = strip.tabs.borrow()[index]
+        .browser()
+        .and_then(|b| b.main_frame());
+    if let Some(frame) = frame {
+        let literal = serde_json::Value::String(view.to_string()).to_string();
+        let code = format!(
+            "window.__skiff_set_view && window.__skiff_set_view({literal})"
+        );
+        frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
+    }
+    json!({ "ok": true, "view": view }).to_string()
 }
 
 /// The window's title line: the page's title, with the app's name in front.

@@ -172,3 +172,16 @@ default {
         indent 1.4         // page-tree indent per nesting level, in em
     }
 }
+
+// Omnibar commands: top-level `commands { }` adds URL-template commands to the same registry as the
+// built-in `open`, `new` and `console` (the argument fills `{q}`, URL-encoded; `destination` is
+// here | tab | window; `desc` and `placeholder` are what the panel shows).
+//
+// commands {
+//     gh {
+//         desc "GitHub search"
+//         placeholder "search GitHub"
+//         url "https://github.com/search?q={q}"
+//         destination "tab"
+//     }
+// }

@@ -45,6 +45,9 @@ thread_local! {
 /// because the hints need that function to ask for a window and to report that the session ended.
 pub const HINTS: &str = include_str!("hint.js");
 
+/// The omnibar's command engine: registry, parser, async completion. Installed before `omnibar.js`.
+pub const COMMANDLINE: &str = include_str!("commandline.js");
+
 /// The omnibar, installed the same way and for the same reason.
 pub const OMNIBAR: &str = include_str!("omnibar.js");
 
@@ -63,10 +66,6 @@ pub const MARKDOWN: &str = include_str!("markdown.js");
 /// Whether the focused element takes text. Reported, never asked: a pre-key event cannot wait for a
 /// renderer, so the answer has to have arrived before the key does.
 pub const EDITABLE: &str = include_str!("editable.js");
-
-/// The console's surfaces, as a list `Alt+q` can move through. The list itself is the panel's
-/// (`__skiff_sections`); this only draws it where the rail's chips already are.
-pub const MENU: &str = include_str!("menu.js");
 
 /// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
 ///
@@ -183,6 +182,15 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             let view = value.get("view").and_then(serde_json::Value::as_str).unwrap_or("");
             crate::app::set_sections(browser, sections, view);
             Some(r#"{"ok":true}"#.to_string())
+        }
+        // The omnibar's `console ` command: read the console's published surfaces and switch its view.
+        "/console_sections" => Some(crate::app::console_sections(browser)),
+        "/console_view" => {
+            let view = value
+                .get("view")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("page");
+            Some(crate::app::console_view(browser, view))
         }
         // The page the reader is looking at, across every window: the console asks once when its
         // panel loads, and gets later moves pushed through `__skiff_set_active`.
@@ -353,6 +361,8 @@ wrap_render_process_handler! {
             // Hints live with the page: installed once per context, not re-parsed on every keypress.
             let hints = CefString::from(HINTS);
             frame.execute_java_script(Some(&hints), None, 0);
+            let commandline = CefString::from(COMMANDLINE);
+            frame.execute_java_script(Some(&commandline), None, 0);
             let omnibar = CefString::from(OMNIBAR);
             frame.execute_java_script(Some(&omnibar), None, 0);
             let colour = CefString::from(COLOUR);
@@ -363,8 +373,6 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&scroll), None, 0);
             let markdown = CefString::from(MARKDOWN);
             frame.execute_java_script(Some(&markdown), None, 0);
-            let menu = CefString::from(MENU);
-            frame.execute_java_script(Some(&menu), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }

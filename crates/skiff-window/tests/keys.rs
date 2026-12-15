@@ -10,6 +10,12 @@ use skiff_window::app::{
 };
 
 #[test]
+fn colon_opens_the_command_line() {
+    assert_eq!(shortcut(b':', false), Some(Action::Session(session::COMMAND)));
+    assert_eq!(shortcut(b':', true), None);
+}
+
+#[test]
 fn q_is_the_index_page_and_alt_q_is_its_menu() {
     assert_eq!(shortcut(b'q', false), Some(Action::Console));
     assert_eq!(shortcut(b'q', true), Some(Action::ConsoleMenu));
@@ -137,7 +143,7 @@ fn z_closes_and_mudras_other_page_keys_are_named() {
     //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url
     //   `:` command line       — the omnibar is the address line (ADR-0005)
     //   `?` the keymap panel   — a surface nobody has drawn yet
-    for key in [b't', b'P', b'b', b'M', b':', b'?'] {
+    for key in [b't', b'P', b'b', b'M', b'?'] {
         assert_eq!(shortcut(key, false), None, "{}", key as char);
     }
 }

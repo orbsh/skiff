@@ -179,6 +179,23 @@ Two honest paths, and they are not equivalent:
 The first is implemented; the second stays on the table. Nothing in the rail's layout depends on which
 one supplies the colour.
 
+### One command line, many commands
+
+The omnibar is a command line, not an address box with extra keys. Its engine is the independent
+`commandline.js` module (`window.__skiff_commands`): a registry of commands, a parser for
+`<command> <argument>`, and a completion interface (`preview` synchronous, `complete` async,
+`placeholder`, `delay`, `run`) that the panel only draws. A command is a plain object
+`{ name, desc, placeholder, complete, preview, run }`; any page script can add one with
+`__skiff_commands.define(...)`, and the config's top-level `commands { name { url "…{q}…"; desc "…";
+placeholder "…"; destination "tab" } }` adds URL-template commands through the same call.
+
+Every way in is the same line with a different prefill: `o`/`a` → `open `, `O`/`A` → `new `,
+`Alt+o` → `new ` (new window), `Alt+q` → `console `, `:` → blank command line. `open ` and `new `
+share the address completer (typed address/search row, live pages, ranked history), with placeholder
+and destination derived from the command and invocation; `console ` lists the console's published
+surfaces in their fixed order, never ranked. Enter on a command-name row fills `name ` rather than
+closing the panel. `Alt+digit` takes the first ten rows directly (`0` is the tenth), in every mode.
+
 ## Keys
 
 The table is mudra's whole set, not a subset of it: a reader who came from mudra should not have to learn a second keymap for something skiff still does. `app::shortcut(key, alt)` is that table — one pure function, `Option<Action>`, no match arms hidden in the key handler — and `tests/keys.rs` asserts every row of it without a display, which is the difference between "I bound it" and "it is bound".
@@ -186,10 +203,11 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | key | meaning |
 | --- | --- |
 | `s` / `S` / `Alt+s` | hints: the three destinations below |
-| `o` / `O` / `Alt+o` | the omnibar, the same three |
-| `a` / `A` | the omnibar's other two names — mudra's pair, here and in a new tab |
+| `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three |
+| `a` / `A` | the omnibar's other two names — mudra's pair, same prefills |
+| `:` | the blank omnibar command line (commands `open`, `new`, `console`, and user-defined ones) |
 | `q` | the index page: the console's tab opened in this window when it is not there, switched to its `page` surface (never wherever the console was left) |
-| `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
+| `Alt+q` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
 | `Alt+r` / `Alt+w` | the left-hand pair for the same walk: next / previous tab |
 | `x` / `c` | the same walk under mudra's names: previous / next tab (mudra's `w`/`r` are history back/forward) |
@@ -230,7 +248,6 @@ Seven keys name nothing skiff has, and each is unbound for a reason rather than 
 | `P` | mudra's page list: the strip is that list |
 | `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
-| `:` | a command line: the omnibar is the address line (ADR-0005) |
 | `?` | the keymap panel: a surface nobody has drawn |
 | `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
 

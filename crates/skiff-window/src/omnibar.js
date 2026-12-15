@@ -1,4 +1,6 @@
-// Skiff's omnibar: the address line and its candidate list, ported from mudra's command panel.
+// Skiff's omnibar: one command line for addresses, console surfaces and user commands. The
+// command registry and completion engine live in `commandline.js`; this file is the panel that draws
+// their rows and starts them prefilled (`open `, `new `, `console `) or blank (`:`).
 //
 // Drawn by the page, not by a second CEF window: the window is already the place you are looking at,
 // and an overlay is the shortest path to a caret in it. Installed with the page context beside
@@ -12,6 +14,8 @@
 // the way Esc does, and the list never shows a row that belongs to a query that is not on the line.
 (() => {
   if (window.__skiff_omnibar) return
+  const commands = window.__skiff_commands
+  if (!commands) return
 
   // One round trip per typing pause, not per keystroke: 60ms is under the gap between two keys pressed
   // at speed, so a word still collapses into one query.
@@ -33,8 +37,10 @@
   // `browser { search }`: the template a phrase that is not an address is resolved through.
   let searchTemplate = 'https://www.google.com/search?q={q}'
 
-  let open = null // { mode, root, field, list, items, sel, typed, timer, away, onKey }
+  let open = null // { mode, destination, root, field, list, items, sel, typed, timer, away, onKey }
   const answers = new Map() // query -> rows, most recent last
+  let customNames = [] // config-defined commands, replaced on a config change
+  let filterSeq = 0
 
   // ---- the browser channel ----
   const waiting = new Map()
@@ -82,6 +88,7 @@
     if (typeof c.cmdScrollbar === 'number') skin.scrollbar = c.cmdScrollbar
     if (typeof c.cmdBg === 'string' && c.cmdBg.trim()) skin.bg = c.cmdBg
     if (typeof c.cmdFg === 'string' && c.cmdFg.trim()) skin.fg = c.cmdFg
+    if (c.commands && typeof c.commands === 'object') defineCustomCommands(c.commands)
   }
   ask('/config').then(applyConfig)
   window.__skiff_omnibar_poke = () => {
@@ -195,48 +202,198 @@
     })
   }
 
-  /** Ask for the rows this line means. The keystroke paints from the cache; the answer replaces it. */
+  // ---- the built-in commands ----
+  // `open` and `new` are the same address completer under two destinations; `console` lists the
+  // console's surfaces in the order the console published them (fixed, never ranked).
+
+  function addressPlaceholder(which, ctx) {
+    if (which === 'new') {
+      return ctx && ctx.destination === 'window'
+        ? 'address or search (new window)'
+        : 'address or search (new tab)'
+    }
+    if (ctx && ctx.destination === 'window') return 'address or search (new window)'
+    if (ctx && ctx.destination === 'tab') return 'address or search (new tab)'
+    return 'address or search (here)'
+  }
+
+  function addressPreview(arg) {
+    const query = String(arg || '').trim().toLowerCase()
+    return addressRows(typedRow(arg), nearest(query) || [])
+  }
+
+  async function addressComplete(arg) {
+    const query = String(arg || '').trim().toLowerCase()
+    const cached = nearest(query)
+    const answer = await ask('/ctx_pages', { q: String(arg || '').trim() })
+    const typed = typedRow(arg)
+    if (!answer || answer.ok === false) {
+      if (cached) return addressRows(typed, cached)
+      return [
+        ...addressRows(typed, []),
+        { label: `! ${(answer && answer.err) || 'no answer'}`, kind: 'error' },
+      ]
+    }
+    const rows = (answer.pages || []).map((p) => ({
+      label: p.url,
+      desc: p.title || '',
+      value: p.url,
+      kind: 'url',
+      bare: bare(p.url),
+    }))
+    remember(query, rows)
+    return addressRows(typed, rows)
+  }
+
+  function openAddress(arg, item, destination) {
+    const chosen =
+      item && (item.kind === 'url' || item.kind === 'literal') ? item.value : ''
+    const url = chosen || (typedRow(arg) || {}).value || ''
+    if (url) go(url, destination)
+  }
+
+  commands.define({
+    name: 'open',
+    desc: 'open an address or search here',
+    placeholder: (_arg, ctx) => addressPlaceholder('open', ctx),
+    preview: (arg) => addressPreview(arg),
+    complete: (arg) => addressComplete(arg),
+    delay: DEBOUNCE_MS,
+    run: (arg, item, ctx) => {
+      const destination = ctx && ctx.destination ? ctx.destination : 'here'
+      openAddress(arg, item, destination === 'window' ? 'window' : destination)
+    },
+  })
+
+  commands.define({
+    name: 'new',
+    desc: 'open an address or search in a new tab',
+    placeholder: (_arg, ctx) => addressPlaceholder('new', ctx),
+    preview: (arg) => addressPreview(arg),
+    complete: (arg) => addressComplete(arg),
+    delay: DEBOUNCE_MS,
+    run: (arg, item, ctx) => {
+      const destination = ctx && ctx.destination === 'window' ? 'window' : 'tab'
+      openAddress(arg, item, destination)
+    },
+  })
+
+  // Console surfaces, in the console's own order, cached between opens. A click (or a pick) asks
+  // the browser process to show the console tab and switch its view — works from any page.
+  let consoleCache = null
+
+  function consoleRows(arg) {
+    if (!consoleCache) return null
+    const q = String(arg || '').trim().toLowerCase()
+    return consoleCache.sections
+      .filter((s) => s && typeof s.name === 'string')
+      .filter((s) => !q || String(s.name).toLowerCase().includes(q))
+      .map((s) => {
+        const name = String(s.name).toLowerCase()
+        return {
+          label: name,
+          desc: name === consoleCache.view ? 'current' : 'console surface',
+          value: String(s.name),
+          kind: 'console',
+        }
+      })
+  }
+
+  commands.define({
+    name: 'console',
+    desc: 'switch the console surface',
+    placeholder: () => 'console surface (fixed order)',
+    preview: (arg) => consoleRows(arg),
+    complete: async (arg) => {
+      const answer = await ask('/console_sections')
+      if (!answer || answer.ok === false) {
+        if (consoleCache) return consoleRows(arg) || []
+        return [{ label: `! ${(answer && answer.err) || 'console unavailable'}`, kind: 'error' }]
+      }
+      consoleCache = {
+        sections: Array.isArray(answer.sections) ? answer.sections : [],
+        view: String(answer.view || ''),
+      }
+      return consoleRows(arg) || []
+    },
+    run: (arg, item) => {
+      const view =
+        item && item.kind === 'console' ? item.value : String(arg || '').trim().toLowerCase()
+      if (view) tell('/console_view', { view })
+    },
+  })
+
+  // User commands from `commands { name { url "…"; desc "…"; placeholder "…"; destination "tab" } }`.
+  // They ride the same registry: a URL template is the whole command for now; `{q}` takes the
+  // argument (URL-encoded), and without `{q}` the URL is opened as it stands.
+  function defineCustomCommands(defs) {
+    for (const name of customNames) commands.undefine(name)
+    customNames = []
+    const builtin = new Set(['open', 'new', 'console'])
+    for (const [rawName, def] of Object.entries(defs || {})) {
+      if (!def || typeof def !== 'object') continue
+      const name = String(rawName || '').trim()
+      if (!name || builtin.has(name)) continue
+      const template = typeof def.url === 'string' ? def.url : ''
+      if (!template) continue
+      const desc = typeof def.desc === 'string' ? def.desc : name
+      const placeholder = typeof def.placeholder === 'string' ? def.placeholder : desc
+      const destination =
+        def.destination === 'tab' || def.destination === 'window' ? def.destination : 'here'
+      const resolve = (arg) =>
+        template.includes('{q}')
+          ? template.replaceAll('{q}', encodeURIComponent(String(arg || '').trim()))
+          : template
+      const rows = (arg) => {
+        const value = resolve(arg)
+        if (!value) return []
+        const label = template.includes('{q}') ? `${name} ${String(arg || '').trim()}`.trim() : value
+        return [{ label, desc, value, kind: 'literal' }]
+      }
+      commands.define({
+        name,
+        desc,
+        placeholder,
+        preview: (arg) => rows(arg),
+        complete: async (arg) => rows(arg),
+        delay: 30,
+        run: (arg, item) => {
+          const value = item && item.value ? item.value : resolve(arg)
+          if (value) go(value, destination)
+        },
+      })
+      customNames.push(name)
+    }
+  }
+
+  /** Ask the engine for the rows this line means. Preview paints at once, completion replaces it. */
   function filter(text) {
     if (!open) return
     open.typed = text
     open.sel = 0
     clearTimeout(open.timer)
-    const typed = typedRow(text)
-    const query = text.trim().toLowerCase()
-    // Rows for a longer query must never stand in under this one: that is a row Enter would take you
-    // to by mistake. A prefix's rows are the honest stand-in, and the typed row is always first.
-    const cached = nearest(query)
-    open.items = addressRows(typed, cached || [])
+    const token = ++filterSeq
+    const ctx = { destination: open.destination, mode: open.mode, rootPlaceholder: 'command' }
+    open.field.placeholder = commands.placeholder(text, ctx)
+    const seen = commands.preview(text, ctx)
+    open.items = Array.isArray(seen) ? seen : []
     render()
-
-    const fire = async () => {
-      const answer = await ask('/ctx_pages', { q: text.trim() })
-      if (!open || open.typed !== text) return // a newer keystroke already asked
-      if (!answer || answer.ok === false) {
-        // A dead round trip keeps what is on screen — a stale list beats one that empties itself while
-        // you type — and says why only when the typed row is all there is.
-        if (cached) return
-        open.items = [...addressRows(typed, []), { label: `! ${(answer && answer.err) || 'no answer'}`, kind: 'error' }]
-        return render()
-      }
-      const rows = (answer.pages || []).map((p) => ({
-        label: p.url,
-        desc: p.title || '',
-        value: p.url,
-        kind: 'url',
-        bare: bare(p.url),
-      }))
-      remember(query, rows)
-      open.items = addressRows(typed, rows)
+    const run = async () => {
+      const result = await commands.complete(text, ctx)
+      if (!open || token !== filterSeq) return
+      open.items = result && Array.isArray(result.items) ? result.items : []
+      if (result && result.placeholder) open.field.placeholder = result.placeholder
       render()
     }
-    // The panel's first state (an empty line) has no next keystroke coming: ask now.
-    if (!text.trim()) fire()
-    else open.timer = setTimeout(fire, DEBOUNCE_MS)
+    const wait = commands.delay(text)
+    if (wait > 0) open.timer = setTimeout(run, wait)
+    else run()
   }
 
   /** Where the pick goes. `here` is this page; the browser process owns the other two destinations. */
   function go(url, mode) {
+    // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
+    if ((mode === 'here' || !mode) && location.protocol === 'skiff:') mode = 'tab'
     if (mode === 'tab' || mode === 'window' || mode === 'tile') {
       const verb = mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
       return tell(verb, { url })
@@ -244,19 +401,25 @@
     location.assign(url)
   }
 
-  function pick(candidate) {
+  /** Take a row. A command row fills its name + space into the line; any other row runs the line's command. */
+  function accept(candidate) {
+    if (!open || !candidate) return
+    if (candidate.kind === 'error') return
+    if (candidate.kind === 'command') {
+      const line = `${candidate.value} `
+      open.field.value = line
+      try {
+        open.field.setSelectionRange(line.length, line.length)
+      } catch (_) {}
+      filter(line)
+      return
+    }
+    const line = open.field.value
+    const ctx = { destination: open.destination, mode: open.mode }
     // The session is over the moment Enter is pressed, whether it opens something or not: the browser
     // process holds the page's keys until it hears that, and a pick is not Esc's only neighbour here.
-    const mode = open.mode
-    const line = open.field.value
-    // An error row is a diagnosis, not a target; anything else that is not a url row still means the
-    // text on the line.
-    const chosen =
-      candidate && (candidate.kind === 'url' || candidate.kind === 'literal') ? candidate.value : ''
-    const url = chosen || (typedRow(line) || {}).value || ''
     end()
-    // An empty line has nothing to open and Esc is the way out of one: Enter is not a second Esc.
-    if (url) go(url, mode)
+    commands.run(line, candidate, ctx)
   }
 
   function teardown() {
@@ -279,6 +442,14 @@
 
   function start(mode) {
     teardown()
+    const invocations = {
+      open: { destination: 'here', prefill: 'open ' },
+      tab: { destination: 'tab', prefill: 'new ' },
+      window: { destination: 'window', prefill: 'new ' },
+      command: { destination: 'here', prefill: '' },
+      console: { destination: 'here', prefill: 'console ' },
+    }
+    const invocation = invocations[mode] || invocations.command
     const frost =
       skin.blur > 0
         ? `-webkit-backdrop-filter:blur(${skin.blur}px);backdrop-filter:blur(${skin.blur}px);`
@@ -299,10 +470,7 @@
     field.type = 'text'
     field.spellcheck = false
     field.autocomplete = 'off'
-    // The destination is the one thing this panel cannot say elsewhere: skiff has no status bar, and
-    // `o`, `O` and `Alt+o` differ only in where the page lands.
-    field.placeholder =
-      mode === 'tab' ? 'open in a new tab' : mode === 'window' ? 'open in a new window' : 'open here'
+    // The placeholder is the command engine's answer for the line (address or search, section, …).
     field.style.cssText =
       `height:${skin.height}px;flex:0 0 auto;width:100%;box-sizing:border-box;padding:0 8px;` +
       `margin:0;border:0;outline:0;background:transparent;color:inherit;font:${skin.font}`
@@ -342,7 +510,19 @@
       end()
     }
 
-    open = { mode, root, field, list, items: [], sel: 0, typed: '', timer: 0, away, onKey }
+    open = {
+      mode,
+      destination: invocation.destination,
+      root,
+      field,
+      list,
+      items: [],
+      sel: 0,
+      typed: '',
+      timer: 0,
+      away,
+      onKey,
+    }
     document.addEventListener('mousedown', away, true)
     document.addEventListener('keydown', onKey, true)
 
@@ -351,9 +531,17 @@
       if (!open) return
       // Nothing typed into the bar is the page's: `d` and `e` are scroll keys out there.
       event.stopPropagation()
+      // Alt+digit takes the first ten rows without moving the highlight; 0 is the tenth.
+      if (event.altKey && /^[0-9]$/.test(event.key)) {
+        event.preventDefault()
+        const n = event.key === '0' ? 10 : Number(event.key)
+        const item = open.items[n - 1]
+        if (item) accept(item)
+        return
+      }
       if (event.key === 'Enter') {
         event.preventDefault()
-        return pick(open.items[open.sel] || null)
+        return accept(open.items[open.sel] || null)
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -367,7 +555,9 @@
         // One row: there is nothing to cycle to, so Tab does the other half of its job and completes the
         // line with it — otherwise the key reads as dead.
         if (open.items.length === 1) {
-          open.field.value = open.items[0].value || ''
+          const item = open.items[0]
+          if (item.kind === 'command') return accept(item)
+          open.field.value = item.value || ''
           return filter(open.field.value)
         }
         const step = event.shiftKey ? -1 : 1
@@ -381,8 +571,12 @@
       }
     })
 
-    filter('')
+    field.value = invocation.prefill
     field.focus()
+    try {
+      field.setSelectionRange(field.value.length, field.value.length)
+    } catch (_) {}
+    filter(field.value)
     return 'ok'
   }
 
