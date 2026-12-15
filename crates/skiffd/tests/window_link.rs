@@ -247,3 +247,46 @@ fn two_windows_link_to_one_daemon_at_once() {
     assert_eq!(status.get("ok"), Some(&json!(true)), "{status}");
     assert_eq!(status["open_pages"], json!(0), "{status}");
 }
+
+/// One browser process holds a lease per window, so closing one window ends one connection. That end must
+/// not read as "the daemon is gone": the process still has other windows, and a lease EOF that quit the
+/// whole message loop would close them all — the exact "closing one window kills the others" bug this test
+/// exists to keep dead.
+#[test]
+fn ending_one_window_lease_is_not_the_daemon_leaving() {
+    let daemon = Daemon::start();
+    let closing = Arc::new(Lease::register(&daemon.socket, 11).expect("the closing window"));
+    let staying = Arc::new(Lease::register(&daemon.socket, 11).expect("the window that stays"));
+
+    let (lost, gone) = mpsc::channel::<String>();
+    closing.watch(
+        |_| {},
+        move |why| {
+            let _ = lost.send(why.to_string());
+        },
+    );
+    let (frames, seen) = mpsc::channel::<String>();
+    staying.watch(
+        move |line| {
+            let _ = frames.send(line.to_string());
+        },
+        |_| {},
+    );
+
+    // The window closes: goodbye, and the daemon drops that registration.
+    closing.end();
+    assert!(
+        gone.recv_timeout(Duration::from_millis(500)).is_err(),
+        "a window closing was reported as the daemon going away"
+    );
+
+    // The other window is still a registration the daemon can route to — that is what "the others keep
+    // working" means on this side of the socket.
+    let listed = client::call(&daemon.socket, r#"{"verb":"/windows"}"#).expect("call");
+    let listed: Value = serde_json::from_str(&listed).expect("json");
+    let rows = listed["windows"].as_array().expect("windows");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["id"], json!(staying.id()), "{listed}");
+    assert!(!staying.lost(), "the surviving lease is still live");
+    assert!(seen.try_recv().is_err(), "no frame was due yet");
+}

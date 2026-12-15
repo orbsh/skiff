@@ -22,3 +22,8 @@ webp = "0.3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The control-plane tests (`tests/host.rs`) bind a real unix socket in a directory of their own: the thing
+# under test is the protocol, so a stub over a socket is the honest stub.
+tempfile = "3"

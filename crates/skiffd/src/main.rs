@@ -39,12 +39,20 @@ enum Cmd {
     /// Boot CEF and enter its message loop (no window — proves the renderer starts inside skiffd)
     #[cfg(feature = "window")]
     Cef,
-    /// Open one window on a URL; frameless, X11 handle handed to CEF under XWayland
+    /// Open a window in the browser process that is running (starting one if it is not)
+    ///
+    /// One browser process, many windows: the second window is a verb to the process that is already up,
+    /// not a second CEF boot, so every window of the session shares one profile (cookies, logins). With
+    /// no URL the window is the last session's pages when this call starts the process, and the index
+    /// page when one is already running.
     #[cfg(feature = "window")]
     Window {
-        /// Defaults to about:blank
+        /// Defaults to the last session (or the index page) — nothing here means "as I left it"
         url: Option<String>,
     },
+    /// Run the browser process: one profile, and every window (`window` starts it; you rarely do)
+    #[cfg(feature = "window")]
+    Browse,
     /// Render a page off-screen and write a thumbnail (no window, no focus, shares the session)
     #[cfg(feature = "window")]
     Collect {
@@ -118,7 +126,9 @@ fn main() -> std::process::ExitCode {
         #[cfg(feature = "window")]
         Cmd::Cef => cef(),
         #[cfg(feature = "window")]
-        Cmd::Window { url } => window(url.as_deref().unwrap_or("about:blank")),
+        Cmd::Window { url } => window(url.as_deref()),
+        #[cfg(feature = "window")]
+        Cmd::Browse => browse(),
         #[cfg(feature = "window")]
         Cmd::Collect { url, out, scripts } => collect(&url, &out, scripts),
         #[cfg(feature = "window")]
@@ -181,19 +191,64 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
     Ok(())
 }
 
+/// Open a window on `url`, in the one browser process — starting it only when nothing answers.
+///
+/// A window owns no store. The daemon is the store's only writer (ADR-0002), and fjall's lock is what
+/// enforces it — so the probe runs *before* anything boots a renderer, and says out loud that there is
+/// nothing to talk to rather than opening the store itself and dying on `FjallError: Locked`.
+///
+/// The window itself is not made here: it is a `/window_open` over the browser process's control socket
+/// (`skiff_window::host`), because chromium has exactly one browser process per profile and a second one
+/// exits with `Opening in existing browser session.` and no window. So the second `skiffd window` of a
+/// session adds a window to the process that is already running, and only the first one starts it —
+/// which is also the difference between two windows that share cookies and two that do not.
+///
+/// No `url` is not "about:blank": it is the browser as the reader left it. When this call is what starts
+/// the process, its first window restores the last session (`/session` on the daemon); when one is
+/// already serving, the window is the index page.
 #[cfg(feature = "window")]
-fn window(url: &str) -> Result<(), String> {
-    // A window owns no store. The daemon is the store's only writer (ADR-0002), and fjall's lock is what
-    // enforces it — so this runs *before* CEF boots, and says out loud that there is nothing to talk to
-    // rather than opening the store itself and dying on `FjallError: Locked` (or, worse, winning the lock
-    // and leaving the daemon to die instead).
+fn window(url: Option<&str>) -> Result<(), String> {
     let cfg = load_config()?;
     let socket = client::socket_path(&cfg, None)?;
     client::probe(&socket)?;
-    let cache = window_cache()?;
-    // Every verb this window sends travels the same socket a CLI call does: one line out, one line back.
-    // It runs on CEF's UI thread (that is where the browser asks from), which is why a verb is a
-    // few-hundred-microsecond local round trip and not a queue.
+    let control = skiff_window::host::socket_path(&socket);
+    let answer = match url.map(str::trim).filter(|url| !url.is_empty()) {
+        Some(url) => skiff_window::host::ensure_window(&control, url, start_browser)?,
+        None => skiff_window::host::ensure_restored(&control, start_browser)?,
+    };
+    println!("{answer}");
+    Ok(())
+}
+
+/// Run the browser process: one CEF process, one profile, every window.
+///
+/// This is what `skiffd window` starts when nothing answers, and it outlives the command that started it
+/// (the windows outlive the terminal). It ends with its last window: `app::on_window_destroyed` quits the
+/// message loop when the count reaches zero, and the daemon learns each window is gone from the lease EOF
+/// its registration rides on.
+#[cfg(feature = "window")]
+fn browse() -> Result<(), String> {
+    // A browser process is a **client** of the daemon, exactly as a window process was: pages are rows in
+    // a store this process does not open, so "no daemon" is said here, before CEF boots and before the
+    // profile is touched.
+    let cfg = load_config()?;
+    let socket = client::socket_path(&cfg, None)?;
+    client::probe(&socket)?;
+    let control = skiff_window::host::socket_path(&socket);
+    // One browser process per data directory, enforced by the OS. Not a nicety: chromium's
+    // `ProcessSingleton` would refuse the second one later and with no readable error, and the loser would
+    // otherwise remove the live socket of the winner and bind its own.
+    let _lock = platform().lock_path(
+        &data_dir()?.join("browser.lock"),
+        "another browser process is already running (it holds this lock)",
+    )?;
+    let profile = profile_dir()?;
+    println!(
+        "skiffd browser {} — windows on request, profile {}",
+        std::process::id(),
+        profile.display()
+    );
+    // Every verb a page sends travels the same socket a CLI call does: one line out, one line back.
     let dispatcher = {
         let socket = socket.clone();
         Box::new(move |request: &str| match client::call(&socket, request) {
@@ -204,66 +259,111 @@ fn window(url: &str) -> Result<(), String> {
     // The registrations this process will take, one per window: each is a connection the daemon keeps, so
     // a click can be routed back here and nothing about the store crosses the wire.
     let registry = client::SocketRegistry::new(socket);
-    let outcome = skiff_window::run(&cache, url, dispatcher, registry);
-    // The daemon going away is a failure with a reason, not a window that quietly does nothing: the loop
-    // ended because the data did.
+    let outcome = skiff_window::host(&profile, &control, dispatcher, registry);
+    // The daemon going away is a failure with a reason, not a window that quietly does nothing.
     match skiff_window::lost() {
         Some(why) => Err(why),
         None => outcome,
     }
 }
 
-/// The CEF profile directory this window process gets, one per process.
+/// The CEF profile of the one browser process.
 ///
-/// A shared one is what a second window dies on: chromium's `ProcessSingleton` takes a lock inside the
-/// profile directory, and a browser process that finds it forwards its request to the running one and
-/// exits — `Opening in existing browser session.`, then `cef_initialize returned 0`. CEF's own rule is one
-/// `root_cache_path` per process instance, so each window gets `cef-cache/w<pid>`, and the directories of
-/// processes that are gone are swept on the way in.
+/// There used to be one per window *process* — `cef-cache/w<pid>`, with the directories of dead pids swept
+/// on the way in — because chromium's `ProcessSingleton` takes a lock inside the profile and a second
+/// process sharing it forwards its request to the first and exits: `Opening in existing browser session.`,
+/// then `cef_initialize returned 0`, no window and no error the user could read. With one browser process
+/// there is exactly one profile, and that is the point: two windows actually share cookies, logins and
+/// storage. Do not reintroduce a pid in this path.
 ///
-/// The cost is that two window *processes* do not share cookies, because a profile is a profile. Windows
-/// inside one process still share theirs, and the alternative — one process for every window — is the
-/// spawn/supervise arrangement ADR-0002 deletes.
+/// `collect` and `md` keep `cef-cache` itself as their root, so an off-screen render can boot its own
+/// (windowless) process while windows are open — a different `root_cache_path` is a different singleton.
 #[cfg(feature = "window")]
-fn window_cache() -> Result<PathBuf, String> {
-    let root = data_dir()?.join("cef-cache");
-    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let mine = std::process::id();
-    sweep_caches(&root, mine);
-    Ok(root.join(format!("w{mine}")))
+fn profile_dir() -> Result<PathBuf, String> {
+    let dir = data_dir()?.join("cef-cache").join("profile");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
-/// A profile directory belongs to a pid; a directory whose pid is gone is garbage.
+/// Start the browser process for `control`, detached, and wait until it answers on that socket.
 ///
-/// Only `w<digits>` entries are considered: the CEF distribution's own files and the legacy shared profile
-/// (`Cache/`, `cookies`, …) sit in the same parent and are none of this function's business.
+/// Detached (`setsid`) because it is not this command's child in any sense that matters: the windows it
+/// hosts outlive the shell that opened the first one, and closing that shell must not take the browser
+/// with it. Its output goes to a log for the same reason — the process outlives the terminal its first
+/// error would have been printed to.
 #[cfg(feature = "window")]
-fn sweep_caches(root: &Path, mine: u32) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| n.strip_prefix('w'))
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if pid == mine || alive(pid) {
-            continue;
-        }
-        let _ = std::fs::remove_dir_all(entry.path());
+fn start_browser(control: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let log = browser_log();
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("{}: {e}", log.display()))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("browse")
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone().map_err(|e| e.to_string())?)
+        .stderr(out);
+    let pid = platform()
+        .spawn_detached_session(&mut cmd)
+        .map_err(|e| format!("cannot start the browser process: {e}"))?;
+    // Wait for an *answer*, not for the socket file: `/host_status` is the same round trip a window request
+    // makes, so a socket that answers means the process can open a window.
+    let deadline = std::time::Instant::now() + START_TIMEOUT;
+    let mut gone = None;
+    loop {
+        if skiff_window::host::alive(control) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        // An exited child is not automatically a failure: two `skiffd window` starting at once means one
+        // browser process and one loser, and the winner's socket is about to answer. Give it a moment.
+        if gone.is_none() && platform().pid_alive(pid) == Some(false) {
+            gone = Some(std::time::Instant::now() + START_GRACE);
+        }
+        if gone.is_some_and(|g| std::time::Instant::now() >= g) {
+            break;
+        }
+        std::thread::sleep(START_POLL);
+    }
+    // Nothing came up, so nothing is worth keeping: a browser process with no window and no socket is a
+    // process nobody can see or reach.
+    let _ = platform().terminate(pid);
+    Err(format!(
+        "the browser process did not come up (pid {pid}, control socket {}): see {}",
+        control.display(),
+        log.display()
+    ))
 }
 
-/// Is `pid` a live process? Signal 0 is the check that cannot kill anything.
+/// How long `window` waits for a browser process it just started.
 #[cfg(feature = "window")]
-#[allow(unsafe_code)]
-fn alive(pid: u32) -> bool {
-    // SAFETY: `kill` with signal 0 performs the permission/existence check and delivers nothing.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long to keep watching the socket after the child it started has exited (a sibling may have won).
+#[cfg(feature = "window")]
+const START_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(feature = "window")]
+const START_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Where a started browser process writes what it would have printed.
+///
+/// `$XDG_STATE_HOME/skiff/browser.log`, as the launcher does for the daemon: a log of a process nobody
+/// launched by hand belongs with the session's other logs, not in the data directory.
+#[cfg(feature = "window")]
+fn browser_log() -> PathBuf {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    state.join("skiff/browser.log")
 }
 
 fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Result<(), String> {

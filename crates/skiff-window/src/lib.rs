@@ -1,13 +1,16 @@
 //! The window layer: CEF's object graph, its handlers, and the windows skiffd owns.
 //!
-//! Two entry points:
+//! Three entry points, three roles, one binary:
 //!
 //! - [`execute`] diverts CEF's own subprocesses (`--type=renderer`, `gpu-process`, …) at the very top
 //!   of `main`. CEF re-executes this binary for each child, and every child must leave through here
 //!   before the daemon opens a store or binds a socket.
+//! - [`host`] runs the **browser process**: one profile, and windows made on request over a control
+//!   socket ([`host`] the module) rather than one process per window. This is the only role that owns
+//!   more than one window, and the only one that keeps cookies between windows.
 //! - [`boot`] builds `Settings` (paths inside the distribution the sys crate downloaded, a cache
-//!   directory, no sandbox in a dev build), posts the window onto CEF's UI thread and enters the
-//!   message loop.
+//!   directory, no sandbox in a dev build) and enters the message loop; [`collect`] and [`batch`] use it
+//!   with no window at all.
 //!
 //! Two things about this cef-rs release shape all of the above, both measured rather than assumed:
 //!
@@ -261,6 +264,7 @@ pub mod app;
 pub use app::{gone, lost};
 mod batch;
 mod collect;
+pub mod host;
 mod ipc;
 mod panel;
 
@@ -294,10 +298,7 @@ pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result
     collect::run(cache_dir, url, out, scripts)
 }
 
-/// Open one frameless window on `url` and run CEF's message loop until it closes.
-///
-/// `dispatcher` answers the console's verbs: request JSON in, answer JSON out. It runs on CEF's UI
-/// thread, which is this thread, so it may hold the store directly.
+/// When this process started, for [`trace`].
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Milliseconds since this process started, printed when `SKIFF_TRACE` is set. Startup is a number, not a
@@ -310,9 +311,19 @@ pub fn trace(what: &str) {
     eprintln!("[{:>5}ms] {what}", start.elapsed().as_millis());
 }
 
-pub fn run(
+/// Run the **browser process**: one CEF process, one profile, every window.
+///
+/// This is the role `skiffd window` used to take on per window. It boots CEF with `cache_dir` as its only
+/// profile and then serves `control` — windows arrive as `/window_open` requests (`crate::host`) from
+/// `skiffd window`, from a page's `Alt+s`, and from the daemon's `/reopen`. The message loop ends with
+/// the last window, which is also how the process ends.
+///
+/// `dispatcher` is the daemon's verb surface over the socket, and `registry` is how each window registers
+/// with it: nothing about the store is here. A window's page rows, titles and unregisters travel to the
+/// daemon exactly as they did when one process held one window.
+pub fn host(
     cache_dir: &Path,
-    url: &str,
+    control: &Path,
     dispatcher: Box<dyn Fn(&str) -> String>,
     registry: std::sync::Arc<dyn Registry>,
 ) -> Result<(), String> {
@@ -320,8 +331,9 @@ pub fn run(
     // The inventory the windows register with. Installed before CEF starts, because the first window
     // registers the moment it is created.
     app::attach_registry(registry);
-    // Before `initialize`: the UI-thread task that builds the window reads it.
-    app::set_url(url);
+    // Before `initialize`: the listener starts at `on_context_initialized`, the first moment a request
+    // could make a browser.
+    host::listen_at(control);
     boot(cache_dir)
 }
 

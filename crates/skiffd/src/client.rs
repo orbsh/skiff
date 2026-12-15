@@ -113,6 +113,14 @@ pub struct Lease {
     down: Mutex<Option<UnixStream>>,
     /// Set when the connection ended, for whoever asks after the fact.
     lost: AtomicBool,
+    /// Set when this lease is ended **on purpose** ([`Lease::end`]): the EOF that follows is this side's
+    /// own doing, not the daemon leaving.
+    ///
+    /// It matters because the end-of-connection signal used to mean exactly one thing — "the daemon is
+    /// gone" — when one process held one window and closing it ended the process anyway. One browser
+    /// process now holds a lease per window, and closing a single window ends its lease: read as "the
+    /// daemon died", that would take every other window down with it.
+    ended: AtomicBool,
 }
 
 impl Lease {
@@ -156,6 +164,7 @@ impl Lease {
             up: Mutex::new(stream),
             down: Mutex::new(Some(down)),
             lost: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         })
     }
 
@@ -183,6 +192,19 @@ impl Lease {
         self.lost.load(Ordering::Relaxed)
     }
 
+    /// End this lease on purpose: say goodbye, and make the connection's end silent.
+    ///
+    /// Closing one window of a browser process ends one lease, and the reader thread must not read that
+    /// as "the daemon is gone" — see [`Lease::ended`]. Best effort on the goodbye: the daemon drops the
+    /// registration on EOF anyway, and a window that is closing must not fail because its last line could
+    /// not be delivered.
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        if let Ok(mut up) = self.up.lock() {
+            let _ = write_line(&mut up, r#"{"verb":"/window_unregister"}"#);
+        }
+    }
+
     /// Start the reader. `on_frame` gets every line the daemon *pushed* (a request, never an answer);
     /// `on_lost` gets the reason the connection ended, once.
     ///
@@ -207,6 +229,12 @@ impl Lease {
                 match reader.read_line(&mut line) {
                     Ok(0) => {
                         lost.store(true, Ordering::Relaxed);
+                        // This side ended the lease (`Lease::end`): the daemon's goodbye is the answer to
+                        // ours, not a daemon that went away. A window closing must not take the rest of
+                        // the process's windows with it.
+                        if lease.ended.load(Ordering::SeqCst) {
+                            return;
+                        }
                         on_lost(&format!(
                             "the daemon at {} closed the connection",
                             socket.display()
@@ -228,6 +256,9 @@ impl Lease {
                     }
                     Err(e) => {
                         lost.store(true, Ordering::Relaxed);
+                        if lease.ended.load(Ordering::SeqCst) {
+                            return;
+                        }
                         on_lost(&format!(
                             "lost the connection to the daemon at {}: {e}",
                             socket.display()
@@ -352,9 +383,11 @@ impl skiff_window::Registry for SocketRegistry {
         let Some(lease) = self.find(id) else {
             return false;
         };
-        // Best effort: the daemon drops the registration on EOF anyway, and a window that is closing
-        // must not fail because its goodbye could not be delivered.
-        let _ = lease.send(r#"{"verb":"/window_unregister"}"#);
+        // `end`, not a bare goodbye: the reader thread is watching this same connection, and its EOF must
+        // not be reported as the daemon going away — this process has other windows whose leases are
+        // still fine, and quitting on the first window that closes is how one closed window would take
+        // every other one down.
+        lease.end();
         if let Ok(mut leases) = self.leases.lock() {
             leases.retain(|l| l.id() != id);
         }

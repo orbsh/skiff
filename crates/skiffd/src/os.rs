@@ -49,9 +49,16 @@ pub trait Os: Send {
     /// only. Empty where the concept does not exist.
     fn session_env_gaps(&self) -> Vec<&'static str>;
 
-    /// Hold an exclusive lock on `<dir>/skiffd.lock`; dropping the handle
-    /// releases it. The lock FILE is a name-only artifact.
-    fn lock_singleton(&self, dir: &Path) -> Result<std::fs::File, String>;
+    /// Hold an exclusive lock on `<dir>/skiffd.lock`; dropping the handle releases it. The lock FILE is a
+    /// name-only artifact.
+    fn lock_singleton(&self, dir: &Path) -> Result<std::fs::File, String> {
+        self.lock_path(&dir.join("skiffd.lock"), "another daemon is already running")
+    }
+
+    /// Hold an exclusive lock on `path` — the same advisory lock, at a name the caller chooses, because a
+    /// session has more than one thing that must be alone: the daemon (`skiffd.lock`) and the browser
+    /// process (`browser.lock`). `what` is the sentence a second holder gets.
+    fn lock_path(&self, path: &Path, what: &str) -> Result<std::fs::File, String>;
 
     /// `SKIFF_HOME` override, else the platform's data root.
     fn data_dir(&self) -> Result<PathBuf, String>;
@@ -180,17 +187,19 @@ mod linux {
         /// `#[allow(unsafe_code)]` rationale: flock(2) — std exposes no
         /// advisory-lock wrapper.
         #[allow(unsafe_code)]
-        fn lock_singleton(&self, dir: &Path) -> Result<std::fs::File, String> {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        fn lock_path(&self, path: &Path, what: &str) -> Result<std::fs::File, String> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
             let file = std::fs::File::options()
                 .create(true)
                 .write(true)
                 .truncate(true) // lock file is a name-only artifact
-                .open(dir.join("skiffd.lock"))
-                .map_err(|e| e.to_string())?;
+                .open(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
-                return Err("another daemon is already running".into());
+                return Err(what.to_string());
             }
             Ok(file)
         }
@@ -290,7 +299,7 @@ impl Os for Unsupported {
         Vec::new()
     }
 
-    fn lock_singleton(&self, _dir: &Path) -> Result<std::fs::File, String> {
+    fn lock_path(&self, _path: &Path, _what: &str) -> Result<std::fs::File, String> {
         Err(unsupported("singleton lock"))
     }
 

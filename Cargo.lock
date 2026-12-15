@@ -2538,6 +2538,7 @@ dependencies = [
  "cef",
  "rust-embed",
  "serde_json",
+ "tempfile",
  "webp",
 ]
 
