@@ -172,12 +172,16 @@ fn capture() -> Result<String, String> {
     if frame.is_empty() {
         return Err("the page never painted".to_string());
     }
-    let colour = dominant(&frame, size.0 as usize, size.1 as usize);
+    let pal = palette(&frame, size.0 as usize, size.1 as usize);
+    let colour = pal.colours.first().map(|(hex, _)| hex.clone()).unwrap_or_default();
     write_webp(&out, size.0, size.1, &frame)?;
+    let hist = out.with_extension("json");
+    write_palette(&hist, &pal)?;
     Ok(serde_json::json!({
         "ok": true,
         "title": title,
         "colour": colour,
+        "histogram": hist.to_string_lossy(),
         "thumb": out.to_string_lossy(),
         "width": size.0,
         "height": size.1,
@@ -186,17 +190,26 @@ fn capture() -> Result<String, String> {
     .to_string())
 }
 
-/// The page's theme colour, from its own pixels.
+/// The page's colour palette, from its own pixels.
 ///
 /// "Most frequent colour" is the background on almost every page (white, black, the page's own
 /// fill), and a chip in the background's colour is invisible on the page it names. So: find the
 /// background from the frame's border pixels, discard the background cluster and every neutral
-/// (white/black/grey) colour, and take the most frequent chromatic colour left. A page with no
-/// chromatic colour gets `""` — the rail's own grey is better than a lie.
-fn dominant(rgba: &[u8], width: usize, height: usize) -> String {
+/// (white/black/grey) colour, and keep the chromatic colours that remain by their share of those
+/// pixels. The first is the theme colour; the rest are the palette a gradient chip can use. A page
+/// with no chromatic colour gets an empty list — the rail's own grey is better than a lie.
+struct Palette {
+    background: String,
+    colours: Vec<(String, f32)>,
+}
+
+fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
     let pixels = width.saturating_mul(height);
     if pixels == 0 || rgba.len() < pixels * 4 {
-        return String::new();
+        return Palette {
+            background: String::new(),
+            colours: Vec::new(),
+        };
     }
     let key_of = |r: u32, g: u32, b: u32| -> usize {
         (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as usize
@@ -214,6 +227,7 @@ fn dominant(rgba: &[u8], width: usize, height: usize) -> String {
         let db = a.2 as i32 - b.2 as i32;
         (dr * dr + dg * dg + db * db) as u32
     };
+    let hex_of = |(r, g, b): (u32, u32, u32)| format!("#{r:02x}{g:02x}{b:02x}");
 
     let mut counts = vec![0u32; 1 << 15];
     let mut edge_counts = vec![0u32; 1 << 15];
@@ -250,10 +264,14 @@ fn dominant(rgba: &[u8], width: usize, height: usize) -> String {
                 .map(|k| (k, rgb_of(k)))
         });
     let Some((bg_key, bg_rgb)) = background else {
-        return String::new();
+        return Palette {
+            background: String::new(),
+            colours: Vec::new(),
+        };
     };
 
-    let mut best: Option<(usize, u32)> = None;
+    let mut candidates: Vec<(usize, u32)> = Vec::new();
+    let mut total = 0u64;
     for (key, &count) in counts.iter().enumerate() {
         if count == 0 || key == bg_key {
             continue;
@@ -265,17 +283,45 @@ fn dominant(rgba: &[u8], width: usize, height: usize) -> String {
         if dist2((r, g, b), bg_rgb) < 48 * 48 {
             continue;
         }
-        if best.is_none() || best.is_some_and(|(_, best_count)| count > best_count) {
-            best = Some((key, count));
-        }
+        candidates.push((key, count));
+        total += count as u64;
     }
-    match best {
-        Some((key, _)) => {
-            let (r, g, b) = rgb_of(key);
-            format!("#{r:02x}{g:02x}{b:02x}")
-        }
-        None => String::new(),
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    let colours = candidates
+        .into_iter()
+        .take(16)
+        .map(|(key, count)| {
+            let share = if total == 0 {
+                0.0
+            } else {
+                count as f32 / total as f32
+            };
+            (hex_of(rgb_of(key)), share)
+        })
+        .collect();
+    Palette {
+        background: hex_of(bg_rgb),
+        colours,
     }
+}
+
+/// The palette sits beside the thumbnail as `<page id>.json`: a handful of entries (~1 KB), not a
+/// database row — it is a derived artifact of the capture and is rewritten with it.
+fn write_palette(path: &std::path::Path, pal: &Palette) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let colours: Vec<serde_json::Value> = pal
+        .colours
+        .iter()
+        .map(|(hex, share)| serde_json::json!({ "hex": hex, "share": share }))
+        .collect();
+    let body = serde_json::json!({
+        "background": pal.background,
+        "colors": colours,
+    });
+    std::fs::write(path, body.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(())
 }
 
 /// A thumbnail's job is bytes per look: lossy WebP at 80, which is a fifth of what the same frame
