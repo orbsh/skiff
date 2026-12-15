@@ -103,6 +103,13 @@ The differences are the two the numbers do not express: the scrollbar's length f
 and its colour carries no information, where the indicator's length is a budget shared out and its chips
 carry the identity of their pages.
 
+Whole-page and half-page moves also draw **the page-break marker**: one line of colour at the old
+screen's boundary, a gradient falling toward the side the new content came from, gone after about a
+second. It is the same page-side script (`markBoundary` in `scroll.js`), ported from mudra with its
+reasoning (`docs/mudra/ADR-page-break-marker.md`): placement is measured from `scrollTop` before and
+after, the hue is `scroll { markColor }`, and the two alphas and the line height are fixed. A paging
+move whose boundary lands off screen draws nothing.
+
 ### Drawn by the page, not by the window
 
 CEF Views offers no paint hook — `CefViewDelegate` has layout and size, no drawing — so a native rail

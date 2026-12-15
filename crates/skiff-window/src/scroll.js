@@ -20,7 +20,11 @@
   // The scroll keys' own numbers (`scroll { }` in the config). They live here because the arithmetic
   // does: one line is a line of *this* document's text, and a page is a share of a viewport only the
   // page can measure.
-  const scroll = { stepLines: 1, overlapPercent: 20 }
+  const scroll = {
+    stepLines: 1,
+    overlapPercent: 20,
+    markColour: 'oklch(0.725 0.143 77.7)',
+  }
 
   const px = (n) => n + 'px'
 
@@ -33,6 +37,86 @@
   function lineHeight() {
     const size = parseFloat(getComputedStyle(document.documentElement).fontSize)
     return Number.isFinite(size) && size > 0 ? size : 16
+  }
+
+  // ---- the page-break marker ---------------------------------------------------------------
+  // Paging keeps a share of the previous screen (`overlapPercent`), so the old screen's edge sits
+  // inside the new one and nothing on screen says where. One transient band says it: a hard edge at
+  // the old boundary, a gradient falling on the side the new content came from, so the line reads as
+  // a comet tail and points the way the page moved. Ported from mudra's `markBoundary` with its ADR
+  // (`docs/mudra/ADR-page-break-marker.md`): one line tall, alphas fixed, hue from `scroll markColor`.
+  const MARK_HOLD_MS = 700
+  const MARK_FADE_MS = 420
+  const MARK_LINES = 1
+  let markTimer = null
+
+  // A CSS colour as [r, g, b]. Hex and rgb() by hand; everything else goes to a 1×1 canvas, because
+  // `getComputedStyle` returns `oklch(…)` as it was written and the console's colour field writes
+  // oklch — the syntax the marker must actually read.
+  function parseColor(c) {
+    const s = String(c || '').trim().toLowerCase()
+    const hex = s.match(/^#([0-9a-f]{3,8})$/)
+    if (hex) {
+      let h = hex[1]
+      if (h.length === 3 || h.length === 4) h = h.split('').map((x) => x + x).join('')
+      if (h.length < 6) return null
+      return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))
+    }
+    const fn = s.match(/^rgba?\(([^)]+)\)$/)
+    if (fn) {
+      const parts = fn[1].split(/[,\s/]+/).filter(Boolean).map(parseFloat)
+      if (parts.length < 3 || parts.slice(0, 3).some(Number.isNaN)) return null
+      return parts.slice(0, 3)
+    }
+    if (!window.CSS || !CSS.supports('color', s)) return null
+    const ctx = (parseColor.canvas ||= (() => {
+      const c = document.createElement('canvas')
+      c.width = 1
+      c.height = 1
+      return c.getContext('2d', { willReadFrequently: true })
+    })())
+    if (!ctx) return null
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#000000'
+    ctx.fillStyle = s
+    ctx.fillRect(0, 0, 1, 1)
+    const d = ctx.getImageData(0, 0, 1, 1).data
+    return d[3] === 0 ? null : [d[0], d[1], d[2]]
+  }
+
+  // The boundary is measured, not assumed: `before` and the position after mean the marker still
+  // lands right when the scroll was clamped at an end — and then it is off screen, so nothing is drawn.
+  function markBoundary(dir, t, before) {
+    const h = t.clientHeight || window.innerHeight
+    const after = t.scrollTop
+    if (Math.abs(after - before) < 4) return // nothing moved
+    // the old view's bottom edge when we went down, its top edge when we went up
+    const line = dir > 0 ? before + h - after : before - after
+    if (line < 4 || line > h - 4) return
+    // The document scroller's own rect sits at -scrollY; the viewport is the box there.
+    const doc = t === (document.scrollingElement || document.documentElement)
+    const box = doc
+      ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+      : t.getBoundingClientRect()
+    const band = Math.min(lineHeight() * MARK_LINES, dir > 0 ? h - line : line)
+    const top = dir > 0 ? line : line - band
+    const [r, g, b] = parseColor(scroll.markColour) || [128, 128, 128]
+    const hue = `${r},${g},${b}`
+    const fade = dir > 0 ? 'to bottom' : 'to top'
+    const grad = `linear-gradient(${fade}, rgba(${hue},.85) 0 1px, rgba(${hue},.3) 1px, rgba(${hue},0) 100%)`
+    document.getElementById('__skiff_pagebreak')?.remove()
+    clearTimeout(markTimer)
+    const mark = document.createElement('div')
+    mark.id = '__skiff_pagebreak'
+    mark.style.cssText =
+      `position:fixed;left:${box.left}px;top:${box.top + top}px;width:${box.width}px;` +
+      `height:${band}px;background:${grad};opacity:1;` +
+      `transition:opacity ${MARK_FADE_MS}ms ease-out;pointer-events:none;z-index:2147483000`
+    document.documentElement.appendChild(mark)
+    markTimer = setTimeout(() => {
+      mark.style.opacity = '0'
+      setTimeout(() => mark.remove(), MARK_FADE_MS + 60)
+    }, MARK_HOLD_MS)
   }
 
   // The bar's own placement, once there is a bar to place. A scroll key moves the page and the line
@@ -58,12 +142,17 @@
       case 'column':
         target.scrollLeft += n * scroll.stepLines * lineHeight()
         break
-      case 'half':
+      case 'half': {
+        const before = target.scrollTop
         target.scrollTop += (n * view) / 2
+        markBoundary(n < 0 ? -1 : 1, target, before)
         break
+      }
       case 'page': {
         const share = Math.max(0, Math.min(95, scroll.overlapPercent)) / 100
+        const before = target.scrollTop
         target.scrollTop += n * view * (1 - share)
+        markBoundary(n < 0 ? -1 : 1, target, before)
         break
       }
       case 'top':
@@ -165,10 +254,21 @@
           if (Number.isFinite(Number(keys.pageOverlapPercent))) {
             scroll.overlapPercent = Number(keys.pageOverlapPercent)
           }
+          if (typeof keys.pageBreakColor === 'string' && keys.pageBreakColor.trim()) {
+            scroll.markColour = keys.pageBreakColor
+          }
         }
       })
       window.__skiff_invoke(stateId, JSON.stringify({ verb: '/rail_state' }))
       window.__skiff_invoke(configId, JSON.stringify({ verb: '/config' }))
+      // The gutter's numbers are settings, so they move while the browser runs. Nothing pushes, and a
+      // scrollbar that read its width once would keep a width the config no longer says: this is the
+      // call the browser process makes on every tab when the config changed.
+      window.__skiff_scroll_poke = () => {
+        window.__skiff_invoke(stateId, JSON.stringify({ verb: '/rail_state' }))
+        window.__skiff_invoke(configId, JSON.stringify({ verb: '/config' }))
+        place()
+      }
     }
 
     window.__skiff_scroll = true
