@@ -69,7 +69,9 @@ pub const CONSOLE: &str = "skiff://panel/";
 /// the scrollbar re-asks the numbers it was drawn from. Both are the strip, so one call moves both.
 const CHROME_POKE: &str =
     "window.__skiff_rail_poke && window.__skiff_rail_poke(); \
-     window.__skiff_scroll_poke && window.__skiff_scroll_poke()";
+     window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
+     window.__skiff_hint_poke && window.__skiff_hint_poke(); \
+     window.__skiff_omnibar_poke && window.__skiff_omnibar_poke()";
 
 /// Pages are laid out 1:1 with device pixels, the way mudra's chromium does on this 1.75x display. One
 /// switch, one place: the effective factor reaches the renderers from CEF, not from a second copy here.

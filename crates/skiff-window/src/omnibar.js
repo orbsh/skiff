@@ -67,8 +67,9 @@
   }
 
   // One read per page, at install: the panel's colours and the search template are needed the moment
-  // the panel opens, and the opening must not wait for a round trip.
-  ask('/config').then((answer) => {
+  // the panel opens, and the opening must not wait for a round trip. The browser pokes this on a
+  // config write, so the next open reads the new numbers.
+  function applyConfig(answer) {
     const c = answer && answer.config
     if (!c) return
     if (typeof c.browserSearch === 'string' && c.browserSearch.includes('{q}')) {
@@ -81,7 +82,11 @@
     if (typeof c.cmdScrollbar === 'number') skin.scrollbar = c.cmdScrollbar
     if (typeof c.cmdBg === 'string' && c.cmdBg.trim()) skin.bg = c.cmdBg
     if (typeof c.cmdFg === 'string' && c.cmdFg.trim()) skin.fg = c.cmdFg
-  })
+  }
+  ask('/config').then(applyConfig)
+  window.__skiff_omnibar_poke = () => {
+    ask('/config').then(applyConfig)
+  }
 
   // ---- what the typed line means ----
   // The rule is Chrome's, in the small: a scheme, or one token that names a host (a dot, `localhost`, an

@@ -68,7 +68,8 @@
 
   // One read per page, at install, because the press has to paint at once: a round trip on the
   // keystroke is a tick of nothing happening, and the keys a hint uses are the keys typed into it.
-  ask('/config').then((answer) => {
+  // The browser pokes this on a config write, so the next press paints with the new numbers.
+  function applyConfig(answer) {
     const c = answer && answer.config
     if (!c) return
     if (typeof c.hintChars === 'string' && c.hintChars.length > 1) skin.chars = c.hintChars
@@ -83,7 +84,11 @@
     // which is what a dark default tint wants anyway.
     skin.fg = c.hintFg && c.hintFg.trim() && c.hintFg.trim() !== 'auto' ? c.hintFg : readable(skin.bg) || skin.fg
     skin.upper = c.hintTextUpper === true
-  })
+  }
+  ask('/config').then(applyConfig)
+  window.__skiff_hint_poke = () => {
+    ask('/config').then(applyConfig)
+  }
 
   /** Black or white, whichever has the higher contrast against a hex or `rgb()` background. */
   function readable(bg) {
