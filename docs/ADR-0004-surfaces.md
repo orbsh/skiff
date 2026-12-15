@@ -4,7 +4,7 @@ Date: 2026-12-14  Status: **Accepted** — design only.
 
 ## The question
 
-If the daemon is the browser process, do the WS and CDP surfaces disappear? Can an HTTP service be
+If the store's writer and the renderer host are the same program, do the WS and CDP surfaces disappear? (They are two processes now — the daemon owns the store, one browser process hosts every window and reaches the store only through the daemon — but the question is about the borders, and it stands.) Can an HTTP service be
 opened for outside programs alongside it? And with induction already hosting extension children, is a
 second mechanism (HTTP/webhook) actually necessary?
 
@@ -22,8 +22,9 @@ reconnect logic, no token, no "is the daemon up" state in the UI. A call that us
 
 So the honest count after the move:
 
-    renderer  ──CEF IPC──▶  browser process (store, keys, windows)      no port, no protocol of ours
-    CLI / any local program ──unix socket──▶ skiffd                    one handler table
+    renderer  ──CEF IPC──▶  browser process (keys, windows, one profile)   no port, no protocol of ours
+    browser process ──unix socket──▶ skiffd (store, verbs)                 the store has one writer
+    CLI / any local program ──unix socket──▶ skiffd                        one handler table
     foreign programs (agents, scripts, other apps) ──HTTP/WS──▶ skiffd  opt-in, loopback only
     hook children ──stdio (induction)──▶ skiffd                         budgeted, in-band
 

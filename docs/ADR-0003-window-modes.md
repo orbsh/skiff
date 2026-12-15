@@ -21,8 +21,8 @@ Two window modes, mixable at runtime:
   `wm.rs` capability interface (niri today). This is a *capability*, not a dependency: with no WM the
   windows still open, they just do not tile.
 - **integrated** — one main window with pages as tabs: one CEF browser per tab, stacked inside the
-  window, with the tab strip drawn by the console's leptos code. The console is the main window's
-  fixed first tab and cannot be closed by `x`.
+  window, with the rail drawn per page and switched by the key table. The console is a tab like any
+  other: it is opened because the index is a page, not because a window owns one.
 
 The console is the main window in both modes. Swarm windows are siblings of it, not children of a tab.
 
