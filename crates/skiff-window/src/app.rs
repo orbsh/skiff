@@ -409,19 +409,22 @@ impl Strip {
         Some(added)
     }
 
-    /// Poke the rail, which then asks `/rail_state`: the rail knows how to draw, the browser knows what
-    /// there is to draw. The scrollbar is poked with it — it is the same strip seen twice, and both of
-    /// them read numbers that can move while the window is open.
+    /// Poke the chrome in **every tab**, not only the visible one: each tab draws its own copy of the
+    /// rail, and a hidden tab left un-poked paints stale geometry/active marks the instant it is shown
+    /// — the flicker the rail had when jumping from the index to another page. With every copy kept
+    /// current, switching tabs only flips visibility; the rail.js side also updates its chip nodes in
+    /// place instead of rebuilding them, so there is no repaint to see.
     fn notify(&self) {
-        let index = self.active.get();
-        let frame = self
-            .tabs
-            .borrow()
-            .get(index)
-            .and_then(|tab| tab.browser())
-            .and_then(|browser| browser.main_frame());
-        if let Some(frame) = frame {
-            let code = CefString::from(CHROME_POKE);
+        let tabs = self.tabs.borrow();
+        let frames: Vec<_> = tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .filter_map(|pane| pane.browser())
+            .filter_map(|browser| browser.main_frame())
+            .collect();
+        drop(tabs);
+        let code = CefString::from(CHROME_POKE);
+        for frame in frames {
             frame.execute_java_script(Some(&code), None, 0);
         }
     }

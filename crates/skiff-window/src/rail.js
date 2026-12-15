@@ -186,42 +186,112 @@
     return chips
   }
 
-  // A group's pages, inside its own chip: the chip stays one object, its interior carries one band
-  // per page. The division is never dropped — an index that shows one colour is an index you cannot
-  // tell from an ordinary page. What strength says is only which page is current, and only while
-  // this tab is the one on screen: an inactive chip is dimmed as a whole by its own opacity.
-  function subdivide(chip, el) {
+  // Stable chip nodes: switching tabs changes active flags and sometimes a colour or view, but the
+  // row list itself is the same. Rebuilding it on every poke made the rail flash when the reader moved
+  // from the index to another page, so the DOM is rebuilt only when its structure changes (a tab added
+  // or removed, or a group's pane/section count changed); otherwise every field is updated in place.
+  let nodes = []
+  let lastStructure = ''
+
+  function structure_of(chips) {
+    return chips
+      .map((chip) => `${chip.kind || 'page'}:${chip.index}:${chip.parts ? chip.parts.length : 0}`)
+      .join('|')
+  }
+
+  function buildNode(chip) {
+    const node = { chip, row: null, el: null, subs: [], strengths: [] }
+    const row = document.createElement('div')
+    row.className = '__skiff_chip_hit'
+    const el = document.createElement('div')
+    el.className = '__skiff_chip'
+    row.appendChild(el)
+    node.row = row
+    node.el = el
+    row.addEventListener('mouseenter', () => {
+      el.style.opacity = '1'
+    })
+    row.addEventListener('mouseleave', () => {
+      el.style.opacity = node.chip && node.chip.active ? '1' : '0.5'
+    })
+    row.addEventListener('mousedown', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const current = node.chip
+      if (!current) return
+      const request = { verb: '/rail_activate', index: current.index }
+      if (current.pane !== null) request.pane = current.pane
+      ask(request)
+    })
+    const parts = (chip && chip.parts) || []
+    if (parts.length > 1) {
+      el.style.display = 'flex'
+      el.style.flexDirection = 'column'
+      el.style.overflow = 'hidden'
+      parts.forEach((_, j) => {
+        const sub = document.createElement('div')
+        sub.className = '__skiff_chip_part'
+        sub.addEventListener('mouseenter', () => {
+          sub.style.opacity = '1'
+        })
+        sub.addEventListener('mouseleave', () => {
+          sub.style.opacity = String(node.strengths[j] ?? 1)
+        })
+        sub.addEventListener('mousedown', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          const current = node.chip
+          if (!current) return
+          const part = (current.parts || [])[j]
+          if (!part) return
+          if (current.kind === 'panes') {
+            ask({ verb: '/rail_activate', index: current.index, pane: part.pane })
+          } else if (typeof window.__skiff_set_view === 'function') {
+            window.__skiff_set_view(part.name)
+            // The signal moves the page at once; the rail follows on the next turn of the loop.
+            setTimeout(refresh, 60)
+          }
+        })
+        el.appendChild(sub)
+        node.subs.push(sub)
+      })
+    }
+    return node
+  }
+
+  function updateNode(node, chip, height, gap) {
+    node.chip = chip
+    const row = node.row
+    const el = node.el
+    row.title = chip.title
+    row.style.cssText =
+      `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
+      `padding-left:${css(cfg.inset)}px;display:flex;align-items:center;pointer-events:auto`
+    // A solid block, no outline: the active chip is at full strength and the rest are the same colour
+    // at half — a carousel's dots, not a hollow frame. The chip's own ends, because it is one object.
+    el.style.flex = '0 0 auto'
+    el.style.boxSizing = 'border-box'
+    el.style.width = css(cfg.width) + 'px'
+    el.style.height = height + 'px'
+    el.style.background = chip.colour
+    el.style.opacity = String(chip.active || row.matches(':hover') ? 1 : 0.5)
+    el.style.borderRadius = radius()
+    el.style.transition = 'opacity 120ms ease'
     const parts = chip.parts || []
-    el.style.display = 'flex'
-    el.style.flexDirection = 'column'
-    el.style.overflow = 'hidden'
-    for (const part of parts) {
-      const current = chip.kind === 'panes' ? !!part.active : part.name === chip.view
-      const strength = chip.active && !current ? 0.5 : 1
-      const sub = document.createElement('div')
-      sub.className = '__skiff_chip_part'
-      sub.style.cssText =
-        `flex:1 1 0;min-height:0;background:${part.colour || FALLBACK};` +
-        `opacity:${strength};transition:opacity 120ms ease`
-      sub.title = chip.kind === 'panes' ? String(part.title || '') : String(part.name).toLowerCase()
-      sub.addEventListener('mouseenter', () => {
-        sub.style.opacity = '1'
+    if (parts.length > 1) {
+      parts.forEach((part, j) => {
+        const sub = node.subs[j]
+        if (!sub) return
+        const current = chip.kind === 'panes' ? !!part.active : part.name === chip.view
+        const strength = chip.active && !current ? 0.5 : 1
+        node.strengths[j] = strength
+        sub.style.flex = '1 1 0'
+        sub.style.minHeight = '0'
+        sub.style.background = part.colour || FALLBACK
+        sub.style.opacity = String(sub.matches(':hover') ? 1 : strength)
+        sub.style.transition = 'opacity 120ms ease'
+        sub.title = chip.kind === 'panes' ? String(part.title || '') : String(part.name).toLowerCase()
       })
-      sub.addEventListener('mouseleave', () => {
-        sub.style.opacity = strength
-      })
-      sub.addEventListener('mousedown', (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        if (chip.kind === 'panes') {
-          ask({ verb: '/rail_activate', index: chip.index, pane: part.pane })
-        } else if (typeof window.__skiff_set_view === 'function') {
-          window.__skiff_set_view(part.name)
-          // The signal moves the page at once; the rail follows on the next turn of the loop.
-          setTimeout(refresh, 60)
-        }
-      })
-      el.appendChild(sub)
     }
   }
 
@@ -242,42 +312,18 @@
     // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge
     // between chips stays a trigger and the chip positions are unchanged.
     group.style.gap = '0px'
-    group.replaceChildren()
+    const structure = structure_of(chips)
+    if (structure !== lastStructure) {
+      group.replaceChildren()
+      nodes = chips.map((chip) => {
+        const node = buildNode(chip)
+        group.appendChild(node.row)
+        return node
+      })
+      lastStructure = structure
+    }
     chips.forEach((chip, index) => {
-      const height = heights[index]
-      const row = document.createElement('div')
-      row.className = '__skiff_chip_hit'
-      row.style.cssText =
-        `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
-        `padding-left:${css(cfg.inset)}px;display:flex;align-items:center;pointer-events:auto`
-      const el = document.createElement('div')
-      el.className = '__skiff_chip'
-      // A solid block, no outline: the active chip is at full strength and the rest are the same colour
-      // at half — a carousel's dots, not a hollow frame. The chip's own ends, because it is one object.
-      el.style.cssText =
-        `flex:0 0 auto;box-sizing:border-box;width:${css(cfg.width)}px;height:${height}px;` +
-        `background:${chip.colour};opacity:${chip.active ? 1 : 0.5};` +
-        `border-radius:${radius()};transition:opacity 120ms ease`
-      // The name, not a picture: a four-pixel chip cannot show a page, and the tooltip is where "which
-      // page" is answered precisely.
-      row.title = chip.title
-      row.addEventListener('mouseenter', () => {
-        el.style.opacity = '1'
-      })
-      row.addEventListener('mouseleave', () => {
-        el.style.opacity = chip.active ? '1' : '0.5'
-      })
-      row.addEventListener('mousedown', (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const request = { verb: '/rail_activate', index: chip.index }
-        // A pane chip names its pane: two chips of one tab are two panes of it.
-        if (chip.pane !== null) request.pane = chip.pane
-        ask(request)
-      })
-      if (chip.parts && chip.parts.length > 1) subdivide(chip, el)
-      row.appendChild(el)
-      group.appendChild(row)
+      if (nodes[index]) updateNode(nodes[index], chip, heights[index], gap)
     })
   }
 

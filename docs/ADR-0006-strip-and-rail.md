@@ -149,6 +149,15 @@ naming:
   A four-pixel chip authored in CSS paints seven physical pixels on a 1.75× display, and the reader is
   the one who notices.
 
+Each tab therefore carries its own copy of the rail. A genuinely window-level layer is not available
+in this shape: CEF Views has no paint hook, and a `CefBrowserView` placed in an overlay renders an empty
+surface (ADR-0009). What is available is to make the copies read as one fixed bar, and that is done in
+two places: the browser process pokes **every tab's** frame on each state change (`Strip::notify`, not
+only the visible one), so a hidden tab already holds the current geometry, colours and active marks when
+it is shown; and `rail.js` keeps one stable DOM node per chip and updates its styles in place, rebuilding
+the chip list only when its structure changes (tab added/removed, pane/section count changed). Switching
+from the index to a page consequently flips visibility and opacity, not a freshly painted rail.
+
 ### Where the colours and thumbnails come from
 
 This is the one part that cannot be faked. CEF in native-window (non-OSR) mode gives the browser process
