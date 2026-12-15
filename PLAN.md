@@ -6,7 +6,7 @@
 
 - [x] 立项与命名 — skiff / `skiffd` / `skiff://panel/` / `window.__skiff_invoke` / `skiff:before_navigate` — 见 `docs/ideas` 前身（mudra `docs/ideas/skiff-cef.md`）与 README
 - [x] 架构文档 — 三种形态（swarm / 集成 / 混合）、四态 hint、单进程裁决 — `docs/ADR-0001..0003`
-- [ ] 名字占位：远端 `orbsh/skiff`、`iffy.me:infra/skiff`（用户手工建仓）
+- [x] 名字占位 — 远端 `git@github-orbit:orbsh/skiff.git` 与 `git@iffy.me:ai/skiff.git` 都已可读写（push 落到两处）；旧的 `iffy.me:infra/skiff` 说法作废
 
 ## P1 — 把 mudra 搬过来（能用的直接复制）
 
@@ -18,9 +18,9 @@
 - [x] `skiffd` 骨架：`check`（读库自查）与 `run`（unix socket，一行 JSON 一答：`status` / `pages`），实测三答正常、未知动词被拒 — 2026-12-14
 - [x] 搬 `config.rs` / `os.rs` / `wm.rs` 进 `skiffd`（lib + bin 两层）：配置三层（**编进二进制的默认层** + `~/.config/skiff/{config.kdl,local.kdl}`），路径与锁走 `os::platform()`，niri 适配原样 — 2026-12-14，26 条测试全绿（配置合并/键别名/平台/窗口管理器各半）
 - [x] 单实例锁：`flock <data>/skiffd.lock`，先抢锁再绑 socket。实测第二个 `skiffd run` → `another daemon is already running`，退出码 1；第一个的 `status` 正常
-- [ ] 复制 `control.rs` 的动词面与召回索引（3250 行里大半是 instance/target 模型，要按 CEF 的窗口模型重接，不是照搬）
-- [ ] 砍掉（复制时确认这些没有一起进来）：`spawn.rs`（外部进程与锁）、`cdp/`（tungstenite 客户端、轮询）、`frontend/`（MV3 扩展）、`extensions/adblock/`、`mudra-cli` 的 `targets`/`reopen` 一类进程动词
-- [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）
+- [x] 复制 `control.rs` 的动词面与召回索引 — 2026-12-14/15：读写动词已按 CEF 窗口模型接进 `skiffd::verbs`（见 P2 写面、页面写面、窗口盘点各条）；instance/target 由窗口模型取代
+- [x] 砍掉（复制时确认没有一起进来）— 仓里只有 `skiff-{d,panel,store,window}` + `tag-forest`，没有 `spawn.rs`/`cdp/`/`frontend/`/`extensions/adblock/`
+- [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）；现在只有 `call`/`window`/`save`/`collect`/`md`/`check`/`run`
 
 ## P2 — CEF 底座（窗口 / 键 / 错误页，最小可用）
 
@@ -43,21 +43,21 @@
 - [x] 页面级写面里的 store 那一半 — 2026-12-14：`/set_tags`（整组替换）、`/set_state`、`/set_rank`、`/mark_done`、`/brief_done`、`/delete`、`/close`（只关行）。实测含拒绝：关一扇已关的页 → `page N is not open`；删一个 pinned 页 → `unpin it first`；坏 axis → 说出两个合法值
 - [x] 另外五个面的读 — 2026-12-14：`/events`（最新 tail 行 + head）、`/hook_list`、`/adblock_list`、`/extract_rule_ls`、`/setting_ls`（41 键，control/range/help 由 key 决定）。实测真库：head 1304；其余三张表为空（库本来没有）。**未做 UI 点击验证**，只核对了动词与面板反序列化结构
 - [x] 浏览器自己写库 — 2026-12-14：窗口经同一条 IPC 通道报告它持有的页（`/page_open` 于 `on_load_start`、`/page_title` 于 `on_title_change`、`/page_close` 于 `on_before_close`），target id 用 CEF 的 `browser.identifier()`（`w<n>`，进程内唯一、生命周期稳定）；instance 行在第一页时创建（一进程一 instance，窗口是它的 target）。两个顺序坑当场修掉：标题报告不带 url（按 target 找行）、空标题不等于空（`on_load_end` 那条会擦掉刚写下的标题，已删）。隔离库实测：row `paper`、opens 1、关窗后 closed，日志里 `page_open`+`page_close` 都在
-- [ ] 打开着的 console 不会自动看到新页（没有推送）；下一次读（切面/重启）才有
+- [x] 打开着的 console 自动看到新页与改动 — 2026-12-15：`/delta` 帧走窗口租约推给每个 console 页（`take_touched` → `skiffd/src/delta.rs` → `__skiff_delta`），写来自面板、CLI 或浏览器进程都到达，见「增量推送（delta）落地」
 - [x] **窗口盘点（daemon → 窗口的反向通道）+ `/focus_page`、`/reopen`** — 2026-12-15：点击行现在真的会开/抬页面。窗口是 daemon 的**客户端**，所以方向反过来：窗口启动时在 daemon 的同一个 socket 上 `{"verb":"/window_register","pid":…}` 注册，这条连接被当成租约留着（答案 `{"ok":true,"window":"w1"}`），之后同一连接双向都是一行一个 JSON——窗口用普通动词报告它持有什么（`/window_pages {pages:[{page_id,target_id}], console}`，`/page_open` 拿到 page id 的那一刻发一次），daemon 用**普通请求**当帧推回去（`{"verb":"/focus_page","target_id":"w7"}`、`{"verb":"/window_open","page_id":N,"url":…}`），窗口把帧交给与页面动词同一个 dispatcher。连接断=注册消失（进程死、窗关都走这条），投递失败也当场注销。窗口模式是一个进程同时持 store 与窗口，注册走同一套 `Inventory` 但 sink 换成"CEEF UI 线程 post 一个 task"，所以两种布置下动词看不出差别（`skiff-window::Registry` 是这层缝）。路由是纯函数 `windows::decide`：认领该 page id 的窗口赢（认领带序号，最新者赢——重复认领是没报 close 的陈旧记账）；没人认领则开页面，交给**持 console 的那扇窗**（点击就来自它），无 console 则第一扇；一扇窗都没有就直说（daemon 没有 CEF，造不出 OS 窗）。`/focus_page` 对无人持有的活行报错并点名 `/reopen`；`/reopen` 先认领后开窗，开窗时把 page id 交给窗口，`on_load_start` 的 `/page_open` 带回来，store 的 `upsert_target(prefer=…)` 于是复活**同一行**（`skiff-panel` 那句 PendingRevive 的承诺现在兑现了）。实测：`cargo test -p skiffd --test windows` 5 例真 socket（注册/报告/断开消失、焦点帧、开窗帧、活行=关行、无窗两个动词都拒绝）；`cargo test --workspace` 127 全绿；真窗口 `SKIFF_TRACE=1 skiffd window skiff://panel/` 日志 `window w1 registered` → `reports 0 page(s), console true` → niri 关窗 → `window w1 unregistered`，进程退出。**仍缺**：`/shot`、`/nav`、`/close` 的"让真 target 走"那一半，以及真窗口里 CEF `bring_to_top`/`activate` 那一步只按代码路径核对过、没有用手点过（决定抬哪扇窗的逻辑有测试，抬窗的三个调用没有）
 - [x] **store 单写者：daemon 持有，窗口经 socket 访问（修一个真 bug）** — 2026-12-15：每个窗口进程自己 `SkiffStore::open`，fjall 的锁文件于是让第二个进程死在 `FjallError: Locked`；一个丢了窗口的孤儿进程攥着锁，每次 `Mod+grave` 都静默失败，用户看到的是索引变空（背后那个 daemon 已经死了）。做法是结构性的，不是重试：`skiffd run` 是 store 唯一的写者，`skiffd window` 一行开库代码都没有——它只经 `$XDG_RUNTIME_DIR/skiffd.sock` 说话（`crates/skiffd/src/client.rs`：`call` 一次一问一答，`Lease` 一条长连接做注册、上报与收帧），没有 daemon 就 `no daemon is listening on …— the store has one writer and it is the daemon; start it with `skiffd run`` 出声退出 1。启动器（`~/Configuration/nixos/modules/desktop/units/skiff.nix`）先 `skiffd call '{"verb":"status"}'` 探活，不在就 `setsid skiffd run` 起一个、等到能答动词再开窗；`check`/`save`/`collect` 保留离线路径（`save` 有 daemon 走 socket，没有就自己开库）。顺手两件：`skiffd call <json>` 补上 socket 缺的那一半 CLI；daemon 启动多打一行 `store: <path>`（`SKIFF_HOME` 串味的第二个警报）。第二个坑当场撞上：同一个 `root_cache_path` 的第二个 CEF 进程被 chromium 的 ProcessSingleton 挡掉（`Opening in existing browser session.` → `cef_initialize returned 0`）。当时的绕法是每扇窗进程用自己的 `cef-cache/w<pid>`，代价是**不共享 cookie**——用户不接受，于是当天改成终态：**一个浏览器进程托管所有窗口、一个 profile**，开窗口变成 daemon 动词（`/window_open`，socket 在 daemon 的旁边），`skiffd window` 先问后启，ProcessSingleton 与 per-pid 目录一并消失（ADR-0002）。实测：两个窗口进程同时挂在一个 store 上（`/windows` 两条注册，niri 两扇窗 `skiff — winA` / `skiff — winB`），全程没有一行 `Locked`；杀掉 daemon，两扇窗各自打 `the daemon at … closed the connection` 并退出（不崩不挂）；daemon 死后 `skiffd window` 1.6s 内以 exit=1 说出原因；重新起 daemon 后同一个库直接可用、无需手工清理。`cargo test --workspace` 136 全绿，其中 `crates/skiffd/tests/window_link.rs` 4 例钉住「窗口不开库」（无 socket 时失败且不建 store 目录、stub socket 上注册+收帧+断线、两个注册挂一个真 daemon）
-- [ ] 面板的 rail 仍显示 mudra 时代的固定动作名（SETTING/EXTRACTOR/…），skiff 里应是标签森林的根，跟写面一起重做
-- [ ] 推送面（delta 帧）没有生产者：`remote::Link` 的 `on_delta`/`on_config`/`on_resync` 现在注册了也永远不触发，等 store 写路径有观察者再定帧
+- [x] 面板的 rail 显示七个视图条带 — 2026-12-14（用户裁决的后续）：console 的竖排导航退役后，页面自己发布 `__skiff_sections`（page/tag/hook/adblock/event/extractor/setting 七带），rail 的 chip 内部分段按这份列表画，悬停显示名字、点击切换；旧的「固定动作名」条目是指竖排导航时代，已不适用
+- [x] 推送面（delta 帧）有生产者 — 2026-12-15：`Verbs::dispatch` 每次写后消费 `take_touched`，非空就推 `/delta`（见「增量推送（delta）落地」）；配置变更另推 `/config_changed`（见「设置覆盖写进 config 并实时上屏」）
 
 ## P4 — 采集（OSR）：缩略图与真主色
 
 - [x] OSR 采集器 — 2026-12-14，见 ADR-0007。`skiffd collect <url> --out .png`：同进程内的隐藏 windowless browser，`RenderHandler::on_paint` 拿 BGRA 帧 → 翻成 RGBA → 写 PNG + 直方图算主色。实测 `{"colour":"#2c4c7c","title":"rail one","width":1280,...}`，页面 CSS 背景是 `#2b4f7f`（差一两个色阶，量化造成）
 - [x] 共享登录态 — 同进程同 RequestContext，cookie/登录态天然共用；mudra 那套"reflink 拷 profile 再起外部无头 Chrome"整个不需要了（没有 SingletonLock 这回事）
 - [ ] **修正了一条外部说法**：Linux 上 OSR 并不能免掉显示服务器——无 `DISPLAY` 时 `ui/aura/env.cc: The platform failed to initialize`。服务器端要在 Xvfb 下跑。`--headless` 也不是 CEF 的模式（CEF 的等价物就是 OSR），这套 CLI 也传不进去（clap 拦）
-- [ ] 采集器目前也吃我们注入的页面脚本（hint/omnibar/rail/colour）——对一个不显示页面的采集器是白跑一遍；collector client 应跳过注入
+- [x] 采集器跳过注入脚本 — 2026-12-14：`extra_info` 的 `skiff.no_chrome` 标志在 `RenderProcessHandler::on_browser_created` 读到，`collect` 默认不装 hint/omnibar/rail/colour；`--scripts` 才装（用于预览/OSR 几何探针）
 - [x] DOM → Markdown 落地 — 2026-12-14，见 ADR-0008：`markdown.js`（从 mudra 的 `content.js` 整套移植的转换器，页面侧跑）→ `/export_md` → `skiffd/src/export.rs` 写 `<data>/md/<slug>.md`（frontmatter: title/url/author/exported；先写临时文件再 rename）。`m` 键触发，另留 `window.__skiff_export()`。实测一篇文章：标题、二级标题、嵌套列表、有序列表、引用、`rust` 代码块、表格都在；`nav`/`footer`/`hidden` 的文本与 1×1 `data:` 图都按规则丢掉。抽取规则表已接上（2026-12-14）：`/extract_for {url}` 按"默认 → 配置文件 `extract{}`（按 host 后缀由宽到窄）→ 库里 `tpl:`/`site:` 行（site 行压过它指定的模板，空字段不覆盖下层）"给规则，页面拿到后才转换；文件名模式 `{title}/{host}/{date}` 也由规则决定。实测 `tpl:article(content=div.body, h1, filename={date}-{title})` + `site:127.0.0.1(images=drop, links=strip)` → `2026-12-14-Rule-check.md`，正文只有 `div.body` 的内容、链接只剩文字、首行 `# Rule check`
 - [ ] DOM → Markdown **不需要 OSR**（结论已写进 ADR-0007；本轮把落点做出来了）：`execute_java_script` / `frame.get_source` 在可见标签里就有；readability + HTML→MD 是本地纯文本处理，AI 摘要走外部 HTTP。下一步：`/collect` 动词（取 HTML → 转 MD → 落库）
-- [ ] 缩略图存哪/什么格式：现在 PNG（无 C 编解码器），终态大概率 WebP（mudra 用的那个），要转码器不要渲染器
+- [x] 缩略图格式 — 2026-12-14：`skiff-window/src/collect.rs` 用 `webp` crate 直接编码 lossy WebP（quality 80），`save` 写 `<data>/thumbs/<page id>.webp`；不再写 PNG
 - [x] **批量导出落地** — 2026-12-14：`skiffd md <url>…` / `--from-store [--limit N]`；一页一个**无窗口**浏览器（`browser_host_create_browser` + 空 `WindowInfo`），按序排队，**导出落到 verbs 的那一刻就关**（不是定时关），加载超 30s / 导出超 10s 记错误并跳过。规则由浏览器侧 `/extract_for` 算好推进页面（`__skiff_rules`），再 `__skiff_export_now()` 一条消息完成——页面侧那版在两条消息之间 await，在队列里就是会挂（实测三页全部无导出）。实测三页：`{"errors":[],"ok":3,"requested":3}`，三个文件内容正确
 - [x] **保存链接（外部打开流程）** — 2026-12-14，ADR-0010：`skiffd save <url> [--title] [--no-thumb] [--ctx]` 与动词 `/collect`。先落**行**（`collect_page`：closed 行、无 target、列表末尾），再让**子进程** `skiffd collect` 出图到 `<data>/thumbs/<page id>.webp`，标题从采集结果回填（调用方给的标题优先）。子进程不碰 store，所以父进程持锁时不会抢锁。实测：`{"ok":true,"page_id":1,"title":"Batch two","thumb":"…/1.webp","colour":"#040404"}`，`skiffd check` → `#1 Batch two`；`/collect` 带 title 保留调用方的标题，`no_thumb` 只落行
 - [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
@@ -95,8 +95,7 @@
 - [ ] swarm 模式：每页一窗；`wm.rs` 绑 CEF 窗口句柄（`OnAfterCreated` 取 handle）
 - [ ] 混合：主窗口可容纳标签，也可把标签"弹"成 swarm 窗口，反之收回来
 - [x] hint 的两种基本去向 — 2026-12-14：`s`/`o` 在当前页跟随，`S`/`O`/`Alt+s`/`Alt+o` 新开窗口（页面经 IPC 发 `/window_open`，窗口只能由浏览器进程造）。`a`/`A` 空出来——mudra 里它们是地址行的键，这里还没有地址行。实测：`d` 让页面跳到 link-C；`s` 在 hint-new 页开出了第二个窗口、原窗保留
-- [ ] 四态还差两态：`hintTab` / `hintTabBg`（集成模式的标签条与后台标签）随 P3 的标签条一起做；swarm 下"链接只能新开"是模式层策略，不是键的事
-- [ ] 后台模式：不抢焦点（`OnAfterCreated` 里不 focus）、标签背景态不进前台
+- [ ] 后台两态：`hintTab` 已有（`S`/`O` 走 `/tab_open`），缺 `hintTabBg` / `hintSwarmBg`（`Alt+Shift` 四格的后两格）——不抢焦点（`OnAfterCreated` 里不 focus）、标签背景态不进前台；`/tab_open` 已收 `background` 标志，没有键发它
 
 ## P4 — 扩展与外部集成（保持现有模式）
 
