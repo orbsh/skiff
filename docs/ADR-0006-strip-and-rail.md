@@ -188,7 +188,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `s` / `S` / `Alt+s` | hints: the three destinations below |
 | `o` / `O` / `Alt+o` | the omnibar, the same three |
 | `a` / `A` | the omnibar's other two names — mudra's pair, here and in a new tab |
-| `q` | the index page: the console's tab, opened in this window when it is not there |
+| `q` | the index page: the console's tab opened in this window when it is not there, switched to its `page` surface (never wherever the console was left) |
 | `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
 | `Alt+k` / `Alt+j` | next / previous tab, wrapping |
 | `x` / `c` | the same walk under mudra's names: previous / next tab |

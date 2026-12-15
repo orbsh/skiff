@@ -450,7 +450,8 @@ impl Strip {
     }
 
     /// The console's tab, made if this strip has none. Bare `q` is the reason it exists as a function:
-    /// the console is not a special window, so finding it is a tab lookup.
+    /// the console is not a special window, so finding it is a tab lookup — and `q` goes to the
+    /// **index** surface (`page`), not wherever the console was left (setting/hook/…).
     fn console(&self) {
         if let Some(index) = self
             .tabs
@@ -458,6 +459,13 @@ impl Strip {
             .iter()
             .position(|t| t.url().starts_with(CONSOLE))
         {
+            let frame = self.tabs.borrow()[index]
+                .browser()
+                .and_then(|browser| browser.main_frame());
+            if let Some(frame) = frame {
+                let code = CefString::from(INDEX_CALL);
+                frame.execute_java_script(Some(&code), None, 0);
+            }
             self.show(index);
         } else {
             self.open(CONSOLE, true);
@@ -1146,6 +1154,11 @@ fn console(browser: Option<&mut Browser>) -> bool {
 /// One call, because the list is the console's own: `menu.js` reads `__skiff_sections` and switches with
 /// `__skiff_set_view`, the same call the rail's sub-chips make.
 const MENU_CALL: &str = "window.__skiff_menu && window.__skiff_menu()";
+
+/// `q` lands on the index (the console's first surface, `page`), even when the console tab was last
+/// left on another surface such as settings. If the console is still loading, its default surface is
+/// already `page`, so the guard only has to avoid throwing before it renders.
+const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"page\")";
 
 fn menu(browser: Option<&mut Browser>) -> bool {
     match browser.and_then(|b| strip_of(&b)) {
