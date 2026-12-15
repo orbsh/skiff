@@ -231,25 +231,45 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
 
     let mut counts = vec![0u32; 1 << 15];
     let mut edge_counts = vec![0u32; 1 << 15];
-    let edge = 4usize;
-    for y in 0..height {
-        for x in 0..width {
-            let i = (y * width + x) * 4;
-            let (r, g, b, a) = (
-                rgba[i] as u32,
-                rgba[i + 1] as u32,
-                rgba[i + 2] as u32,
-                rgba[i + 3] as u32,
-            );
-            if a < 16 {
-                continue;
+    // Average 4x4 blocks before bucketing. Foreground text — especially subpixel-antialiased
+    // black text — is a scatter of coloured 1px fringes; a block average mixes them back into the
+    // background, while real theme-coloured areas (headers, buttons, panels) survive. This is how
+    // the foreground gets removed instead of hunting its fringes one colour at a time.
+    let block = 4usize;
+    let mut blocks_total = 0u64;
+    let mut by = 0usize;
+    while by < height {
+        let y1 = (by + block).min(height);
+        let mut bx = 0usize;
+        while bx < width {
+            let x1 = (bx + block).min(width);
+            let (mut sr, mut sg, mut sb, mut n) = (0u64, 0u64, 0u64, 0u32);
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let i = (y * width + x) * 4;
+                    if rgba[i + 3] < 16 {
+                        continue;
+                    }
+                    sr += rgba[i] as u64;
+                    sg += rgba[i + 1] as u64;
+                    sb += rgba[i + 2] as u64;
+                    n += 1;
+                }
             }
-            let key = key_of(r, g, b);
-            counts[key] += 1;
-            if x < edge || y < edge || x + edge >= width || y + edge >= height {
-                edge_counts[key] += 1;
+            if n > 0 {
+                let r = (sr / n as u64) as u32;
+                let g = (sg / n as u64) as u32;
+                let b = (sb / n as u64) as u32;
+                let key = key_of(r, g, b);
+                counts[key] += 1;
+                blocks_total += 1;
+                if bx < block || by < block || x1 + block >= width || y1 + block >= height {
+                    edge_counts[key] += 1;
+                }
             }
+            bx += block;
         }
+        by += block;
     }
 
     // The background is what the border is made of; fall back to the overall mode for a frame with
@@ -271,9 +291,9 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
     };
 
     let mut candidates: Vec<(usize, u32)> = Vec::new();
-    let mut total = 0u64;
+    let min_blocks = ((blocks_total as f64) * 0.0005).ceil().max(1.0) as u32;
     for (key, &count) in counts.iter().enumerate() {
-        if count == 0 || key == bg_key {
+        if count == 0 || key == bg_key || count < min_blocks {
             continue;
         }
         let (r, g, b) = rgb_of(key);
@@ -284,10 +304,20 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
             continue;
         }
         candidates.push((key, count));
-        total += count as u64;
     }
+    if candidates.is_empty() {
+        // A page made only of white/black/grey has no accent to find. Answer with a neutral
+        // grey-black that contrasts with its background instead of the background itself or nothing.
+        let lum = 0.2126 * bg_rgb.0 as f64 + 0.7152 * bg_rgb.1 as f64 + 0.0722 * bg_rgb.2 as f64;
+        let neutral = if lum > 140.0 { "#3a3a3a" } else { "#c8c8c8" };
+        return Palette {
+            background: hex_of(bg_rgb),
+            colours: vec![(neutral.to_string(), 1.0)],
+        };
+    }
+    let total: u64 = candidates.iter().map(|(_, count)| *count as u64).sum();
     candidates.sort_by(|a, b| b.1.cmp(&a.1));
-    let colours = candidates
+    let mut all: Vec<(String, f32)> = candidates
         .into_iter()
         .take(16)
         .map(|(key, count)| {
@@ -299,9 +329,17 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
             (hex_of(rgb_of(key)), share)
         })
         .collect();
+    // Anti-aliasing turns one accent into a long tail of 0.00x% buckets. Keep the colours that
+    // actually cover the page (>=1%); if the page is only a scatter of colour, keep its first.
+    let fallback = all.first().cloned();
+    all.retain(|(_, share)| *share >= 0.01);
+    if all.is_empty() {
+        all.extend(fallback);
+    }
+    all.truncate(8);
     Palette {
         background: hex_of(bg_rgb),
-        colours,
+        colours: all,
     }
 }
 

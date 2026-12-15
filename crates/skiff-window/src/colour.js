@@ -52,14 +52,22 @@
     return pick(document.body) || pick(document.documentElement) || [255, 255, 255]
   }
 
+  function neutralFor(bg) {
+    const lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]
+    return lum > 140 ? '#3a3a3a' : '#c8c8c8'
+  }
+
   function compute() {
+    const bg = pageBackground()
     const meta = document.querySelector('meta[name="theme-color"]')
     const declared = parse(meta && meta.getAttribute('content'))
-    if (!declared) return ''
     // Many pages declare their background as the theme colour; a neutral or background-coloured
-    // declaration is not a theme either.
-    if (chroma(declared) < 24 || distance(declared, pageBackground()) < 48) return ''
-    return toHex(declared)
+    // declaration is not a theme either. A page with only black/white/grey gets a contrasting
+    // grey-black instead of nothing.
+    if (declared && chroma(declared) >= 24 && distance(declared, bg) >= 48) {
+      return toHex(declared)
+    }
+    return neutralFor(bg)
   }
 
   let last = null

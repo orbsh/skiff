@@ -107,7 +107,7 @@ pub fn save(
 }
 
 /// One off-screen capture, as a separate invocation of this binary.
-fn capture(url: &str, out: &Path) -> Result<Value, String> {
+pub(crate) fn capture(url: &str, out: &Path) -> Result<Value, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let output = std::process::Command::new(exe)
         .arg("collect")

@@ -9,7 +9,7 @@
 //! src/http.rs`) and what the CLI prints. The console's read verbs were ported from mudrad's control
 //! plane with their shapes unchanged, which is why the console needed nothing but a new transport.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use skiff_store::lifecycle::TargetInfo;
@@ -43,6 +43,9 @@ pub struct Verbs {
     /// The windows that will act on `/focus_page` and `/reopen`. `None` is a build with no window
     /// layer: every verb that needs a window then says so instead of pretending.
     inventory: Option<Arc<Inventory>>,
+    /// Page ids whose thumbnail capture is already running in a background child; one capture per
+    /// page, not one per hover/activation.
+    capturing: Arc<Mutex<std::collections::HashSet<u64>>>,
 }
 
 impl Verbs {
@@ -54,6 +57,7 @@ impl Verbs {
             data_dir,
             instance: None,
             inventory: None,
+            capturing: Arc::new(Mutex::new(std::collections::HashSet::new())),
         };
         // Store overrides are part of the config, not a second view of it: apply them before the
         // first request so `/config` and every reader agree from the start.
@@ -183,6 +187,8 @@ impl Verbs {
             // whoever asks (the console, the CLI), because both carriers end here.
             "/focus_page" => self.focus_page(req),
             "/reopen" => self.reopen(req),
+            // Hover fallback: make the page's thumbnail once and answer it inline.
+            "/shot" => self.shot(req),
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
             // What a browser process comes up with when nobody names a page: the pages the last session
@@ -1127,6 +1133,7 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
+        self.kick_capture(page_id, &row.url);
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1164,6 +1171,7 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
+        self.kick_capture(page_id, &row.url);
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1195,6 +1203,60 @@ impl Verbs {
         }
     }
 
+    /// Capture a page's thumbnail and palette once, off this thread, when they are absent.
+    ///
+    /// The picture is needed for the hover preview and its `<page id>.json` for the rail's colour;
+    /// doing it on the row's activation (and on save, and via `/shot` on hover) keeps a new page's
+    /// appearance from starting a headless process by itself.
+    fn kick_capture(&self, page_id: u64, url: &str) {
+        let dir = self.data_dir.join("thumbs");
+        let out = dir.join(format!("{page_id}.webp"));
+        let hist = out.with_extension("json");
+        if out.exists() && hist.exists() {
+            return;
+        }
+        let Ok(mut running) = self.capturing.lock() else {
+            return;
+        };
+        if !running.insert(page_id) {
+            return;
+        }
+        let capturing = Arc::clone(&self.capturing);
+        let data_dir = self.data_dir.clone();
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            let dir = data_dir.join("thumbs");
+            let _ = std::fs::create_dir_all(&dir);
+            let out = dir.join(format!("{page_id}.webp"));
+            if let Err(why) = crate::save::capture(&url, &out) {
+                eprintln!("skiffd: thumbnail not taken: {why}");
+            }
+            if let Ok(mut running) = capturing.lock() {
+                running.remove(&page_id);
+            }
+        });
+    }
+
+    /// Hover fallback: make the page's thumbnail once if needed and answer it as a data URL.
+    fn shot(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let row = self.page_facts(page_id)?;
+        let dir = self.data_dir.join("thumbs");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let out = dir.join(format!("{page_id}.webp"));
+        let hist = out.with_extension("json");
+        if !out.exists() || !hist.exists() {
+            crate::save::capture(&row.url, &out)?;
+        }
+        let bytes = std::fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        Ok(json!({
+            "data": format!("data:image/webp;base64,{}", base64(&bytes)),
+        }))
+    }
+
     /// The row the two verbs route on: its url, its target, whether it is closed.
     fn page_facts(&self, page_id: u64) -> Result<Page, String> {
         let row = self
@@ -1215,6 +1277,31 @@ impl Verbs {
 /// the daemon and the window cannot drift.
 fn focus_frame(page_id: u64, target_id: &str) -> String {
     json!({ "verb": "/focus_page", "page_id": page_id, "target_id": target_id }).to_string()
+}
+
+/// Minimal base64 for `/shot`'s data URL (the thumbnail is a few KB; no dependency needed).
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 // ================= the other surfaces' reads =================
