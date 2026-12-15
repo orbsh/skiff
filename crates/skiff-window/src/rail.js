@@ -5,17 +5,14 @@
 // page is the chrome (ADR-0001) — which also means it cannot be knocked out of place by a layout: it is
 // `position: fixed`, above everything, and every window that shows a page shows the strip.
 //
-// One **chip per page**, never one bar for all of them. A bar divided into bands reads as one continuous
-// strip: run the page colours together and you cannot see where one page ends and the next begins, which
-// is the one question the indicator exists to answer. So each page is its own filled block with its own
-// ends, and the gap between blocks is what says "another page starts here". A tab that holds several
-// tiled pages contributes one chip per pane — the panes are pages side by side — and the console is a
-// tab like any other and gets its own chip like any other.
+// One **chip per tab**: a plain page is one chip of weight 1; a tiled tab is one group chip whose
+// panes share it; the console is the tab-like group whose surfaces share it. The group counts as N
+// pages of rail space (N = pages inside), but its chip is capped at the rail's maximum length.
+// Separate tabs never merge, and the gap between chips is what says "another tab starts here".
 //
 // The chips are a group centred in the viewport, in the gutter's column at the left edge. `length` is the
-// group's budget, not a promise: with many pages the chips shrink until they hit a floor (a chip thinner
-// than 8 px is a speck, not a mark), and the group then grows rather than truncating a chip or dropping
-// one. The gap is never sacrificed — a gap is the separation this whole model is built on.
+// group's maximum total length: pages share what the gaps leave equally, and a group chip is N times a
+// single page's share (never more than the maximum itself).
 //
 // Every number below is a **logical** pixel — a CSS pixel, which is what a person means when they say
 // "four". A setting whose meaning changes with the display's scale factor asks its owner to know their
@@ -37,8 +34,8 @@
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
 
-  // The floor a chip shrinks to. Below this two chips read as one fat line, which is the thing this
-  // model exists to avoid.
+  // The smallest rail budget when the viewport itself is very short; the rail never gets taller
+  // than `length`, this only keeps the arithmetic from going negative.
   const MIN_CHIP = 8
 
   // The hit column starts at the page edge and reaches at least this far in, so the indicator is not
@@ -93,22 +90,30 @@
   const radius = () =>
     cfg.corner === true ? css(Math.max(1, Math.round(cfg.width / 3))) + 'px' : '0'
 
-  // How tall one chip is, and how far apart they sit, in CSS pixels.
+  // How tall each chip is, and how far apart they sit, in CSS pixels.
   //
-  // `length` is the group's budget and the gap is `width` by default — the same number the gutter already
-  // uses, so chips are separated by exactly the air the strip has from the window. Chips share what the
-  // gaps leave; when that share falls under the floor the group grows instead, because a short viewport
-  // is not a reason to merge two pages into one mark.
-  function metrics(count) {
+  // `length` is the rail's maximum total length and the gap is `width` by default — the same number
+  // the gutter already uses, so chips are separated by exactly the air the strip has from the window.
+  // Pages share what the gaps leave equally; a group's chip is N × one page's share (N = pages inside
+  // the group), capped at the original rail length so it can only shrink, never grow past the maximum.
+  function metrics(chips) {
     const gap = css(cfg.width)
     const view = window.innerHeight || css(cfg.length)
-    // No pages, no group: a division by zero here would only ever be read by a chip that does not exist,
-    // but a NaN in a style string is a silent bug and a zero is not.
-    if (count < 1) return { gap, height: 0 }
-    // Keep the group off both edges of the viewport, so a full rail still looks like a rail.
+    // No pages, no group: a division by zero here would only ever be read by a chip that does not
+    // exist, but a NaN in a style string is a silent bug and a zero is not.
+    if (chips.length < 1) return { gap, heights: [] }
+    // `length` is the rail's maximum total length; chips can only shrink from there.
     const budget = Math.min(css(cfg.length), Math.max(css(MIN_CHIP), view - 2 * gap))
-    const even = (budget - (count - 1) * gap) / count
-    return { gap, height: Math.max(css(MIN_CHIP), even) }
+    // Every page inside a group counts as one unit: a tiled tab's panes, a console's surfaces, a
+    // plain page. The pages share the space after gaps equally; a group's chip is weight × unit,
+    // capped at the original rail length so a group can never grow past the configured maximum.
+    const pages = chips.reduce((sum, chip) => sum + (chip.weight || 1), 0)
+    const free = Math.max(0, budget - (chips.length - 1) * gap)
+    const unit = pages > 0 ? free / pages : 0
+    return {
+      gap,
+      heights: chips.map((chip) => Math.min(budget, (chip.weight || 1) * unit)),
+    }
   }
 
   // One chip per page: a tab with n panes is n pages, a tab with one pane is the tab. Sections are not
@@ -136,17 +141,42 @@
     for (const tab of tabs) {
       const panes = Array.isArray(tab.panes) ? tab.panes : []
       if (panes.length > 1) {
-        for (const pane of panes) {
-          chips.push({
-            index: tab.index,
-            pane: pane.index,
+        // A tiled tab is one group: N panes share its chip, and count as N pages of rail space.
+        chips.push({
+          index: tab.index,
+          pane: null,
+          title: tab.title || '',
+          colour: tab.colour || FALLBACK,
+          active: !!tab.active,
+          sections: null,
+          view: '',
+          weight: panes.length,
+          kind: 'panes',
+          parts: panes.map((pane) => ({
+            name: pane.title || '',
             title: pane.title || '',
             colour: pane.colour || FALLBACK,
             active: !!pane.active,
-            sections: null,
-            view: '',
-          })
-        }
+            pane: pane.index,
+          })),
+        })
+        continue
+      }
+      const sections = sections_of(tab)
+      if (sections) {
+        // The console is the tab-like group: its surfaces are its pages.
+        chips.push({
+          index: tab.index,
+          pane: null,
+          title: tab.title || '',
+          colour: tab.colour || FALLBACK,
+          active: !!tab.active,
+          sections,
+          view: tab.view || (tab.active ? window.__skiff_view || '' : ''),
+          weight: sections.length,
+          kind: 'sections',
+          parts: sections,
+        })
         continue
       }
       chips.push({
@@ -155,32 +185,34 @@
         title: tab.title || '',
         colour: tab.colour || FALLBACK,
         active: !!tab.active,
-        sections: sections_of(tab),
-        view: tab.view || (tab.active ? window.__skiff_view || '' : ''),
+        sections: null,
+        view: '',
+        weight: 1,
+        kind: null,
+        parts: null,
       })
     }
     return chips
   }
 
-  // A page's surfaces, inside its own chip: the chip stays one object, its interior carries the section
-  // colours. The division is never dropped — an index that shows one colour is an index you cannot tell
-  // from an ordinary page. What strength says is only which surface is current, and only while this tab
-  // is the one on screen: an inactive chip is dimmed as a whole by its own opacity, and its parts keep
-  // their colours so the interior still reads.
-  function subdivide(chip, parts, view, active) {
-    chip.style.display = 'flex'
-    chip.style.flexDirection = 'column'
-    chip.style.overflow = 'hidden'
+  // A group's pages, inside its own chip: the chip stays one object, its interior carries one band
+  // per page. The division is never dropped — an index that shows one colour is an index you cannot
+  // tell from an ordinary page. What strength says is only which page is current, and only while
+  // this tab is the one on screen: an inactive chip is dimmed as a whole by its own opacity.
+  function subdivide(chip, el) {
+    const parts = chip.parts || []
+    el.style.display = 'flex'
+    el.style.flexDirection = 'column'
+    el.style.overflow = 'hidden'
     for (const part of parts) {
-      const current = part.name === view
-      const strength = active && !current ? 0.5 : 1
+      const current = chip.kind === 'panes' ? !!part.active : part.name === chip.view
+      const strength = chip.active && !current ? 0.5 : 1
       const sub = document.createElement('div')
       sub.className = '__skiff_chip_part'
       sub.style.cssText =
         `flex:1 1 0;min-height:0;background:${part.colour || FALLBACK};` +
         `opacity:${strength};transition:opacity 120ms ease`
-      // The name, lowercase: a chip is too thin to show anything else.
-      sub.title = String(part.name).toLowerCase()
+      sub.title = chip.kind === 'panes' ? String(part.title || '') : String(part.name).toLowerCase()
       sub.addEventListener('mouseenter', () => {
         sub.style.opacity = '1'
       })
@@ -190,13 +222,15 @@
       sub.addEventListener('mousedown', (event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (typeof window.__skiff_set_view === 'function') {
+        if (chip.kind === 'panes') {
+          ask({ verb: '/rail_activate', index: chip.index, pane: part.pane })
+        } else if (typeof window.__skiff_set_view === 'function') {
           window.__skiff_set_view(part.name)
           // The signal moves the page at once; the rail follows on the next turn of the loop.
           setTimeout(refresh, 60)
         }
       })
-      chip.appendChild(sub)
+      el.appendChild(sub)
     }
   }
 
@@ -205,13 +239,14 @@
     const hitWidth = Math.max(HIT_WIDTH, css(cfg.inset) + css(cfg.width))
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
-    const { gap, height } = metrics(chips.length)
+    const { gap, heights } = metrics(chips)
     group.style.width = hitWidth + 'px'
     // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge
     // between chips stays a trigger and the chip positions are unchanged.
     group.style.gap = '0px'
     group.replaceChildren()
-    for (const chip of chips) {
+    chips.forEach((chip, index) => {
+      const height = heights[index]
       const row = document.createElement('div')
       row.className = '__skiff_chip_hit'
       row.style.cssText =
@@ -242,10 +277,10 @@
         if (chip.pane !== null) request.pane = chip.pane
         ask(request)
       })
-      if (chip.sections) subdivide(el, chip.sections, chip.view, chip.active)
+      if (chip.parts && chip.parts.length > 1) subdivide(chip, el)
       row.appendChild(el)
       group.appendChild(row)
-    }
+    })
   }
 
   async function refresh() {

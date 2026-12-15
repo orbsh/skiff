@@ -125,7 +125,7 @@ default {
     strip {
         width 4                          // px (logical) — one line, both the indicator and the scrollbar; also the gap between chips
         inset 0                          // px between that line and the window's edge — both; 0 puts it on the edge
-        length 120                       // px — the indicator's total budget; more pages make shorter chips, down to a floor
+        length 120                       // px — maximum total length of the rail; pages share it equally, and a group with N pages counts N times (capped at this length)
         corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
     }
 

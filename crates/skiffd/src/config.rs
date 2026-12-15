@@ -301,7 +301,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripLength",
-        "how long the whole indicator is -- one chip per page shares it, and chips stop shrinking at a floor",
+        "how long the whole indicator is at most -- pages share it equally, a group with N pages counts N times (capped at this length)",
     ),
     (
         "stripInset",
