@@ -76,17 +76,19 @@ remains a collected render. The same rule makes the console's surfaces one group
 per surface.
 
 **A tab's own surfaces colour its chip's interior.** The console used to carry a rotated column of words
-down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`); that column is gone.
-The page publishes what it can be — name and colour, seven of them — and the console's chip divides
-internally into seven parts, the current one bright, the rest dimmed. The chip stays one object: its
+down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`); that column is gone.
+The page publishes what it can be — name and colour, eight of them — and the console's chip divides
+internally into eight parts, the current one bright, the rest dimmed. The chip stays one object: its
 outside is the console's own boundary, its inside is what the console is made of. Hovering names the
 surface, lowercase, because those words have always been lowercase. A click sets the surface: the rail is
 injected into the console's own page, so the click is a call in that page, not a message.
 
+The `about` surface is static build metadata: the crate version always, and when the panel was built inside a git checkout, the short commit sha and its subject (with `-dirty` when the work tree was not clean). `crates/skiff-panel/build.rs` runs git and publishes the values as `SKIFF_GIT_*` compile-time env constants; a build without `.git` shows only the version. A proc macro could run git at expansion too, but it would not make cargo rerun on a new commit; `build.rs` with `cargo:rerun-if-changed` on `.git/HEAD`, the branch ref and `packed-refs` is the mechanism that tracks the repository.
+
 The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
 from, so it has to be legible. It is, one sub-band per surface, and the group height gets N times a
 single page's share (capped at the configured maximum) rather than being squeezed into one page's slot.
-The alternative — one column of words per window — was costing a column of the working area for seven
+The alternative — one column of words per window — was costing a column of the working area for eight
 fixed words.
 
 ### The console clears the rail; ordinary pages do not

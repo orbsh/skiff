@@ -662,3 +662,14 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
   width: 40px; text-align: right; font-size: 11px; color: var(--muted);
   font-family: var(--mono, ui-monospace, monospace);
 }
+
+/* ---- about: the build this console is running ---- */
+.about { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.about-name { font-weight: 600; letter-spacing: 0.02em; }
+.about-sub { color: var(--muted); font-size: 12px; }
+.about-body { display: flex; flex-direction: column; gap: 8px; padding: 18px 20px; }
+.about-row { display: flex; align-items: baseline; gap: 12px; }
+.about-k { width: 64px; flex: 0 0 auto; color: var(--muted); font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
+.about-v { color: var(--fg); font-family: var(--mono, ui-monospace, monospace); font-size: 12px; user-select: text; overflow-wrap: anywhere; }
+.about-subject { font-family: inherit; }
+.about-note { color: var(--muted); font-size: 11px; }

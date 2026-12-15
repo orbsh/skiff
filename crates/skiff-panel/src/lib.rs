@@ -14,11 +14,10 @@
 //! (ADR-0028 consumer half, `uistate.rs`) — reload keeps it, the node
 //! stays the only business-data owner.
 //!
-//! Three surfaces share the shell: the page tree (default), the event
-//! log (`events.rs`, ns 8) and the hook list (`hooks.rs`, ns 9). Only
-//! the tree has panel-visible state — both other collections move nothing
-//! there, so those views carry their own re-read on top of the shared
-//! resync.
+//! Eight surfaces share the shell: the page tree (default), tags, hooks, adblock,
+//! events, extractor, settings and about. Only the tree has panel-visible state
+//! patched by the delta pipe; the other views carry their own reads on top of
+//! the shared resync, and about is static build metadata.
 //!
 //! Reactivity contract (the Solid lesson, in leptos terms): a re-pull
 //! replaces the whole signal payload with fresh allocations, so `For`
@@ -39,6 +38,7 @@
         clippy::panic_in_result_fn
     )
 )]
+pub mod about;
 pub mod adblock;
 pub mod event;
 pub mod extractor;
@@ -670,7 +670,7 @@ pub fn App() -> impl IntoView {
     // "2" is a trap, not a shortcut.
     {
         use wasm_bindgen::JsCast;
-        let views: [&'static str; 7] = [
+        let views: [&'static str; 8] = [
             "page",
             tag::VIEW,
             hook::VIEW,
@@ -678,6 +678,7 @@ pub fn App() -> impl IntoView {
             event::VIEW,
             extractor::VIEW,
             setting::VIEW,
+            about::VIEW,
         ];
         let keys =
             Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
@@ -748,7 +749,7 @@ pub fn App() -> impl IntoView {
         #[cfg(target_arch = "wasm32")]
         {
             use wasm_bindgen::JsCast;
-            const BANDS: [(&str, &str); 7] = [
+            const BANDS: [(&str, &str); 8] = [
                 ("page", "#7f8fa6"),
                 (tag::VIEW, "#8f7fbf"),
                 (hook::VIEW, "#5f9ea0"),
@@ -756,6 +757,7 @@ pub fn App() -> impl IntoView {
                 (event::VIEW, "#6f9f6f"),
                 (extractor::VIEW, "#b06f8f"),
                 (setting::VIEW, "#8a919b"),
+                (about::VIEW, "#9a8f7c"),
             ];
             if let Some(win) = web_sys::window() {
                 let bands = js_sys::Array::new();
@@ -1756,6 +1758,9 @@ pub fn App() -> impl IntoView {
             </Show>
             <Show when=move || view.get() == setting::VIEW fallback=|| ()>
                 <setting::SettingsView view=view tick=tick />
+            </Show>
+            <Show when=move || view.get() == about::VIEW fallback=|| ()>
+                <about::AboutView />
             </Show>
         </main>
     };
