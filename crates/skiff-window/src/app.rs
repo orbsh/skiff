@@ -1395,7 +1395,8 @@ fn close(browser: Option<&mut Browser>) -> bool {
     };
     // The console is the window's floor: it never closes, so `z` on it does nothing. The console
     // never exits through `z`; the window is closed through the window manager. Every other tab
-    // closes tab by tab, and the window stays with its console.
+    // closes tab by tab, and a main window stays with its console; only a window with no console
+    // (a swarm one-page window) goes with its last page.
     if strip.on_console() {
         return false;
     }
