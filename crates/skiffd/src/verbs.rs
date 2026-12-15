@@ -32,6 +32,9 @@ const BUILTIN_EXCLUSIONS: &[&str] = &[
 pub struct Verbs {
     store: SkiffStore,
     config: Value,
+    /// The file layers before store overrides: reloading a setting folds the store rows over this
+    /// again, so clearing an override restores the file's value instead of keeping the old number.
+    base_config: Value,
     /// Where an exported page lands (`<data>/md`): the page sends text, this side owns the place.
     data_dir: std::path::PathBuf,
     /// The instance row this process owns, created on the first page it opens. One process is one
@@ -44,13 +47,37 @@ pub struct Verbs {
 
 impl Verbs {
     pub fn new(store: SkiffStore, config: Value, data_dir: std::path::PathBuf) -> Self {
-        Self {
+        let mut verbs = Self {
             store,
-            config,
+            config: config.clone(),
+            base_config: config,
             data_dir,
             instance: None,
             inventory: None,
+        };
+        // Store overrides are part of the config, not a second view of it: apply them before the
+        // first request so `/config` and every reader agree from the start.
+        verbs.reload_config();
+        verbs
+    }
+
+    /// Refold the store's setting overrides over the file layers. Called at startup and after
+    /// `/setting_set` or `/setting_reset`: `self.config` is what `/config` serves and what the
+    /// daemon's own readers (`exclusions`, `setting_ls`) consult, so a write has to move it now.
+    fn reload_config(&mut self) {
+        let overrides: Vec<(String, String)> = match self.store.settings_all() {
+            Ok(rows) => rows.into_iter().map(|(_, r)| (r.key, r.value)).collect(),
+            Err(e) => {
+                eprintln!("config: cannot read setting overrides: {e}");
+                return;
+            }
+        };
+        let mut cfg = self.base_config.clone();
+        let refused = crate::config::apply_overrides(&mut cfg, &overrides);
+        if !refused.is_empty() {
+            eprintln!("config: ignored override(s): {}", refused.join(", "));
         }
+        self.config = cfg;
     }
 
     /// Attach the window inventory. Called once, by whichever process has windows: `run` fills it from
@@ -127,6 +154,7 @@ impl Verbs {
             "/extract_rule_set" => self.extract_rule_set(req),
             "/extract_rule_del" => self.extract_rule_del(req),
             "/setting_set" => self.setting_set(req),
+            "/setting_reset" => self.setting_reset(req),
             "/adblock_set" => self.adblock_set(req),
             "/adblock_delete" => self.adblock_delete(req),
             // The page's own writes. The store-side half is here; the window half goes through the
@@ -817,7 +845,24 @@ impl Verbs {
             return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
         }
         let (id, created) = self.store.setting_put(key, &text, now_ms()).map_err(err)?;
+        self.reload_config();
         Ok(json!({ "key": key, "id": id, "created": created }))
+    }
+
+    /// Drop every override in one config group, so the file's values answer again.
+    fn setting_reset(&mut self, req: &Value) -> Result<Value, String> {
+        let group = req.get("group").and_then(Value::as_str).unwrap_or("").trim();
+        let Some(keys) = crate::config::group_keys(group) else {
+            return Err(format!("setting: unknown group {group:?}"));
+        };
+        let mut removed = 0u32;
+        for (_, key) in keys {
+            if self.store.setting_delete(key).map_err(err)? {
+                removed += 1;
+            }
+        }
+        self.reload_config();
+        Ok(json!({ "group": group, "removed": removed }))
     }
 
     // --- the managed half of adblock: the filter string IS the identity ---
