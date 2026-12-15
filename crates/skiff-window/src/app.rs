@@ -56,6 +56,11 @@ static MENU_PENDING: AtomicBool = AtomicBool::new(false);
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
+/// Pages are laid out 1:1 with device pixels, the way mudra's chromium does on this 1.75x display. One
+/// switch, one place: the effective factor reaches the renderers from CEF, not from a second copy here.
+const SWITCH_SCALE: &str = "force-device-scale-factor";
+const SCALE_LOCKED: &str = "1";
+
 /// Every window's own handle, shared between its client (title) and its delegate (creation/destruction).
 type WindowSlot = Rc<RefCell<Option<Window>>>;
 
@@ -1315,6 +1320,27 @@ wrap_app! {
                 | SchemeOptions::FETCH_ENABLED.get_raw();
             let scheme = CefString::from(panel::SCHEME);
             registrar.add_custom_scheme(Some(&scheme), options as i32);
+        }
+
+        // Every other browser on this desktop lays pages out at the display's own scale factor; mudra's
+        // chromium pins 1.0, and the user asked for that look. Pinned here, once, for the browser process
+        // only -- CEF hands the effective factor to each renderer itself, so repeating it there would be a
+        // second statement of the same fact.
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(line) = command_line else { return };
+            // CEF passes an empty process_type for the browser process and a name for every child; None
+            // means the same as empty here, so both count as "us".
+            let browser = process_type.map(|kind| kind.to_string().is_empty()).unwrap_or(true);
+            if !browser {
+                return;
+            }
+            let name = CefString::from(SWITCH_SCALE);
+            let value = CefString::from(SCALE_LOCKED);
+            line.append_switch_with_value(Some(&name), Some(&value));
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
