@@ -1459,15 +1459,17 @@ wrap_display_handler! {
                         }
                     }
                     strip.notify();
-                    if strip.index_of(browser) != Some(strip.active.get()) {
-                        return;
+                    if strip.index_of(browser) == Some(strip.active.get()) {
+                        if let Some(window) = self.window.borrow().as_ref() {
+                            let page = title.to_string();
+                            let line = CefString::from(window_title(&page).as_str());
+                            window.set_title(Some(&line));
+                        }
                     }
                 }
-                if let Some(window) = self.window.borrow().as_ref() {
-                    let page = title.to_string();
-                    let line = CefString::from(window_title(&page).as_str());
-                    window.set_title(Some(&line));
-                }
+                // Every tab reports its title, not only the visible one: the index names every
+                // page, and a background tab (restored, opened beside) was keeping whatever
+                // placeholder title its first navigation carried -- usually the host name.
                 report(browser, "/page_title", |body| {
                     body.insert("title".into(), json!(title.to_string()));
                     if page_id != 0 {
