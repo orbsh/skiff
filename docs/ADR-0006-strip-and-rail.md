@@ -190,8 +190,9 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `a` / `A` | the omnibar's other two names — mudra's pair, here and in a new tab |
 | `q` | the index page: the console's tab opened in this window when it is not there, switched to its `page` surface (never wherever the console was left) |
 | `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
-| `Alt+k` / `Alt+j` | next / previous tab, wrapping |
-| `x` / `c` | the same walk under mudra's names: previous / next tab |
+| `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
+| `Alt+r` / `Alt+w` | the left-hand pair for the same walk: next / previous tab |
+| `x` / `c` | the same walk under mudra's names: previous / next tab (mudra's `w`/`r` are history back/forward) |
 | `z` | close this page; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |

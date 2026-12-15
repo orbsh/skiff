@@ -966,7 +966,7 @@ impl Move {
 ///   `g`/`G` jump to the ends;
 /// - `w`/`r` walk the page's own history, `f` reloads it, `i` puts the caret in the first field;
 /// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
-///   tabs, so `Alt+k`/`Alt+j` (ADR-0006) gained two aliases rather than a second mechanism;
+///   tabs, so `x`/`c` and the Alt pairs `Alt+j`/`Alt+k` and `Alt+w`/`Alt+r` are aliases on one walk;
 /// - `a`/`A` are mudra's aliases for the address line, which skiff calls `o`/`O`;
 /// - `m` exports the page as markdown, `yy`/`yt` copy its address or title.
 ///
@@ -981,9 +981,12 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         // The index, and the surfaces inside it.
         (b'q', false) => Action::Console,
         (b'q', true) => Action::ConsoleMenu,
-        // The strip, by ADR-0006's keys and by mudra's walk.
-        (b'k', true) => Action::StepTab(1),
-        (b'j', true) => Action::StepTab(-1),
+        // The strip, by ADR-0006's keys and by mudra's walk. `j` is down/next, `k` is up/previous;
+        // `Alt+w`/`Alt+r` is the left-hand pair, and plain `x`/`c` is mudra's page walk.
+        (b'j', true) => Action::StepTab(1),
+        (b'k', true) => Action::StepTab(-1),
+        (b'r', true) => Action::StepTab(1),
+        (b'w', true) => Action::StepTab(-1),
         (b'c', false) => Action::StepTab(1),
         (b'x', false) => Action::StepTab(-1),
         // Two families, three destinations.

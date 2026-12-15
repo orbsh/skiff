@@ -40,9 +40,12 @@ fn a_and_shift_a_are_the_address_lines_other_names() {
 }
 
 #[test]
-fn alt_k_and_alt_j_step_the_strip() {
-    assert_eq!(shortcut(b'k', true), Some(Action::StepTab(1)));
-    assert_eq!(shortcut(b'j', true), Some(Action::StepTab(-1)));
+fn alt_j_and_alt_k_and_alt_r_and_alt_w_step_the_strip() {
+    // j is down/next, k is up/previous; Alt+r/Alt+w is the left-hand pair.
+    assert_eq!(shortcut(b'j', true), Some(Action::StepTab(1)));
+    assert_eq!(shortcut(b'k', true), Some(Action::StepTab(-1)));
+    assert_eq!(shortcut(b'r', true), Some(Action::StepTab(1)));
+    assert_eq!(shortcut(b'w', true), Some(Action::StepTab(-1)));
     // Bare `k` is mudra's line up, not a tab: the shift of meaning is the Alt, exactly as it is for `s`.
     assert_eq!(shortcut(b'k', false), Some(Action::Scroll(Move::Line(-1))));
 }
