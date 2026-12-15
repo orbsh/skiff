@@ -73,6 +73,14 @@ const CHROME_POKE: &str =
      window.__skiff_hint_poke && window.__skiff_hint_poke(); \
      window.__skiff_omnibar_poke && window.__skiff_omnibar_poke()";
 
+/// The console must not open with its filter box holding the keyboard: switching to a tab makes CEF
+/// restore focus to the control that had it, and a reader who pressed `q` meant "show the index",
+/// not "start typing". Blur after the focus pass has settled, so the view's own `set_focus` cannot
+/// put the caret back.
+const CONSOLE_BLUR: &str =
+    "setTimeout(() => { const el = document.activeElement; \
+     if (el && el !== document.body && el.blur) el.blur(); }, 0)";
+
 /// Pages are laid out 1:1 with device pixels, the way mudra's chromium does on this 1.75x display. One
 /// switch, one place: the effective factor reaches the renderers from CEF, not from a second copy here.
 const SWITCH_SCALE: &str = "force-device-scale-factor";
@@ -290,6 +298,12 @@ impl Strip {
         self.report_active();
         self.layout();
         if let Some(browser) = self.tabs.borrow()[index].browser() {
+            if self.tabs.borrow()[index].url().starts_with(CONSOLE) {
+                if let Some(frame) = browser.main_frame() {
+                    let code = CefString::from(CONSOLE_BLUR);
+                    frame.execute_java_script(Some(&code), None, 0);
+                }
+            }
             if let Some(host) = browser.host() {
                 host.set_focus(1);
             }
@@ -1558,13 +1572,17 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _http_status_code: i32,
         ) {
-            // `Alt+q` on a window with no console opened one: the request was made before the page that
-            // draws the menu had a script, so it is made again here, where there is one.
             let Some(frame) = frame else { return };
             if frame.is_main() != 1 {
                 return;
             }
             let url = crate::ipc::userfree_to_string(&frame.url());
+            // The filter box is not the console's default focus: a fresh load lands on the
+            // document, just as a tab switch clears an inherited field focus.
+            if url.starts_with(CONSOLE) {
+                let code = CefString::from(CONSOLE_BLUR);
+                frame.execute_java_script(Some(&code), None, 0);
+            }
             if !url.starts_with(CONSOLE) || !MENU_PENDING.swap(false, Ordering::Relaxed) {
                 return;
             }
