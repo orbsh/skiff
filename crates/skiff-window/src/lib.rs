@@ -139,22 +139,104 @@ pub fn boot_windowless(cache_dir: &Path) -> Result<(), String> {
     boot_with(cache_dir, true)
 }
 
-fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
-    let dist = dist_dir()?;
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
-
+/// The `cef::Settings` this process boots with, as a value rather than as statements inside `boot_with`.
+///
+/// It is a separate function so that "what do we actually hand CEF" has an answer that is not a careful
+/// reading of the boot path: [`settings_report`] prints it and `tests/settings.rs` asserts on it, both
+/// without a display and without initialising CEF.
+///
+/// **CEF has no font or encoding setting here.** `cef_settings_t` is paths, locale, logging and process
+/// flags; the font fields the task of "pages render differently" usually means (`default_font_size`,
+/// `minimum_logical_font_size`, `default_encoding`, `remote_fonts`, `javascript`) live on
+/// `CefBrowserSettings` — see [`app::paper_settings`]. Nothing below reaches text.
+pub fn cef_settings(dist: &Path, exe: &Path, cache_dir: &Path, windowless: bool) -> cef::Settings {
     let mut settings = cef::Settings::default();
     // A dev build runs without CEF's setuid sandbox; the packaged build gets it back (PLAN P5).
     settings.no_sandbox = 1;
-    settings.browser_subprocess_path = cef_path(&exe);
-    settings.resources_dir_path = cef_path(&dist);
+    settings.browser_subprocess_path = cef_path(exe);
+    settings.resources_dir_path = cef_path(dist);
     settings.locales_dir_path = cef_path(&dist.join("locales"));
     settings.root_cache_path = cef_path(cache_dir);
     settings.log_severity = cef::LogSeverity::ERROR;
     settings.log_file = cef_path(&cache_dir.join("cef.log"));
     // Needed only so a *windowless* browser may be created; visible windows keep rendering natively.
     settings.windowless_rendering_enabled = i32::from(windowless);
+    // Everything else is CEF's own default, and CEF's own default is *zero*: `CefStructBase::Init`
+    // memsets the struct before `size` is set (`include/internal/cef_types_wrappers.h`), so
+    // `Settings::default()` in this binding is byte-identical to a C++ `CefSettings` on the stack.
+    settings
+}
+
+/// What skiff hands CEF, in words — printed by `skiffd`'s settings probe and by `tests/settings.rs`.
+///
+/// Every number here was measured on this machine, not assumed: a page that reports
+/// `getComputedStyle(body).fontSize`, the computed size of `<pre>`, and `canvas.measureText` widths for
+/// `16px sans-serif|serif|monospace` returns *identical* values in a skiff collector and in stock
+/// Chromium's headless renderer at the same dpr (16px, 13px, 410.03 / 376.38 / 518.40 px for the
+/// pangram). That is why the zeroed font fields below are left alone rather than "restored" to 16/13:
+/// zero *is* stock, and writing 16 would be inventing a default CEF does not have.
+pub fn settings_report(dist: &Path, exe: &Path, cache: &Path, windowless: bool) -> String {
+    let s = cef_settings(dist, exe, cache, windowless);
+    let b = app::paper_settings();
+    format!(
+        "\
+CEF (cef::Settings) — nothing here reaches text
+  no_sandbox                  {no_sandbox}
+  browser_subprocess_path     {subprocess}
+  resources_dir_path          {resources}
+  locales_dir_path            {locales}
+  root_cache_path             {root}
+  log_severity                {sev:?}
+  log_file                    {log}
+  windowless_rendering_enabled {windowless}
+  command_line_args_disabled  {args_disabled}   (0 = switches allowed; the only one added is --proxy-server)
+  locale                      '{locale}'   (empty = the system's, reported to pages as navigator.language)
+  accept_language_list        '{accept}'   (empty = derived from the locale)
+
+browser (cef::BrowserSettings) — handed to every page, window or off-screen
+  standard/fixed/serif/sans-serif/cursive/fantasy font family  (all empty: libcef picks)
+    measured: sans-serif → Liberation Sans, serif → Liberation Serif, monospace → Noto Sans Mono,
+              CJK/JP fallback identical to stock Chromium (a 15-char CJK string is 240px at 16px)
+  default_font_size           {font_size}   (0 = libcef's default, measured 16px)
+  default_fixed_font_size     {fixed_size}   (0 = libcef's default, measured 13px)
+  minimum_font_size           {min_size}   (0 = libcef's default)
+  minimum_logical_font_size   {min_logical}   (0 = libcef's default, libcef fills in 6)
+  default_encoding            '{encoding}'   (empty = ISO-8859-1)
+  remote_fonts/javascript/…   {states}   (0 = STATE_DEFAULT: libcef's answer, not ours)
+  background_color            0x{background:08X}   (paper, not ink: the binding zeroes what C++ leaves 0 too)
+  windowless_frame_rate       {frame_rate}   (0 for a native window, 30 off-screen: 0 would be clamped to 1)
+",
+        no_sandbox = s.no_sandbox,
+        subprocess = s.browser_subprocess_path,
+        resources = s.resources_dir_path,
+        locales = s.locales_dir_path,
+        root = s.root_cache_path,
+        sev = s.log_severity,
+        log = s.log_file,
+        windowless = s.windowless_rendering_enabled,
+        args_disabled = s.command_line_args_disabled,
+        locale = s.locale,
+        accept = s.accept_language_list,
+        font_size = b.default_font_size,
+        fixed_size = b.default_fixed_font_size,
+        min_size = b.minimum_font_size,
+        min_logical = b.minimum_logical_font_size,
+        encoding = b.default_encoding,
+        states = STATE_DEFAULT_AS_WE_PASS,
+        background = b.background_color,
+        frame_rate = b.windowless_frame_rate,
+    )
+}
+
+/// The state fields we pass, spelled out: `0` is `STATE_DEFAULT`, i.e. "libcef decides".
+const STATE_DEFAULT_AS_WE_PASS: i32 = 0;
+
+fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
+    let dist = dist_dir()?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    std::fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
+
+    let settings = cef_settings(&dist, &exe, cache_dir, windowless);
 
     let args = MainArgs::new();
     let mut app = app::app();
@@ -175,6 +257,8 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 }
 
 pub mod app;
+/// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
+pub use app::{gone, lost};
 mod batch;
 mod collect;
 mod ipc;

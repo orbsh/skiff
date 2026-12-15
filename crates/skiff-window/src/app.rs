@@ -21,7 +21,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
 use serde_json::{Value, json};
@@ -536,6 +536,52 @@ pub fn frame(line: &str) -> String {
     }
 }
 
+// ================= the daemon going away =================
+
+/// Why this process ended, when the answer is "the daemon went away".
+///
+/// A window is a **client** of the daemon (ADR-0002): the store, the rows and the console all live in a
+/// process this one is not, so a lost connection is not a degraded window — it is a window with no data
+/// behind it. The reason is kept here so `main` can exit non-zero with the same sentence.
+static LOST: Mutex<Option<String>> = Mutex::new(None);
+
+/// The connection to the daemon is gone: record why, and end the message loop.
+///
+/// Called from whatever thread noticed — the socket reader — so the CEF half is a *posted task*: quitting
+/// the message loop from a non-UI thread is not something CEF allows.
+pub fn gone(reason: &str) {
+    if let Ok(mut slot) = LOST.lock()
+        && slot.is_none()
+    {
+        *slot = Some(reason.to_string());
+    }
+    let mut task = Quit::new(reason.to_string());
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+}
+
+/// The lost connection, if the message loop ended because of one.
+pub fn lost() -> Option<String> {
+    LOST.lock().ok().and_then(|slot| slot.clone())
+}
+
+// A window closing because its data did. One line on stderr, then the loop ends: a window that stays up
+// with no store answers every click with nothing, which is the silent half-work this whole arrangement
+// exists to delete.
+wrap_task! {
+    struct Quit {
+        why: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            // Printed by `main` when the loop returns, with the same sentence and a non-zero exit: one
+            // report of one fact, in the place that decides the process's verdict.
+            crate::trace(&format!("quitting: {}", self.why));
+            quit_message_loop();
+        }
+    }
+}
+
 /// Raise the window that holds `target_id` (`w7`) and activate that tab and pane. The answer is JSON
 /// because the frame's caller is a verb, and a verb's answer is what the console reads.
 pub fn focus_target(target_id: &str) -> String {
@@ -611,6 +657,27 @@ pub fn paper_settings() -> BrowserSettings {
     paper()
 }
 
+/// The `CefBrowserSettings` skiff hands every page — one definition, used by a window, by a tab and by
+/// the off-screen collector.
+///
+/// Two decisions live here, and only two:
+///
+/// 1. `background_color` is white. CEF's C++ default is what `memset` leaves, i.e. transparent black,
+///    so a page that does not paint its own background showed the window's black. See the note the
+///    binding forced on us above.
+/// 2. **Every font field stays at zero — because zero is stock, not a shortcut.** The font fields
+///    (`standard_font_family`…`fantasy_font_family`, `default_font_size`, `default_fixed_font_size`,
+///    `minimum_font_size`, `minimum_logical_font_size`, `default_encoding`, `remote_fonts`,
+///    `javascript`) live on this struct, not on `cef::Settings`, and CEF's own C++ constructor sets
+///    none of them: `CefStructBase::Init` memsets the struct and then sets `size`. libcef therefore
+///    treats `0`/empty as "use my default", which it fills from the same `WebPreferences` a stock
+///    Chromium uses.
+///
+/// That is measured, not assumed: a probe page rendering in a skiff collector and in stock Chromium
+/// reports the same `getComputedStyle(body).fontSize` (16px), the same `<pre>` size (13px), and the
+/// same `canvas.measureText` width at `16px sans-serif|serif|monospace` (410.03 / 376.38 / 518.40 px),
+/// and at device scale 1.75 as well as 1.0. Writing `default_font_size = 16` here would not restore a
+/// stock value — it would invent one CEF does not set, and freeze it against the engine's own default.
 fn paper() -> BrowserSettings {
     let mut settings = BrowserSettings::default();
     settings.background_color = 0xFFFF_FFFF;

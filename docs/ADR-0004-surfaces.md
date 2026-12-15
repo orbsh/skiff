@@ -41,6 +41,15 @@ so there is one table and two carriers:
 Same verbs, same payloads, one dispatch. HTTP is a convenience for foreign callers, never the console's
 road, and never on a critical path inside the daemon.
 
+**Landed 2026-12-15 — the socket also carries windows, because the store has one writer.** A window
+process is a client: `skiffd run` owns the fjall store, and `skiffd window` reaches it only through this
+socket (`crates/skiffd/src/client.rs` — one line out, one line back for a verb; one kept connection for
+the window's registration, frames down and reports up). Nothing in the window path opens a store, and a
+window with no daemon says `no daemon is listening on …` and exits non-zero instead of half-working. That
+is what makes two windows at once possible at all: the second process used to die on `FjallError: Locked`
+before it ever reached CEF. The launcher starts the daemon if it is absent; `check`, `save` and `collect`
+keep their offline paths.
+
 ## Decision 2: two hook carriers, one vocabulary — and they are not interchangeable
 
 The distinction that matters is not "internal vs external", it is **does it decide, in band, with a
