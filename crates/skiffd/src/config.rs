@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 /// are ignored (forward compatibility, same as Python).
 const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
     (
-        // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its four
-        // numbers are the whole of its design, and all four are geometry.
+        // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its three
+        // numbers and one switch are the whole of its design.
         "strip",
         &[
             ("width", "stripWidth"),
@@ -191,6 +191,7 @@ const FLOAT_KEYS: &[&str] = &[
 const BOOL_KEYS: &[&str] = &[
     "thumbnails",
     "hintTextUpper",
+    "stripCorner",
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
     "consoleRowTagPath",
@@ -308,7 +309,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripCorner",
-        "round or square ends on the indicator; a one-line scrollbar has no cap",
+        "round the indicator chips' ends (default square); a one-line scrollbar has no cap",
     ),
 ];
 

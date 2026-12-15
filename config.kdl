@@ -126,7 +126,7 @@ default {
         width 4                          // px (logical) — one line, both the indicator and the scrollbar; also the gap between chips
         inset 0                          // px between that line and the window's edge — both; 0 puts it on the edge
         length 120                       // px — the indicator's total budget; more pages make shorter chips, down to a floor
-        corner "round"                   // round | square — each chip's ends; a line has no cap
+        corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
     }
 
     console {

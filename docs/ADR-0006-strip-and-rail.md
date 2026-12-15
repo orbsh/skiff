@@ -79,14 +79,14 @@ The consequence worth stating: the indicator is now the *only* place a console s
 from, so it has to be legible at five or six pixels. It is, one part per surface, and the alternative —
 one column of words per window — was costing a column of the working area for seven fixed words.
 
-Both the rail's chips and the scrollbar may be **rounded or square**, configured independently
-(`corner = round | square`). This is a taste knob, not a semantic one: the layout does not change with
-it. Separate chips are also why `corner` finally reads: it shapes each chip's two ends, where it used to
-shape only the bar's outermost ones.
+The rail's chips are **square by default and rounded only when `corner` is true** — a boolean, not a
+word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, not a semantic one: the
+layout does not change with it. Separate chips are also why `corner` finally reads: it shapes each
+chip's two ends, where it used to shape only the bar's outermost ones.
 
-The numbers are config keys, in the `strip` group: `width` (4), `inset` (0), `length` (120), `corner` (`round` | `square`) — plus the gap, which is `width` and therefore not a key of its own. The first two and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+The keys live in the `strip` group: `width` (4), `inset` (0), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
 
-All four are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
+The three numbers are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a
 browser has no business asking that: the same number must look the same on every screen. The one place the
 scale factor appears is the compositor's.

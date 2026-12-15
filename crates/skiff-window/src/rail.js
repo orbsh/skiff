@@ -32,7 +32,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 0, length: 120, corner: 'round' }
+  const cfg = { width: 4, inset: 0, length: 120, corner: false }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -41,8 +41,9 @@
   // model exists to avoid.
   const MIN_CHIP = 8
 
-  // The config's numbers (`strip { width inset length corner }`) are **logical pixels**: what the reader
-  // typed is what the reader sees. A setting that means a different thickness on a different monitor —
+  // The config's numbers (`strip { width inset length }`) are **logical pixels** — what the reader
+  // typed is what the reader sees. `corner` is a boolean switch (true rounds the ends, false is
+  // square) rather than a word. A setting that means a different thickness on a different monitor —
   // that asks its owner to know their display's scale factor — is a setting that is wrong. CSS pixels are
   // already logical, so nothing here divides anything.
   const css = (n) => n
@@ -86,7 +87,7 @@
   // The ends, in logical pixels as well: a 4 px chip's radius is 1 px, which is a rounding at 4 px
   // and must not silently become a different one at 7.
   const radius = () =>
-    cfg.corner === 'square' ? '0' : css(Math.max(1, Math.round(cfg.width / 3))) + 'px'
+    cfg.corner === true ? css(Math.max(1, Math.round(cfg.width / 3))) + 'px' : '0'
 
   // How tall one chip is, and how far apart they sit, in CSS pixels.
   //
