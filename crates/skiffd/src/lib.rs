@@ -5,6 +5,8 @@
 //! `wm` — the window-manager capability the swarm mode uses (niri today); a capability, not a
 //! requirement (docs/ADR-0003-window-modes.md).
 //! `verbs` — the request/answer surface, shared by the socket carrier and the console's CEF IPC.
+//! `windows` — the window inventory: which live windows exist, what each holds, and which one a click
+//! goes to. The only way a daemon reaches a browser, since windows are clients of this process.
 //!
 //! The binary in `main.rs` owns the socket and, once CEF is linked, the windows.
 
@@ -14,4 +16,5 @@ pub mod extract;
 pub mod save;
 pub mod os;
 pub mod verbs;
+pub mod windows;
 pub mod wm;

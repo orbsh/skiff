@@ -20,13 +20,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use cef::*;
 use serde_json::{Value, json};
 
 use crate::panel;
+use crate::{Registry, Sink};
 
 /// Set once by `run`: the URL the first window opens.
 static URL: OnceLock<String> = OnceLock::new();
@@ -94,6 +95,10 @@ struct Pane {
     /// The title the page last announced. The rail shows it on hover, and asking the browser for it
     /// would be a round trip into a renderer for a string we were already told.
     title: RefCell<String>,
+    /// The store row this browser is showing, learned from the `/page_open` this window reported (0
+    /// until the report lands). It is what the daemon names a page by, so the window must know it in
+    /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
+    page_id: Cell<u64>,
 }
 
 impl Pane {
@@ -102,6 +107,7 @@ impl Pane {
             view,
             url: url.to_string(),
             title: RefCell::new(String::new()),
+            page_id: Cell::new(0),
         }
     }
 
@@ -155,6 +161,9 @@ pub struct Strip {
     window: WindowSlot,
     tabs: RefCell<Vec<Tab>>,
     active: Cell<usize>,
+    /// The name this window registered under (`w1`, `w2`, …). `None` until CEF has made the OS window:
+    /// a strip is a data structure before it is a window, and the daemon routes to windows that exist.
+    registration: RefCell<Option<String>>,
 }
 
 impl Strip {
@@ -350,6 +359,72 @@ impl Strip {
     fn count(&self) -> usize {
         self.tabs.borrow().len()
     }
+
+    // ---- the window's half of the inventory ----
+
+    /// Register this window with whatever side answers `/focus_page`. Called once, when CEF has made
+    /// the OS window: before that there is no window to raise, and a registration would be a promise
+    /// the daemon could not keep.
+    fn register(&self) {
+        let Some(registry) = registry() else { return };
+        let id = registry.register(std::process::id(), sink());
+        *self.registration.borrow_mut() = Some(id.clone());
+        crate::trace(&format!("window {id} registered"));
+        self.publish();
+    }
+
+    /// Withdraw the registration. The window is gone, so a click on one of its pages must not be routed
+    /// to it any more — this is the in-process half of what a closed socket does for a separate window.
+    fn unregister(&self) {
+        let Some(id) = self.registration.borrow_mut().take() else {
+            return;
+        };
+        if let Some(registry) = registry() {
+            registry.unregister(&id);
+        }
+        crate::trace(&format!("window {id} unregistered"));
+    }
+
+    /// Say what this window holds: one row per browser that knows its page, plus whether a console tab
+    /// is among them. Called whenever that changes — a `/page_open` answer, a tab closing, a tab
+    /// opening, an activation. It is the inventory's only source of truth, so it is sent often and is
+    /// three numbers per tab.
+    fn publish(&self) {
+        let Some(registry) = registry() else { return };
+        let Some(id) = self.registration.borrow().clone() else {
+            return;
+        };
+        let mut pages: Vec<(u64, String)> = Vec::new();
+        let mut console = false;
+        {
+            let tabs = self.tabs.borrow();
+            for tab in tabs.iter() {
+                if tab.url().starts_with(CONSOLE) {
+                    console = true;
+                }
+                for pane in &tab.panes {
+                    let Some(browser) = pane.browser() else { continue };
+                    let page = pane.page_id.get();
+                    if page != 0 {
+                        pages.push((page, format!("w{}", browser.identifier())));
+                    }
+                }
+            }
+        }
+        crate::trace(&format!(
+            "window {id} reports {} page(s), console {console}",
+            pages.len()
+        ));
+        if registry.update(&id, pages.clone(), console) {
+            return;
+        }
+        // Not registered any more (the daemon dropped the registration — a failed frame does that, and
+        // so does a daemon restart). A window nobody can route to is a window whose rows do nothing, so
+        // register again rather than keep publishing into nothing.
+        let fresh = registry.register(std::process::id(), sink());
+        registry.update(&fresh, pages, console);
+        *self.registration.borrow_mut() = Some(fresh);
+    }
 }
 
 // Apply the tiling again, one UI turn later than CEF's own layout pass.
@@ -363,6 +438,121 @@ wrap_task! {
             self.strip.apply_bounds();
         }
     }
+}
+
+// ================= the daemon's end of a window =================
+
+/// The inventory this process reports to. One per process, installed before CEF starts: `window` mode
+/// hands over the daemon's own registry, and a build without one simply has no registrations (the
+/// strips then keep to themselves, which is what a window shown by a test harness wants).
+static REGISTRY: OnceLock<Arc<dyn Registry>> = OnceLock::new();
+
+/// Install the registry. Called once, before `initialize`.
+pub fn attach_registry(registry: Arc<dyn Registry>) {
+    let _ = REGISTRY.set(registry);
+}
+
+fn registry() -> Option<Arc<dyn Registry>> {
+    REGISTRY.get().cloned()
+}
+
+/// The sink a frame travels in.
+///
+/// It can be called from any thread — the daemon's connection thread, or this one when the console's
+/// click arrives through the verbs — so it does no CEF work at all: it posts a task and returns. A
+/// frame that ran `Window::activate` on the caller's thread would be a blocking CEF call from inside a
+/// callback, which is the one thing CEF will not tolerate.
+pub fn sink() -> Sink {
+    Arc::new(|line: &str| {
+        post_frame(line);
+        Ok(())
+    })
+}
+
+/// Post a frame to the UI thread, where windows may be raised and tabs activated.
+pub fn post_frame(line: &str) {
+    let mut task = Deliver::new(line.to_string());
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+}
+
+// One frame, carried onto the UI thread. A `String` because a task outlives the borrow it was made
+// from, and a frame is four fields of JSON.
+wrap_task! {
+    struct Deliver {
+        line: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let answer = frame(&self.line);
+            crate::trace(&format!("frame {} → {answer}", self.line));
+        }
+    }
+}
+
+/// Answer one frame. A frame is an ordinary verb request, so it takes the same path a page's command
+/// takes (`ipc::browser_command`) — the difference is only who asked.
+pub fn frame(line: &str) -> String {
+    match crate::ipc::browser_command(line, None) {
+        Some(answer) => answer,
+        None => r#"{"ok":false,"err":"no window answers this frame"}"#.to_string(),
+    }
+}
+
+/// Raise the window that holds `target_id` (`w7`) and activate that tab and pane. The answer is JSON
+/// because the frame's caller is a verb, and a verb's answer is what the console reads.
+pub fn focus_target(target_id: &str) -> String {
+    let id: i32 = match target_id.trim_start_matches('w').parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return json!({ "ok": false, "err": format!("{target_id:?} is not a browser id") })
+                .to_string();
+        }
+    };
+    // Find first, act second: `show` borrows the same tab list the search holds.
+    let hit = STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            let tabs = strip.tabs.borrow();
+            for (index, tab) in tabs.iter().enumerate() {
+                if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
+                    return Some((strip.clone(), index, pane));
+                }
+            }
+        }
+        None
+    });
+    let Some((strip, index, pane)) = hit else {
+        return json!({ "ok": false, "err": format!("no window holds {target_id}") }).to_string();
+    };
+    strip.show(index);
+    strip.focus_pane(pane);
+    // The compositor's half: a tab activated inside a window the user is not looking at is not a
+    // raised page. `bring_to_top` first, then `activate`, so the stack and the focus agree.
+    if let Some(window) = strip.window.borrow().as_ref().map(retain) {
+        window.bring_to_top();
+        window.activate();
+    }
+    strip.publish();
+    json!({ "ok": true, "tab": index, "pane": pane }).to_string()
+}
+
+thread_local! {
+    /// Pages this process was told to open for a row (`/reopen`): `(url, page_id)`. The load that
+    /// follows reports `/page_open` with this id, and the store revives that row instead of minting a
+    /// second one for the same url.
+    static REVIVALS: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn remember_revive(url: &str, page_id: u64) {
+    REVIVALS.with(|slot| slot.borrow_mut().push((url.to_string(), page_id)));
+}
+
+fn take_revive(url: &str) -> Option<u64> {
+    REVIVALS.with(|slot| {
+        let mut list = slot.borrow_mut();
+        let at = list.iter().position(|(u, _)| u == url)?;
+        Some(list.remove(at).1)
+    })
 }
 
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
@@ -537,7 +727,7 @@ pub fn hint_done() {
 
 /// Tell the daemon about this browser's page. The target id is CEF's own browser identifier: unique
 /// inside the process, stable for the life of the browser, and the only name a tab has here.
-fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) -> String {
     let mut body = serde_json::Map::new();
     body.insert("verb".into(), json!(verb));
     body.insert(
@@ -545,11 +735,30 @@ fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<
         json!(format!("w{}", browser.identifier())),
     );
     more(&mut body);
-    let _ = crate::ipc::tell(&Value::Object(body).to_string());
+    // The answer matters for `/page_open`: it is the only place the row's id arrives, and a window that
+    // cannot name its pages cannot be asked to focus one.
+    crate::ipc::tell(&Value::Object(body).to_string())
+}
+
+/// The page id in a `/page_open` answer, if it has one (`{"skipped": …}` has not).
+fn opened_page(answer: &str) -> Option<u64> {
+    serde_json::from_str::<Value>(answer)
+        .ok()?
+        .get("page_id")?
+        .as_u64()
 }
 
 /// A window of its own: swarm mode. The page is alone in it, which is the mode's promise.
 pub fn open_window_at(url: &str) {
+    open_window(url);
+}
+
+/// A window opened *because a row was clicked* (`/reopen`): the url is the row's, and the row must be
+/// the one that lights up when it loads. See [`REVIVALS`].
+pub fn open_window_for(url: &str, page_id: Option<u64>) {
+    if let Some(page_id) = page_id {
+        remember_revive(url, page_id);
+    }
     open_window(url);
 }
 
@@ -694,9 +903,29 @@ wrap_load_handler! {
             if url.starts_with("skiff://") {
                 return;
             }
-            report(&browser, "/page_open", |body| {
+            // A load this process was told to make for a row (`/reopen`): the report names that page, so
+            // the arriving target revives the row the click came from instead of minting a second one.
+            let revive = take_revive(&url);
+            let answer = report(&browser, "/page_open", |body| {
                 body.insert("url".into(), json!(url));
+                if let Some(page_id) = revive {
+                    body.insert("page_id".into(), json!(page_id));
+                }
             });
+            // What this browser is showing, remembered where the inventory report reads it: the daemon
+            // names a page by its row, so a window that cannot repeat that id cannot be routed to.
+            if let Some(page_id) = opened_page(&answer)
+                && let Some(strip) = strip_of(&browser)
+                && let Some(index) = strip.index_of(&browser)
+            {
+                let id = browser.identifier();
+                let tabs = strip.tabs.borrow();
+                if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
+                    pane.page_id.set(page_id);
+                }
+                drop(tabs);
+                strip.publish();
+            }
         }
 
         fn on_load_error(
@@ -746,6 +975,7 @@ wrap_life_span_handler! {
                         drop(tabs);
                         strip.layout();
                         strip.notify();
+                        strip.publish();
                         return;
                     }
                     tabs.remove(index);
@@ -753,6 +983,8 @@ wrap_life_span_handler! {
                     let next = if index <= active && active > 0 { active - 1 } else { active };
                     strip.active.set(next.min(tabs.len().saturating_sub(1)));
                 }
+                drop(tabs);
+                strip.publish();
             }
         }
     }
@@ -868,6 +1100,8 @@ wrap_window_delegate! {
             if !self.registered.replace(true) {
                 LIVE.fetch_add(1, Ordering::SeqCst);
             }
+            // The window exists, so it can be raised: this is the moment the daemon may be told about it.
+            self.strip.register();
         }
 
         fn on_window_bounds_changed(&self, _window: Option<&mut Window>, _bounds: Option<&Rect>) {
@@ -877,6 +1111,9 @@ wrap_window_delegate! {
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
+            // Before the strip forgets itself: a registration that outlived its window would route
+            // clicks at a window that is not there.
+            self.strip.unregister();
             *self.strip.window.borrow_mut() = None;
             let strip = self.strip.clone();
             STRIPS.with(|strips| strips.borrow_mut().retain(|s| !Rc::ptr_eq(s, &strip)));
@@ -962,6 +1199,7 @@ pub fn open_window(target: &str) {
         window: Rc::new(RefCell::new(None)),
         tabs: RefCell::new(Vec::new()),
         active: Cell::new(0),
+        registration: RefCell::new(None),
     });
     STRIPS.with(|strips| strips.borrow_mut().push(strip.clone()));
     strip.open(target, true);

@@ -230,11 +230,35 @@ pub fn run(
     cache_dir: &Path,
     url: &str,
     dispatcher: Box<dyn Fn(&str) -> String>,
+    registry: std::sync::Arc<dyn Registry>,
 ) -> Result<(), String> {
     ipc::set_invoke(dispatcher);
+    // The inventory the windows register with. Installed before CEF starts, because the first window
+    // registers the moment it is created.
+    app::attach_registry(registry);
     // Before `initialize`: the UI-thread task that builds the window reads it.
     app::set_url(url);
     boot(cache_dir)
+}
+
+/// How a request line reaches one window. The daemon's sink writes it down a socket; a window process
+/// that holds its own store posts it to CEF's UI thread. `Err` means the window is gone.
+pub type Sink = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// What a window must be able to tell the side that routes clicks, and what that side must be able to
+/// ask of the window.
+///
+/// It is a trait rather than a struct because the two ends live in different crates and, in the end, in
+/// different processes: `skiffd::windows::Inventory` implements it for the daemon's own registration
+/// table today, and the same three calls are what a window would send down its socket to a daemon in
+/// another process. Nothing in `app` knows which of the two it is talking to.
+pub trait Registry: Send + Sync {
+    /// Add a window; the returned id is what frames name.
+    fn register(&self, pid: u32, sink: Sink) -> String;
+    /// Replace what this window holds. `false` means it is no longer registered.
+    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool) -> bool;
+    /// Forget a window (it is closing).
+    fn unregister(&self, id: &str) -> bool;
 }
 
 /// Whether this build carries the window layer at all. `skiffd` builds without CEF (store, config and

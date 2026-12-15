@@ -9,9 +9,13 @@
 //! src/http.rs`) and what the CLI prints. The console's read verbs were ported from mudrad's control
 //! plane with their shapes unchanged, which is why the console needed nothing but a new transport.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use skiff_store::lifecycle::TargetInfo;
 use skiff_store::{Page, PageKey, SkiffStore};
+
+use crate::windows::{Decision, Inventory};
 
 /// URL prefixes the console never shows (`pages.exclude` in the config extends this).
 const BUILTIN_EXCLUSIONS: &[&str] = &[
@@ -33,6 +37,9 @@ pub struct Verbs {
     /// The instance row this process owns, created on the first page it opens. One process is one
     /// instance: the windows are its targets, which is exactly what the store's model says.
     instance: Option<u32>,
+    /// The windows that will act on `/focus_page` and `/reopen`. `None` is a build with no window
+    /// layer: every verb that needs a window then says so instead of pretending.
+    inventory: Option<Arc<Inventory>>,
 }
 
 impl Verbs {
@@ -42,7 +49,22 @@ impl Verbs {
             config,
             data_dir,
             instance: None,
+            inventory: None,
         }
+    }
+
+    /// Attach the window inventory. Called once, by whichever process has windows: `run` fills it from
+    /// registrations on the socket, `window` with the strips this process owns.
+    pub fn with_inventory(mut self, inventory: Arc<Inventory>) -> Self {
+        self.inventory = Some(inventory);
+        self
+    }
+
+    /// The inventory, or the honest refusal: a verb that needs a window cannot work without one.
+    fn windows(&self) -> Result<&Arc<Inventory>, String> {
+        self.inventory.as_ref().ok_or_else(|| {
+            "no window inventory: this process has no windows (start `skiffd window`)".to_string()
+        })
     }
 
     /// Dispatch one request. A malformed request is an answer too, never a transport failure.
@@ -79,9 +101,8 @@ impl Verbs {
             "/setting_set" => self.setting_set(req),
             "/adblock_set" => self.adblock_set(req),
             "/adblock_delete" => self.adblock_delete(req),
-            // The page's own writes. The store-side half is here; the half that needs a window
-            // (`/reopen`, `/focus_page`, `/close` telling a real target to go away) waits for the
-            // window inventory in P3.
+            // The page's own writes. The store-side half is here; the window half goes through the
+            // inventory (`/focus_page`, `/reopen`), which is the only side that can reach a browser.
             "/set_tags" => self.set_tags(req),
             "/set_state" => self.set_state(req),
             "/set_rank" => self.set_rank(req),
@@ -89,6 +110,12 @@ impl Verbs {
             "/brief_done" => self.brief_done(req),
             "/delete" => self.delete_page(req),
             "/close" => self.close_page(req),
+            // A row is a click: raise the window that holds it, or make a window that will. Same shape
+            // whoever asks (the console, the CLI), because both carriers end here.
+            "/focus_page" => self.focus_page(req),
+            "/reopen" => self.reopen(req),
+            // What the daemon can reach right now: the registrations the two verbs above route over.
+            "/windows" => self.list_windows(),
             // The other surfaces' reads: the log, the hook list, the ad filters, the extraction table,
             // the config keys. Same shapes mudrad answered with, which is why those views never changed.
             "/events" => self.events(req),
@@ -781,9 +808,8 @@ impl Verbs {
         Ok(json!({ "page_id": page_id }))
     }
 
-    /// Close the row. The window half is P3: a page with no window (one copied from mudra, one whose
-    /// browser died) still needs to be closable from the console, and answering "the store agrees it is
-    /// closed" is the honest answer to that.
+    /// Close the row. The window half is `/close`'s open end (PLAN P3): the store-side answer is
+    /// "the row is closed", and the page in a window is closed by its own `z` key today.
     fn close_page(&mut self, req: &Value) -> Result<Value, String> {
         let page_id = req
             .get("page_id")
@@ -796,6 +822,114 @@ impl Verbs {
             .ok_or(format!("page {page_id} is not open"))?;
         Ok(json!({ "page_id": page_id, "target_id": target }))
     }
+
+    // --- the two verbs that need a window ---
+    //
+    // Both answer with what they *did*, not with what they hope: a delivered frame names the window and
+    // the target, and the window's own work (raise, activate) happens on its UI thread a turn later.
+    // The frame has no reply by design — the click's answer must not wait on a browser process, and a
+    // window that could not act has already left the inventory (see `Inventory::deliver`).
+
+    fn list_windows(&self) -> Result<Value, String> {
+        Ok(self.windows()?.to_json())
+    }
+
+    /// Raise the window that holds `page_id` and activate its tab. A page nobody holds is refused,
+    /// naming the state: only the store knows the row is live, and only a window can raise itself.
+    fn focus_page(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let row = self.page_facts(page_id)?;
+        let inventory = self.windows()?.clone();
+        match inventory.decide(page_id, &row.url) {
+            Decision::Focus { window, target_id } => {
+                inventory
+                    .deliver(&window, &focus_frame(page_id, &target_id))
+                    .map_err(|e| format!("window {window}: {e}"))?;
+                Ok(json!({
+                    "page_id": page_id,
+                    "action": "focus",
+                    "window": window,
+                    "target_id": target_id,
+                }))
+            }
+            // A live row with no window is the row's target being gone (a window that died, or a
+            // daemon that outlived one). Saying so beats a silent no-op: `/reopen` is the verb that
+            // opens it again.
+            Decision::Open { .. } => Err(format!(
+                "page {page_id} is held by no window (target {:?}): `/reopen` opens it",
+                row.target_id
+            )),
+            Decision::Detached => Err("no window is registered".to_string()),
+        }
+    }
+
+    /// Make `page_id` visible: focus the window that holds it, else open a window on its url. A closed
+    /// row and a live row are the same click from the reader's side, which is why this is one verb.
+    ///
+    /// The reopen itself is the window's: it opens a browser on the url, and the `/page_open` it reports
+    /// carries this page id back (`page_id` → `upsert_target(…, prefer)`), so the arriving target revives
+    /// *this* row instead of minting a second one. Nothing is written here — a row that stays closed
+    /// because the window could not open it is the truth.
+    fn reopen(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let row = self.page_facts(page_id)?;
+        let inventory = self.windows()?.clone();
+        match inventory.decide(page_id, &row.url) {
+            Decision::Focus { window, target_id } => {
+                inventory
+                    .deliver(&window, &focus_frame(page_id, &target_id))
+                    .map_err(|e| format!("window {window}: {e}"))?;
+                Ok(json!({
+                    "page_id": page_id,
+                    "action": "focus",
+                    "window": window,
+                    "target_id": target_id,
+                }))
+            }
+            Decision::Open { window, url } => {
+                let frame = json!({ "verb": "/window_open", "page_id": page_id, "url": url });
+                inventory
+                    .deliver(&window, &frame.to_string())
+                    .map_err(|e| format!("window {window}: {e}"))?;
+                Ok(json!({
+                    "page_id": page_id,
+                    "action": "open",
+                    "window": window,
+                    "url": url,
+                }))
+            }
+            Decision::Detached => Err(format!(
+                "page {page_id} has no window and no url: start one with `skiffd window <url>`"
+            )),
+        }
+    }
+
+    /// The row the two verbs route on: its url, its target, whether it is closed.
+    fn page_facts(&self, page_id: u64) -> Result<Page, String> {
+        let row = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+            .ok_or(format!("no page {page_id}"))?;
+        if row.deleted_at != 0 {
+            return Err(format!("page {page_id} is deleted"));
+        }
+        Ok(row)
+    }
+}
+
+/// The request that raises a window and activates one tab. A frame is an ordinary request — the window
+/// hands it to the same dispatcher a page's verb goes through — so this is only a shape, kept here so
+/// the daemon and the window cannot drift.
+fn focus_frame(page_id: u64, target_id: &str) -> String {
+    json!({ "verb": "/focus_page", "page_id": page_id, "target_id": target_id }).to_string()
 }
 
 // ================= the other surfaces' reads =================
@@ -1023,6 +1157,10 @@ impl Verbs {
         if url.is_empty() || url == "about:blank" {
             return Ok(json!({ "skipped": "no url yet" }));
         }
+        // The page a window was *told* to open (`/reopen`): the arriving target belongs to that row, so
+        // it revives rather than becoming a second row for the same url. `prefer` outranks a url match
+        // inside the store, which is what makes the click's row the one that lights up.
+        let prefer = req.get("page_id").and_then(Value::as_u64);
         let info = TargetInfo {
             target_id,
             url,
@@ -1035,7 +1173,7 @@ impl Verbs {
         };
         let (k, mode) = self
             .store
-            .upsert_target(inst, &info, now_ms(), true, None)
+            .upsert_target(inst, &info, now_ms(), true, prefer)
             .map_err(err)?;
         Ok(json!({ "page_id": k.id, "mode": format!("{mode:?}") }))
     }

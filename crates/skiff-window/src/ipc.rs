@@ -93,18 +93,29 @@ pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
 /// knows when a page-key session (hints, the omnibar) is over. Everything else goes to skiffd's dispatcher.
 ///
 /// `None` means "not mine" — the request carries on to `answer`.
-fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
+pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(request).ok()?;
     match value.get("verb")?.as_str()? {
         "/session_done" => {
             crate::app::hint_done();
             Some(r#"{"ok":true}"#.to_string())
         }
-        // A window of its own: swarm mode, one page, no strip.
+        // A window of its own: swarm mode, one page, no strip. `page_id` is present when the daemon
+        // asked for it (`/reopen`: a row was clicked), and it is what the arriving page reports, so the
+        // row revives instead of a second row appearing for the same url.
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
-            crate::app::open_window_at(url);
+            let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
+            crate::app::open_window_for(url, page_id);
             Some(r#"{"ok":true}"#.to_string())
+        }
+        // The daemon's way of raising a page: `/focus_page` names the page and the target the window
+        // itself reported, and the window answers what it did with them. A page that asks this is a bug
+        // (a page cannot raise somebody else's tab), but the same dispatch serves both — that is what
+        // keeps one verb one behaviour.
+        "/focus_page" => {
+            let target = value.get("target_id").and_then(serde_json::Value::as_str)?;
+            Some(crate::app::focus_target(target))
         }
         // A tab in the strip this page belongs to. `background` is the fourth destination ADR-0006
         // names: the page opens where you can see it, or it waits.

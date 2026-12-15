@@ -1,0 +1,281 @@
+//! The reverse channel, end to end, with no browser in sight.
+//!
+//! A window is a client of the daemon (that is what makes the daemon able to reach it at all), so the
+//! whole of `/focus_page` and `/reopen` can be exercised against a real `skiffd run` and a socket that
+//! pretends to be a window: register, report what is held, receive frames, unregister. What this test
+//! cannot cover is CEF raising the OS window — `focus_target` — which needs a real window and is
+//! checked by hand.
+//!
+//! The test spawns the built binary rather than a copy of the dispatch path on purpose: the thing being
+//! tested is the protocol over the socket (registration kept open, frames written down it, EOF meaning
+//! gone), and none of that exists in-process.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// A daemon on a socket nobody else has, in a data directory nobody else has.
+struct Daemon {
+    child: Child,
+    dir: tempfile::TempDir,
+    socket: PathBuf,
+}
+
+impl Daemon {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("skiffd.sock");
+        let child = Command::new(env!("CARGO_BIN_EXE_skiffd"))
+            .arg("run")
+            .arg("--socket")
+            .arg(&socket)
+            .env("SKIFF_HOME", dir.path().join("home"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn skiffd run");
+        let daemon = Self {
+            child,
+            dir,
+            socket,
+        };
+        // The socket appears when the listener is bound; connecting is the only readiness signal that
+        // cannot lie (a bound socket already accepts a connect).
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if UnixStream::connect(&daemon.socket).is_ok() {
+                return daemon;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("skiffd never bound {}", daemon.socket.display());
+    }
+
+    /// One request on a connection of its own: the CLI's shape, and the shape a window sends when it is
+    /// not registering.
+    fn call(&self, request: Value) -> Value {
+        let mut s = UnixStream::connect(&self.socket).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(20))).ok();
+        writeln!(s, "{request}").expect("write");
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).expect("read");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad answer {line:?}: {e}"))
+    }
+
+    fn home(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A connection that has registered, i.e. a window: everything the daemon pushes arrives here.
+struct Window {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+    id: String,
+}
+
+impl Window {
+    fn register(daemon: &Daemon, pid: u32) -> Self {
+        let mut stream = UnixStream::connect(&daemon.socket).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .ok();
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        writeln!(stream, "{}", json!({"verb": "/window_register", "pid": pid})).expect("write");
+        let answer = read(&mut reader);
+        assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+        let id = answer
+            .get("window")
+            .and_then(Value::as_str)
+            .expect("a window id")
+            .to_string();
+        Self {
+            stream,
+            reader,
+            id,
+        }
+    }
+
+    fn send(&mut self, request: Value) {
+        writeln!(self.stream, "{request}").expect("write");
+    }
+
+    /// Report what this window holds, and wait for the daemon to take the report: a report that was
+    /// not applied would make the routing assertions below meaningless.
+    fn report(&mut self, pages: &[(u64, &str)], console: bool) {
+        let rows: Vec<Value> = pages
+            .iter()
+            .map(|(page_id, target)| json!({"page_id": page_id, "target_id": target}))
+            .collect();
+        self.send(json!({"verb": "/window_pages", "console": console, "pages": rows}));
+        let answer = read(&mut self.reader);
+        assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+    }
+
+    /// The next frame the daemon pushed. Skips nothing: a frame is the only thing that arrives
+    /// unprompted, so the first line read is the answer this test is waiting for.
+    fn frame(&mut self) -> Value {
+        read(&mut self.reader)
+    }
+}
+
+fn read(reader: &mut BufReader<UnixStream>) -> Value {
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read a frame");
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad frame {line:?}: {e}"))
+}
+
+/// A row to click on: filed as a link, so it exists and is closed (a `closed_at` row is what `/reopen`
+/// is for, and it is also what `/collect` produces without a browser).
+fn filed(daemon: &Daemon, url: &str) -> u64 {
+    let answer = daemon.call(json!({
+        "verb": "/collect",
+        "url": url,
+        "title": "A row",
+        "no_thumb": true,
+    }));
+    assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+    answer
+        .get("page_id")
+        .and_then(Value::as_u64)
+        .expect("a page id")
+}
+
+#[test]
+fn a_window_registers_reports_and_leaves() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 4242);
+    let id = window.id.clone();
+
+    // Registered: the daemon can name it, and it holds nothing yet.
+    let listed = daemon.call(json!({"verb": "/windows"}));
+    let rows = listed["windows"].as_array().expect("windows");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["id"], json!(id));
+    assert_eq!(rows[0]["pid"], json!(4242));
+
+    // What it holds is what it reports, and the report replaces the last one.
+    let page = filed(&daemon, "https://example.org/one");
+    window.report(&[(page, "w7")], true);
+    let listed = daemon.call(json!({"verb": "/windows"}));
+    assert_eq!(listed["windows"][0]["console"], json!(true), "{listed}");
+    assert_eq!(listed["windows"][0]["pages"][0]["page_id"], json!(page));
+    assert_eq!(
+        listed["windows"][0]["pages"][0]["target_id"],
+        json!("w7")
+    );
+
+    // The registration is the connection: when it ends, the window is gone from the inventory.
+    drop(window);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = daemon.call(json!({"verb": "/windows"}));
+        if listed["windows"].as_array().is_some_and(Vec::is_empty) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "registration survived its window: {listed}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _ = daemon.home();
+}
+
+#[test]
+fn a_held_page_is_focused_by_the_window_that_holds_it() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 1);
+    let page = filed(&daemon, "https://example.org/two");
+    window.report(&[(page, "w3")], true);
+
+    let answer = daemon.call(json!({"verb": "/focus_page", "page_id": page}));
+    assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+    assert_eq!(answer["action"], json!("focus"));
+    assert_eq!(answer["window"], json!(window.id));
+    assert_eq!(answer["target_id"], json!("w3"));
+
+    // The frame the window receives is an ordinary request, naming the tab to activate.
+    let frame = window.frame();
+    assert_eq!(frame["verb"], json!("/focus_page"));
+    assert_eq!(frame["page_id"], json!(page));
+    assert_eq!(frame["target_id"], json!("w3"));
+}
+
+#[test]
+fn a_closed_row_is_reopened_in_a_window() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 1);
+    // The console's window opens what nobody holds — that is why it reports `console`.
+    window.report(&[], true);
+    let page = filed(&daemon, "https://example.org/three");
+
+    let answer = daemon.call(json!({"verb": "/reopen", "page_id": page}));
+    assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+    assert_eq!(answer["action"], json!("open"), "{answer}");
+    assert_eq!(answer["window"], json!(window.id));
+    assert_eq!(answer["url"], json!("https://example.org/three"));
+
+    let frame = window.frame();
+    assert_eq!(frame["verb"], json!("/window_open"));
+    assert_eq!(frame["page_id"], json!(page));
+    assert_eq!(frame["url"], json!("https://example.org/three"));
+}
+
+#[test]
+fn a_live_row_a_window_holds_is_focused_not_reopened() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 1);
+    // `/reopen` on a live row must look exactly like `/reopen` on a closed one: the row that is already
+    // visible is raised, not opened a second time.
+    let page = filed(&daemon, "https://example.org/four");
+    window.report(&[(page, "w9")], false);
+
+    let answer = daemon.call(json!({"verb": "/reopen", "page_id": page}));
+    assert_eq!(answer["action"], json!("focus"), "{answer}");
+    assert_eq!(answer["target_id"], json!("w9"));
+    let frame = window.frame();
+    assert_eq!(frame["verb"], json!("/focus_page"));
+}
+
+#[test]
+fn without_a_window_both_verbs_say_so() {
+    let daemon = Daemon::start();
+    let page = filed(&daemon, "https://example.org/five");
+
+    let focus = daemon.call(json!({"verb": "/focus_page", "page_id": page}));
+    assert_eq!(focus.get("ok"), Some(&json!(false)), "{focus}");
+    assert!(
+        focus["err"].as_str().unwrap_or_default().contains("no window"),
+        "{focus}"
+    );
+
+    let reopen = daemon.call(json!({"verb": "/reopen", "page_id": page}));
+    assert_eq!(reopen.get("ok"), Some(&json!(false)), "{reopen}");
+    assert!(
+        reopen["err"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no window"),
+        "{reopen}"
+    );
+
+    // A page that does not exist is refused before any window is consulted.
+    let missing = daemon.call(json!({"verb": "/reopen", "page_id": 999}));
+    assert_eq!(missing.get("ok"), Some(&json!(false)), "{missing}");
+    assert!(
+        missing["err"].as_str().unwrap_or_default().contains("no page"),
+        "{missing}"
+    );
+}

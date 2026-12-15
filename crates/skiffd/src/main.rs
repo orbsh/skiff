@@ -11,6 +11,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -18,6 +19,7 @@ use serde_json::Value;
 use skiffd::config;
 use skiffd::os::platform;
 use skiffd::verbs::{Verbs, ctx_name};
+use skiffd::windows::Inventory;
 
 /// The default layer, inside the binary. A daemon whose config depends on where its executable sits
 /// is a daemon that breaks the first time it is moved (or run through a symlink, or from a store
@@ -172,14 +174,22 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
 #[cfg(feature = "window")]
 fn window(url: &str) -> Result<(), String> {
     let cache = data_dir()?.join("cef-cache");
+    // The inventory this process is its own client of. A window mode process holds the store and its
+    // windows at once, so the registration travels in-process: each strip registers when CEF creates
+    // its window and reports what it holds whenever that changes, exactly as a separate window
+    // process would over the socket. The verbs therefore cannot tell the two arrangements apart.
+    let inventory = Inventory::new();
     // The store lives in this closure, so the console's verbs and the CLI's verbs read the same one,
     // in the same process (ADR-0002). It runs on CEF's UI thread — this thread — so nothing has to be
     // shared across threads or locked.
-    let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
+    let verbs = std::cell::RefCell::new(
+        Verbs::new(open_store()?, load_config()?, data_dir()?).with_inventory(Arc::clone(&inventory)),
+    );
     skiff_window::run(
         &cache,
         url,
         Box::new(move |request| verbs.borrow_mut().dispatch(request)),
+        inventory,
     )
 }
 
@@ -313,23 +323,177 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
                 .map_err(|e| format!("stale socket {}: {e}", path.display()))?,
         }
     }
-    let mut verbs = Verbs::new(open_store()?, load_config()?, data_dir()?);
+    let inventory = Inventory::new();
+    let verbs = Arc::new(Mutex::new(
+        Verbs::new(open_store()?, cfg, data_dir()?).with_inventory(Arc::clone(&inventory)),
+    ));
     let listener =
         UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
     println!("skiffd listening on {}", path.display());
+    // One thread per connection, because the connections are not alike: a CLI call is one line in and
+    // one line out, while a window's registration stays open for as long as the window lives. Serving
+    // them in order would let one open registration hold the socket every other caller needs.
     for conn in listener.incoming() {
         let mut s = conn.map_err(|e| e.to_string())?;
-        let _ = serve(&mut s, &mut verbs);
+        let verbs = Arc::clone(&verbs);
+        let inventory = Arc::clone(&inventory);
+        std::thread::spawn(move || {
+            let _ = serve(&mut s, &verbs, &inventory);
+        });
     }
     Ok(())
 }
 
-/// One connection, one request line, one answer line — the socket carrier of `verbs::dispatch`.
-fn serve(s: &mut UnixStream, verbs: &mut Verbs) -> Result<(), String> {
-    let mut line = String::new();
-    let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
-    r.read_line(&mut line).map_err(|e| e.to_string())?;
-    let mut text = verbs.dispatch(&line);
+/// One connection: the ordinary carrier, or a window's registration.
+///
+/// The ordinary case is one request line, one answer line — `verbs::dispatch` on the socket.
+///
+/// The window case is the same protocol with the connection kept: `{"verb":"/window_register","pid":N}`
+/// is answered `{"ok":true,"window":"w1"}`, and that connection becomes the daemon's way back to the
+/// window. Nothing about the shapes changes — the window reports what it holds with an ordinary verb
+/// (`/window_pages`), and the daemon pushes frames that are ordinary requests (`/focus_page`,
+/// `/window_open`) which the window hands to the same dispatcher a page's verb goes through. What a
+/// registration adds is only *duration*: the connection ends when the window does, which is also how
+/// the daemon learns the window is gone.
+fn serve(s: &mut UnixStream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -> Result<(), String> {
+    let reader = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+    let mut lines = Lines { reader };
+    let Some(first) = lines.next()? else {
+        return Ok(());
+    };
+    if let Some(pid) = register_pid(&first) {
+        return registered(s, lines, verbs, inventory, pid);
+    }
+    let mut text = verbs
+        .lock()
+        .map_err(|e| e.to_string())?
+        .dispatch(&first);
     text.push('\n');
     s.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Line-oriented reading over a connection: `None` is the peer closing, which is the only "gone" a
+/// socket can report without a timeout.
+struct Lines {
+    reader: BufReader<UnixStream>,
+}
+
+impl Lines {
+    fn next(&mut self) -> Result<Option<String>, String> {
+        let mut line = String::new();
+        let read = self
+            .reader
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Ok(None);
+        }
+        Ok(Some(line.trim_end().to_string()))
+    }
+}
+
+/// `Some(pid)` when this request is a window announcing itself.
+fn register_pid(request: &str) -> Option<u32> {
+    let value: Value = serde_json::from_str(request).ok()?;
+    if value.get("verb")?.as_str()? != "/window_register" {
+        return None;
+    }
+    Some(
+        value
+            .get("pid")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32,
+    )
+}
+
+/// A registered window's channel: reports in, frames out, and the end of the connection is the
+/// end of the registration.
+fn registered(
+    s: &mut UnixStream,
+    mut lines: Lines,
+    verbs: &Mutex<Verbs>,
+    inventory: &Arc<Inventory>,
+    pid: u32,
+) -> Result<(), String> {
+    // One writer for both directions (the daemon's frames and the answers to this window's reports),
+    // so a frame cannot land in the middle of an answer line.
+    let out = Arc::new(Mutex::new(s.try_clone().map_err(|e| e.to_string())?));
+    let reply = {
+        let out = Arc::clone(&out);
+        move |text: &str| -> Result<(), String> {
+            let mut w = out.lock().map_err(|e| e.to_string())?;
+            w.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            w.write_all(b"\n").map_err(|e| e.to_string())?;
+            w.flush().map_err(|e| e.to_string())
+        }
+    };
+    let sink = {
+        let reply = reply.clone();
+        Arc::new(move |frame: &str| reply(frame))
+    };
+    let id = inventory.register(pid, sink);
+    reply(&format!(r#"{{"ok":true,"window":"{id}"}}"#))?;
+    println!("window {id} registered (pid {pid})");
+    let outcome = watch(&mut lines, verbs, inventory, &id, &reply);
+    inventory.unregister(&id);
+    println!("window {id} gone");
+    outcome
+}
+
+/// The registration's life: every line is a report or an ordinary verb until the peer closes.
+fn watch(
+    lines: &mut Lines,
+    verbs: &Mutex<Verbs>,
+    inventory: &Arc<Inventory>,
+    id: &str,
+    reply: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let Some(line) = lines.next()? else {
+            return Ok(());
+        };
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        match value.get("verb").and_then(Value::as_str).unwrap_or("") {
+            // What this window holds, replacing the last report. `console` rides along because the
+            // process that holds the console is the one asked to open pages nobody holds.
+            "/window_pages" => {
+                let console = value
+                    .get("console")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let pages: Vec<(u64, String)> = value
+                    .get("pages")
+                    .and_then(Value::as_array)
+                    .map(|rows| {
+                        rows.iter()
+                            .filter_map(|row| {
+                                let page_id = row.get("page_id")?.as_u64()?;
+                                let target = row.get("target_id")?.as_str()?.to_string();
+                                Some((page_id, target))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                inventory.update(id, pages, console);
+                reply(r#"{"ok":true}"#)?;
+            }
+            "/window_unregister" => {
+                reply(r#"{"ok":true}"#)?;
+                return Ok(());
+            }
+            // Anything else on this connection is an ordinary verb — a window that reaches the store
+            // through this process rather than holding it does exactly this.
+            _ => {
+                let mut text = verbs
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .dispatch(&line);
+                text.push('\n');
+                reply(text.trim_end())?;
+            }
+        }
+    }
 }
