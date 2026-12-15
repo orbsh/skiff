@@ -287,8 +287,14 @@ fn limit(req: &Value) -> usize {
 }
 
 /// The current context's name. An empty slot is the initial state, and the initial state has a name.
+///
+/// The slot is `state::CURRENT_CONTEXT` — the ONE slot `set_context` writes. Reading a literal `0`
+/// answered the initial state for ever: every switch wrote slot 1, so `/forest`'s `current` and the
+/// ctx `save` files a link under could not move off the default.
 pub fn ctx_name(store: &SkiffStore) -> Result<String, String> {
-    let ctx = store.state_text(0).map_err(err)?;
+    let ctx = store
+        .state_text(skiff_store::state::CURRENT_CONTEXT)
+        .map_err(err)?;
     Ok(if ctx.is_empty() {
         "inbox".to_string()
     } else {

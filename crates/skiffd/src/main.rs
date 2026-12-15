@@ -271,6 +271,10 @@ fn seal_store_fds(dir: &std::path::Path) {
 
 fn check() -> Result<(), String> {
     let store = open_store()?;
+    // Which store this process actually opened, first line: a `SKIFF_HOME` in the environment
+    // redirects the whole data directory, and "the index is empty" is then a wrong-path answer, not
+    // a lost one. One line here is the difference between a data-loss scare and a five-second check.
+    println!("store: {}", data_dir()?.join("store").display());
     let live = store.live_pages().map_err(|e| e.to_string())?;
     println!("{} live pages, ctx {:?}", live.len(), ctx_name(&store)?);
     for (k, p) in live.iter().take(5) {
