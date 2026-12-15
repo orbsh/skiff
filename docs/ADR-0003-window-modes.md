@@ -40,6 +40,14 @@ the WM to place.
 
 ## Consequences
 
+- **A window does not record a mode.** Its shape is its tab list, and the only two facts a mode would
+  have to express are already in that list: a window holding the console page is the main (integrated)
+  window, and every other window is a page of its own. Storing a flag would make a second source of
+  truth that can disagree with what is on screen — a "swarm" window holding two tabs, an "integrated"
+  window with no console — and the mode of a *link following* is the key you pressed, not the window
+  you were looking at (`s` here, `S` a tab, `Alt+s` a window). Promotion and collapse are then just
+  moving a browser between windows, with nothing to flip.
+
 - One browser per tab, N per window: memory is bounded by a policy, not by hope. Tabs that have been
   idle for a configurable time are dropped (navigation discarded, row kept) and reload on activation.
 - A tab can be promoted to a swarm window and a swarm window can be collapsed into a tab; both are
