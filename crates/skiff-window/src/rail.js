@@ -11,8 +11,8 @@
 // Separate tabs never merge, and the gap between chips is what says "another tab starts here".
 //
 // The chips are a group centred in the viewport, in the gutter's column at the left edge. `length` is the
-// group's maximum total length: pages share what the gaps leave equally, and a group chip is N times a
-// single page's share (never more than the maximum itself).
+// maximum height of one indicator: a single-page chip shrinks when the window is short so pages share the
+// space; a group chip is N times a single page (N = pages inside), capped at that maximum.
 //
 // Every number below is a **logical** pixel — a CSS pixel, which is what a person means when they say
 // "four". A setting whose meaning changes with the display's scale factor asks its owner to know their
@@ -33,10 +33,6 @@
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
-
-  // The smallest rail budget when the viewport itself is very short; the rail never gets taller
-  // than `length`, this only keeps the arithmetic from going negative.
-  const MIN_CHIP = 8
 
   // The hit column starts at the page edge and ends at the chip's outer edge: the visible inset gap
   // between the indicator and the page edge is air only to the eye — the pointer still hits the chip.
@@ -91,27 +87,23 @@
 
   // How tall each chip is, and how far apart they sit, in CSS pixels.
   //
-  // `length` is the rail's maximum total length and the gap is `width` by default — the same number
-  // the gutter already uses, so chips are separated by exactly the air the strip has from the window.
-  // Pages share what the gaps leave equally; a group's chip is N × one page's share (N = pages inside
-  // the group), capped at the original rail length so it can only shrink, never grow past the maximum.
+  // `length` is the maximum height of one indicator, not a total budget: no chip (group included)
+  // can be taller than it. When the viewport is short, a single-page height `unit` shrinks so every
+  // page unit fits; a group's chip is `min(length, N × unit)` — N times a normal tab, capped at the
+  // maximum. Shrinking counts a group by its internal page count and ignores the gap differences.
   function metrics(chips) {
     const gap = css(cfg.width)
-    const view = window.innerHeight || css(cfg.length)
-    // No pages, no group: a division by zero here would only ever be read by a chip that does not
-    // exist, but a NaN in a style string is a silent bug and a zero is not.
+    const max = css(cfg.length)
+    const view = window.innerHeight || max
     if (chips.length < 1) return { gap, heights: [] }
-    // `length` is the rail's maximum total length; chips can only shrink from there.
-    const budget = Math.min(css(cfg.length), Math.max(css(MIN_CHIP), view - 2 * gap))
-    // Every page inside a group counts as one unit: a tiled tab's panes, a console's surfaces, a
-    // plain page. The pages share the space after gaps equally; a group's chip is weight × unit,
-    // capped at the original rail length so a group can never grow past the configured maximum.
     const pages = chips.reduce((sum, chip) => sum + (chip.weight || 1), 0)
-    const free = Math.max(0, budget - (chips.length - 1) * gap)
-    const unit = pages > 0 ? free / pages : 0
+    // Leave the edge and the gaps between chips out of the page space; pages themselves share what
+    // is left, with a group counting as its internal page count (gap differences ignored).
+    const space = Math.max(0, view - (chips.length + 1) * gap)
+    const unit = pages > 0 ? Math.min(max, space / pages) : max
     return {
       gap,
-      heights: chips.map((chip) => Math.min(budget, (chip.weight || 1) * unit)),
+      heights: chips.map((chip) => Math.min(max, (chip.weight || 1) * unit)),
     }
   }
 
@@ -238,6 +230,13 @@
     const hitWidth = css(cfg.inset) + css(cfg.width)
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
+    // The console (and only the console) pads its content past the strip; the blank column is the
+    // console's own background. Ordinary pages leave it untouched — inset pages would read as a tab
+    // bar, and a foreign blank strip could mismatch their background.
+    document.documentElement.style.setProperty(
+      '--skiff-rail-clear',
+      Math.max(12, hitWidth + 8) + 'px'
+    )
     const { gap, heights } = metrics(chips)
     group.style.width = hitWidth + 'px'
     // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge

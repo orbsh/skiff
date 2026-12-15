@@ -2,9 +2,10 @@
 
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
-pages. Amended 2026-12-15: the rail draws **one chip per page**, not one bar divided into bands — with
-several pages the bands merged into one continuous strip, and the one question the indicator exists to
-answer ("where does this page end and the next begin") had no answer in it.
+pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
+one chip; a tiled tab and the console are **groups** whose internal pages share one chip. The console
+is the one page that pads its content right to clear the rail; ordinary pages do not, because indented
+pages would read as a tab bar and a blank strip of a foreign colour could mismatch their background.
 
 ## The window
 
@@ -43,29 +44,36 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 
 - width: the same as the scrollbar's — **one line**, 4 px (logical) by default, sitting on the window's edge (`inset` 0); both numbers are configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right, and both are that same width;
-- **one chip per page**, a solid block each, with a gap between them; the group is vertically centred.
-  A tab that holds several tiles contributes one chip per tile, and the console gets its own chip like
-  any other tab. One bar divided into bands was the first design and it was wrong: with several pages
-  the bands ran together into one continuous strip, and the one thing an indicator must show — where one
-  page ends and the next begins — was the one thing it could not;
+- **one chip per tab**, a solid block each, with a gap between them; the group is vertically centred.
+  A plain page is one chip (weight 1). A tiled tab is one **group chip** whose panes share its interior
+  (weight N = panes); the console is the tab-like group whose surfaces share its interior (weight N =
+  surfaces). Separate tabs never merge — the gap between chips says "another tab starts here". One bar
+  divided into bands was the first design and it was wrong: with several pages the bands ran together
+  into one continuous strip, and the one thing an indicator must show — where one page ends and the next
+  begins — was the one thing it could not;
 - every chip is a **solid block of colour**, and what separates the active page from the rest is strength
   rather than a frame: the active chip is at full opacity, the others are the same colours at half. That
   is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
   hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
   frames;
 - the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on the edge, so the gap is what separates one page from the next;
-- `length` is the group's **budget**, not a promise. More pages mean shorter chips, and below a floor
-  (8 px) the group grows rather than truncating a chip or dropping one — the gap is never sacrificed,
-  because a gap is the separation the whole model is built on;
+- `length` is the **maximum height of one indicator** (not a total budget). No chip, group included,
+  is taller than it. When the window is short, one page's height `unit` shrinks to `min(length, (view -
+  2×gap) / total_pages)`; each group chip is `min(length, N × unit)` — N times a normal tab, or the
+  maximum, whichever is smaller. Shrinking counts a group by its internal page count and ignores gap
+  differences. With length 252 and a 7-surface console plus three pages (view 900), console = 252 (capped), pages =
+  88 each; a 2-pane group + one page gives group = 2 × page; with only a 2-page group it caps at 252;
 - **hovering a chip shows its name**, not a picture: a four-pixel chip cannot show a page, and the
   tooltip answers "which page" precisely.
 
-A tab that holds several **tiled pages** is several pages, so it is several chips, one per tile, each in
-that tile's theme colour. Hovering one shows a thumbnail of the **whole window** together with the title
-of the tile under the cursor — the window is the unit a reader recognises, and the tile is what the
-cursor is over. That thumbnail is not a live grab: a native window has no pixels to grab (ADR-0007), so
-it is a collected render of the page, which means hovering a tile costs one capture the first time and
-nothing after.
+A tab that holds several **tiled pages** is one group chip, divided into one sub-band per tile, each in
+that tile's theme colour; clicking a sub-band activates that pane (the rail sends `/rail_activate {index,
+pane}`), clicking the surrounding hit rectangle activates the tab. The hit rectangle extends outward to
+the page edge: the visual inset gap is air to the eye but not to the pointer, and nothing inside the
+page content past the chip is part of the hit area (`.hit` width = `inset + width`). Hovering the group
+still targets the window thumbnail/title idea; a native window has no pixels to grab (ADR-0007), so that
+remains a collected render. The same rule makes the console's surfaces one group chip with one sub-band
+per surface.
 
 **A tab's own surfaces colour its chip's interior.** The console used to carry a rotated column of words
 down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`); that column is gone.
@@ -76,8 +84,20 @@ surface, lowercase, because those words have always been lowercase. A click sets
 injected into the console's own page, so the click is a call in that page, not a message.
 
 The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
-from, so it has to be legible at five or six pixels. It is, one part per surface, and the alternative —
-one column of words per window — was costing a column of the working area for seven fixed words.
+from, so it has to be legible. It is, one sub-band per surface, and the group height gets N times a
+single page's share (capped at the configured maximum) rather than being squeezed into one page's slot.
+The alternative — one column of words per window — was costing a column of the working area for seven
+fixed words.
+
+### The console clears the rail; ordinary pages do not
+
+The rail is an overlay at the left edge, so the console pads its own content right by the rail's
+clearance (`--skiff-rail-clear`, set by `rail.js` from `inset + width` plus a small breathing gap;
+`.panel { padding-left: var(--skiff-rail-clear) }`) and lets the blank column be the console's own
+background (`body`/`--bg`), i.e. it uses the console page's existing whitespace rather than a new
+coloured bar. Ordinary pages are **not** inset: an inset column on every page would read like a tab bar,
+and a blank strip painted with anything other than the page's own background would mismatch the page.
+The rail remains a fixed overlay for them.
 
 The rail's chips are **square by default and rounded only when `corner` is true** — a boolean, not a
 word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, not a semantic one: the

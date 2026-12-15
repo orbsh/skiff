@@ -301,7 +301,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripLength",
-        "how long the whole indicator is at most -- pages share it equally, a group with N pages counts N times (capped at this length)",
+        "how tall one indicator may be at most -- pages share the window when space is short, a group with N pages counts N times (capped at this height)",
     ),
     (
         "stripInset",
