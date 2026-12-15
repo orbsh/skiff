@@ -66,11 +66,11 @@
 
     const root = document.createElement('div')
     root.id = '__skiff_menu'
-    // Just right of the rail's column (a 4 px chip at 4 px of inset, its default): the list reads as
+    // Just right of the rail's column (the chip sits on the edge, so the menu clears it by a chip's width): the list reads as
     // what that column holds, and it takes no pointer events because it is not a thing to click.
     // Vertically centred, like the chips themselves.
     root.style.cssText =
-      'position:fixed;left:26px;top:50%;transform:translateY(-50%);z-index:2147483647;' +
+      'position:fixed;left:4px;top:50%;transform:translateY(-50%);z-index:2147483647;' +
       'display:flex;flex-direction:column;gap:6px;pointer-events:none;' +
       `font:12px/1.1 ui-monospace,SFMono-Regular,monospace;color:${TEXT}`
 

@@ -112,6 +112,13 @@ fn retain(window: &Window) -> Window {
 
 // ================= the strip =================
 
+/// Where a pane's browser id is written, shared between the pane and the client that learns it.
+///
+/// A plain `Rc<Cell<..>>` because the two halves are made at different times: the client goes to
+/// `browser_view_create`, the browser it is handed arrives later in `on_after_created`, and the pane is
+/// using it for lookups from the moment it exists.
+type PaneId = Rc<Cell<i32>>;
+
 /// One pane: a view (which owns a browser) and the address it was opened with.
 ///
 /// The address is kept because "is the console in this strip" has to be answerable without asking the
@@ -126,15 +133,27 @@ struct Pane {
     /// until the report lands). It is what the daemon names a page by, so the window must know it in
     /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
     page_id: Cell<u64>,
+    /// CEF's name for this pane's browser, written the moment that browser exists.
+    ///
+    /// A strip finds its tabs by browser id, and `on_before_close` is the one moment the lookup must work
+    /// while `view.browser()` no longer does: CEF answers `None` there because the browser is already
+    /// being destroyed. Asking the view at the moment of the close is therefore too late — one `z` on a
+    /// two-tab window found no tab, the strip kept a dead pane, and the window went with the page. So the
+    /// id travels with the browser from its creation: `browser_view_create` is asynchronous and hands the
+    /// browser to the client's `on_after_created` (where the view still has none), and that is where the
+    /// slot is filled. Nothing reads the view to learn it — a fact that is only available while the thing
+    /// it describes is alive is not a fact a close can use.
+    id: PaneId,
 }
 
 impl Pane {
-    fn new(view: BrowserView, url: &str) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId) -> Self {
         Pane {
             view,
             url: url.to_string(),
             title: RefCell::new(String::new()),
             page_id: Cell::new(0),
+            id,
         }
     }
 
@@ -142,8 +161,11 @@ impl Pane {
         self.view.browser()
     }
 
+    /// Whether this pane's browser is `id`. An unwritten slot (0) is no browser yet, never a match: CEF
+    /// numbers browsers from 1, so 0 cannot name one.
     fn has(&self, id: i32) -> bool {
-        self.browser().map(|b| b.identifier()) == Some(id)
+        let mine = self.id.get();
+        mine != 0 && mine == id
     }
 }
 
@@ -158,9 +180,9 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(view: BrowserView, url: &str) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId) -> Self {
         Tab {
-            panes: vec![Pane::new(view, url)],
+            panes: vec![Pane::new(view, url, id)],
             focused: Cell::new(0),
         }
     }
@@ -305,7 +327,7 @@ impl Strip {
     /// the keys. Tiling is per tab, not per window, which is what makes "one tab, several pages" a tab.
     fn tile(&self, url: &str) -> Option<usize> {
         let index = self.active.get();
-        let view = make_view(&self.window, url)?;
+        let (view, id) = make_view(&self.window, url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
             window.add_child_view(Some(&mut child));
@@ -313,7 +335,7 @@ impl Strip {
         }
         let mut tabs = self.tabs.borrow_mut();
         let tab = tabs.get_mut(index)?;
-        tab.panes.push(Pane::new(view, url));
+        tab.panes.push(Pane::new(view, url, id));
         let added = tab.panes.len() - 1;
         tab.focused.set(added);
         drop(tabs);
@@ -339,14 +361,14 @@ impl Strip {
 
     /// A new tab, added to the window if the window exists yet. Returns its index.
     fn open(&self, url: &str, foreground: bool) -> Option<usize> {
-        let view = make_view(&self.window, url)?;
+        let (view, id) = make_view(&self.window, url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
             window.add_child_view(Some(&mut child));
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab::new(view, url));
+        tabs.push(Tab::new(view, url, id));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -703,19 +725,25 @@ fn paper() -> BrowserSettings {
 }
 
 /// A browser view for `url`, owned by nothing yet: the caller adds it to a window or to a strip.
-fn make_view(window: &WindowSlot, url: &str) -> Option<BrowserView> {
-    let mut client = SkiffClient::new(window.clone());
+///
+/// The returned [`PaneId`] is the pane's half of the same fact the client holds: CEF makes the browser
+/// asynchronously, so the id is not knowable here — it is written into this slot from `on_after_created`,
+/// before any load, any title and any close can ask for it.
+fn make_view(window: &WindowSlot, url: &str) -> Option<(BrowserView, PaneId)> {
+    let id: PaneId = Rc::new(Cell::new(0));
+    let mut client = SkiffClient::new(window.clone(), id.clone());
     let target = CefString::from(url);
     let settings = paper();
     let mut view_delegate = SkiffBrowserView::new();
-    browser_view_create(
+    let view = browser_view_create(
         Some(&mut client),
         Some(&target),
         Some(&settings),
         None,
         None,
         Some(&mut view_delegate),
-    )
+    )?;
+    Some((view, id))
 }
 
 // ================= keys =================
@@ -1237,6 +1265,12 @@ document.body.appendChild(el); el.select(); document.execCommand('copy'); el.rem
 ///
 /// The window closes with its last tab (ADR-0006), so one key is enough for both shapes and a page never
 /// costs a window's worth of pages. Which of the two this is, is [`closes_window`].
+///
+/// The tab itself leaves the strip in the life-span handler's `on_before_close`, which is the one place
+/// that sees every way a browser can go (this key, a navigation into a download, the window being
+/// destroyed). What is left for here is the decision *and* the one fact the strip cannot see: a page the
+/// reader closed is a page the session no longer holds, while a page that went down with its window was
+/// open until the end.
 fn close(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
     let Some(strip) = strip_of(&browser) else {
@@ -1246,6 +1280,16 @@ fn close(browser: Option<&mut Browser>) -> bool {
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
     // when the tab actually did, or `z` would take a window and leave the page it could not close.
     let closed = browser.host().map(|h| h.try_close_browser()).unwrap_or(0) != 0;
+    if closed && !last {
+        // A page the reader closed while the window stayed is a page the session no longer holds: `z`
+        // says "done with this one". The last tab is not that — it takes the window with it, which is how
+        // the reader quits, and quitting is not a verdict on the page that was on screen. So the session
+        // keeps it, and that is what the next start brings back.
+        //
+        // After the close was accepted, before the tab leaves (that report is posted, so the pane is
+        // still in the strip and still names its row).
+        forget_page(&browser);
+    }
     if last && closed
         && let Some(window) = strip.window.borrow().as_ref()
     {
@@ -1345,11 +1389,15 @@ wrap_load_handler! {
                 && let Some(index) = strip.index_of(&browser)
             {
                 let id = browser.identifier();
-                let tabs = strip.tabs.borrow();
-                if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
-                    pane.page_id.set(page_id);
+                {
+                    let tabs = strip.tabs.borrow();
+                    if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
+                        pane.page_id.set(page_id);
+                    }
                 }
-                drop(tabs);
+                // The page is part of the session from here on, whether or not the window it is in
+                // survives the session: the daemon writes the set down, and a closed row does not end it.
+                hold_page(page_id, &url, "");
                 strip.publish();
             }
         }
@@ -1396,9 +1444,21 @@ wrap_load_handler! {
 }
 
 wrap_life_span_handler! {
-    struct Life;
+    struct Life {
+        // Where this browser's id is written, for the strip that holds it. See `Pane::id`.
+        id: PaneId,
+    }
 
     impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            // The browser exists — which is the first moment anybody can name it. `browser_view_create`
+            // returns only a view, and CEF makes the browser behind it asynchronously; a strip that
+            // learned the id later, from the view, learned nothing while the browser was being destroyed.
+            if let Some(browser) = browser.as_ref() {
+                self.id.set(browser.identifier());
+            }
+        }
+
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else { return };
             report(&browser, "/page_close", |_| {});
@@ -1409,27 +1469,39 @@ wrap_life_span_handler! {
                 let id = browser.identifier();
                 strip.notify();
                 let mut tabs = strip.tabs.borrow_mut();
-                if let Some(index) = tabs.iter().position(|tab| tab.holds(id)) {
-                    if tabs[index].panes.len() > 1 {
-                        // One pane of a tiled tab closed: the tab keeps the rest and re-divides.
-                        let tab = &mut tabs[index];
-                        if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
-                            tab.panes.remove(pane);
-                            let last = tab.panes.len().saturating_sub(1);
-                            tab.focused.set(tab.focused.get().min(last));
-                        }
-                        drop(tabs);
-                        strip.layout();
-                        strip.notify();
-                        strip.publish();
-                        return;
+                // `strip_of` found this strip through `holds(id)`, so the tab is here.
+                let Some(index) = tabs.iter().position(|tab| tab.holds(id)) else {
+                    return;
+                };
+                if tabs[index].panes.len() > 1 {
+                    // One pane of a tiled tab closed: the tab keeps the rest and re-divides.
+                    let tab = &mut tabs[index];
+                    if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
+                        tab.panes.remove(pane);
+                        let last = tab.panes.len().saturating_sub(1);
+                        tab.focused.set(tab.focused.get().min(last));
                     }
-                    tabs.remove(index);
-                    let active = strip.active.get();
-                    let next = if index <= active && active > 0 { active - 1 } else { active };
-                    strip.active.set(next.min(tabs.len().saturating_sub(1)));
+                    drop(tabs);
+                    strip.layout();
+                    strip.notify();
+                    strip.publish();
+                    return;
                 }
+                tabs.remove(index);
+                let active = strip.active.get();
+                let next = if index <= active && active > 0 { active - 1 } else { active };
+                let next = next.min(tabs.len().saturating_sub(1));
+                let remaining = tabs.len();
+                let window = strip.window.borrow().is_some();
+                strip.active.set(next);
                 drop(tabs);
+                // The tab that stays takes the screen here, because nothing else will: the last `show`
+                // left every surviving view hidden, and `z` on the visible tab of a two-tab window left a
+                // live window drawing nothing. Not while the window is going — a window being destroyed
+                // has cleared its own slot, and its views are leaving with it.
+                if remaining > 0 && window {
+                    strip.show(next);
+                }
                 strip.publish();
             }
         }
@@ -1439,6 +1511,9 @@ wrap_life_span_handler! {
 wrap_client! {
     struct SkiffClient {
         window: WindowSlot,
+        // Handed to this client's `Life`: the strip holding the browser needs its id from the moment the
+        // browser exists, not from the moment something asks.
+        id: PaneId,
     }
 
     impl Client {
@@ -1452,7 +1527,7 @@ wrap_client! {
             Some(Page::new())
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(Life::new())
+            Some(Life::new(self.id.clone()))
         }
         fn on_process_message_received(
             &self,
@@ -1715,12 +1790,120 @@ fn open_window_with(targets: &[(String, Option<u64>)]) -> bool {
 
 // ================= the last session =================
 
+/// One page this process is showing, as the daemon knows it: the row, the address, the title.
+///
+/// The row id is what makes a restore revive the row instead of archiving the same url twice; the url and
+/// title are what the answer needs when that row is closed (a closed row still carries both, but the
+/// hold must not depend on it).
+#[derive(Clone)]
+struct Held {
+    page: u64,
+    url: String,
+    title: String,
+}
+
+thread_local! {
+    /// The pages this session holds, in the order they were opened.
+    ///
+    /// Not the store's open rows: a row stops being open when its tab does, and closing a window closes
+    /// every row it held, so `/session` answered `{}` after every clean quit and the next start always
+    /// fell back to the index (measured: open two pages, close the window, `/session` empty). The set of
+    /// pages that were open is a fact about the **session**, not about a row's lifetime, so the process
+    /// keeps it and the daemon — the store's only writer — writes down what it is told, in one state slot.
+    ///
+    /// A set derived from the strips would not do either: the strips are emptied by exactly the event
+    /// worth remembering (a window closing tears its tabs down one at a time), so a derivation reported
+    /// `{}` at the one moment it mattered. Hence a list of its own, moved by the two things a reader
+    /// does: a page becoming a tab (with its row), and `z` closing that tab.
+    static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A tab was opened for row `page`: it is part of this session until the reader closes it.
+///
+/// `skiff://` and a load with no row (`about:blank`, an error page) never enter: the first is chrome, the
+/// second names nothing the store could bring back.
+fn hold_page(page: u64, url: &str, title: &str) {
+    if page == 0 || !url.starts_with("http") {
+        return;
+    }
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        match held.iter_mut().find(|entry| entry.page == page) {
+            Some(entry) => {
+                entry.url = url.to_string();
+                if !title.is_empty() {
+                    entry.title = title.to_string();
+                }
+            }
+            None => held.push(Held {
+                page,
+                url: url.to_string(),
+                title: title.to_string(),
+            }),
+        }
+    });
+    publish_held();
+}
+
+/// The reader closed that page's tab: the session no longer holds it, so the next start must not bring it
+/// back.
+///
+/// A page that goes down with its window does **not** come through here — no `z` was pressed for those,
+/// they were open when the session ended, and they are the case the hold exists for.
+fn forget_held(page: u64) {
+    if page == 0 {
+        return;
+    }
+    let gone = HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        let before = held.len();
+        held.retain(|entry| entry.page != page);
+        held.len() != before
+    });
+    if gone {
+        publish_held();
+    }
+}
+
+/// The tab holding `browser` is being closed by `z`: take its row out of the session.
+fn forget_page(browser: &Browser) {
+    let id = browser.identifier();
+    let Some(strip) = strip_of(browser) else { return };
+    let page = {
+        let tabs = strip.tabs.borrow();
+        tabs.iter()
+            .flat_map(|tab| tab.panes.iter())
+            .find(|pane| pane.has(id))
+            .map(|pane| pane.page_id.get())
+            .unwrap_or(0)
+    };
+    forget_held(page);
+}
+
+/// Tell the daemon what this process holds. Nothing here touches the store: the daemon is the writer, and
+/// it already has a socket open to every window (ADR-0002).
+fn publish_held() {
+    let pages: Vec<Value> = HELD.with(|held| {
+        held.borrow()
+            .iter()
+            .map(|entry| json!({ "id": entry.page, "url": entry.url, "title": entry.title }))
+            .collect()
+    });
+    let request = json!({ "verb": "/session_hold", "pages": pages }).to_string();
+    let answer = crate::ipc::daemon(&request);
+    crate::trace(&format!(
+        "the session holds {} page(s) → {answer}",
+        pages.len()
+    ));
+}
+
 /// The pages the last session left open, as the daemon knows them: `(url, row id)`.
 ///
-/// The store is the daemon's (ADR-0002), so this asks rather than reads: a row with no `closed_at` is a
-/// page a window still held, and the daemon is the one that can say which those are. Nothing is
-/// remembered here — a browser process that kept its own list would be a second copy of the store, and
-/// the copy is the thing that goes stale.
+/// The store is the daemon's (ADR-0002), so this asks rather than reads: the answer is the store's open
+/// rows merged with the set the last browser process held (the daemon keeps both, so a clean quit — which
+/// closes every row — still restores what was on screen). Nothing is remembered here — a browser process
+/// that restored from its own list would be a second copy of the store, and the copy is the thing that
+/// goes stale.
 ///
 /// An answer that cannot be read is no pages, which is the same outcome as an empty store: the index
 /// page opens, and that is a browser nobody has to explain.

@@ -372,6 +372,13 @@ pub mod state {
     pub const AD_RULE_ID: u8 = 15;
     pub const EXTRACT_RULE_ID: u8 = 16;
     pub const SETTING_ID: u8 = 17;
+    /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
+    /// by `/session_hold` and read by `/session` alone.
+    ///
+    /// A state slot and not a column on a page row, because the fact is about the session: closing a
+    /// window closes every row it held, and the set of pages that were open is what the next start has to
+    /// restore. One slot, one writer (the daemon), one reader (`/session`).
+    pub const SESSION: u8 = 18;
 }
 
 /// One opaque raw value per State slot (text settings, u64 counters, the

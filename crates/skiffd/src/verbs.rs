@@ -117,9 +117,13 @@ impl Verbs {
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
             // What a browser process comes up with when nobody names a page: the pages the last session
-            // left open. The browser reaches the store only through this socket (ADR-0002), so the answer
-            // has to exist here rather than in the window.
+            // left open — the store's open rows merged with the set the browser process held. The browser
+            // reaches the store only through this socket (ADR-0002), so the answer has to exist here
+            // rather than in the window.
             "/session" => self.session(),
+            // And the other half of the same fact: a browser process saying what it holds, whenever that
+            // changes. This is the store's only slot for the session, and this process is its only writer.
+            "/session_hold" => self.session_hold(req),
             // The other surfaces' reads: the log, the hook list, the ad filters, the extraction table,
             // the config keys. Same shapes mudrad answered with, which is why those views never changed.
             "/events" => self.events(req),
@@ -161,14 +165,21 @@ impl Verbs {
         }))
     }
 
-    /// The pages a session left open: a row with no `closed_at` is a page a window still held.
+    /// The pages a session left open: the store's open rows merged with the set the browser process held.
     ///
     /// This is what a browser process asks when it comes up with no address — it does not read the store
-    /// (ADR-0002), and the answer becomes one window's tabs, oldest first, so the strip comes back in the
-    /// order it was built. Rows closed by a tab closing are not in it: that page is not open, it is in the
-    /// archive, which is where the console shows it.
+    /// (ADR-0002), and the answer becomes one window's tabs in the order they were made, so the strip comes
+    /// back the way it was built.
+    ///
+    /// Two facts in one answer, and the second is why `closed_at == 0` alone is not it: closing a window
+    /// closes every row it held, so a clean quit answered *nothing* and every start fell back to the index.
+    /// The hold (state slot `SESSION`) is the browser process's account of what was on screen — the same
+    /// fact, told by the side that has it — and it is written while the process runs, so it outlives both
+    /// the rows and the window. The hold is the spine when it says anything (its order is the strip's
+    /// order); open rows it does not name follow in opened order — a page filed by `save`, or one a
+    /// process that crashed never got to report.
     fn session(&self) -> Result<Value, String> {
-        let mut open: Vec<(u64, u64, String, String)> = self
+        let open: Vec<(u64, u64, String, String)> = self
             .store
             .live_pages()
             .map_err(err)?
@@ -176,15 +187,93 @@ impl Verbs {
             .filter(|(_, p)| p.closed_at == 0 && p.url.starts_with("http"))
             .map(|(k, p)| (p.opened_at, k.id, p.url, p.title))
             .collect();
-        // Opened order, not id order: a session comes back the way it was made, and a strip is a sequence.
-        open.sort_by_key(|(opened, ..)| *opened);
-        let pages: Vec<Value> = open
+        let held = self.held_pages()?;
+        let mut pages: Vec<Value> = Vec::with_capacity(held.len() + open.len());
+        for entry in &held {
+            // A row that is still open knows the title it was given (the page's own `on_title_change`), and
+            // the instant it opened; the hold is what says the page was on screen, not what it was called.
+            let row = open.iter().find(|(_, id, ..)| *id == entry.id);
+            let opened = row.map(|(opened, ..)| *opened).unwrap_or(0);
+            let title = match row {
+                Some((_, _, _, title)) if !title.is_empty() => title.clone(),
+                _ => entry.title.clone(),
+            };
+            pages.push(json!({
+                "id": entry.id,
+                "url": entry.url,
+                "title": title,
+                "opened_at": opened,
+            }));
+        }
+        let mut rest: Vec<&(u64, u64, String, String)> = open
             .iter()
-            .map(|(opened, id, url, title)| {
-                json!({ "id": id, "url": url, "title": title, "opened_at": opened })
-            })
+            .filter(|(_, id, ..)| !held.iter().any(|entry| entry.id == *id))
             .collect();
+        // Opened order, not id order: a session comes back the way it was made, and a strip is a sequence.
+        rest.sort_by_key(|(opened, ..)| *opened);
+        for (opened, id, url, title) in rest {
+            pages.push(json!({ "id": id, "url": url, "title": title, "opened_at": opened }));
+        }
         Ok(json!({ "pages": pages }))
+    }
+
+    /// Write down what a browser process says it is showing. The one writer of the one slot.
+    ///
+    /// What cannot be restored is dropped here rather than at the restore: a row id is what revives a page
+    /// (`/reopen`'s mechanism), and an address that is not http is not one a reader went to (`skiff://` is
+    /// chrome, `about:blank` is nothing). An empty list is written as an empty list — a session that ended
+    /// with nothing on screen must not be quietly replaced by the one before it.
+    fn session_hold(&mut self, req: &Value) -> Result<Value, String> {
+        let pages: Vec<Value> = req
+            .get("pages")
+            .and_then(Value::as_array)
+            .map(|pages| pages.iter().filter_map(held_page).map(|page| held_json(&page)).collect())
+            .unwrap_or_default();
+        self.write_held(&pages)?;
+        Ok(json!({ "held": pages.len() }))
+    }
+
+    /// The pages in the session slot; empty when there are none (and when the slot cannot be read, which
+    /// opens the index rather than refusing to start).
+    fn held_pages(&self) -> Result<Vec<HeldPage>, String> {
+        let text = self
+            .store
+            .state_text(skiff_store::state::SESSION)
+            .map_err(err)?;
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            return Ok(Vec::new());
+        };
+        Ok(value
+            .get("pages")
+            .and_then(Value::as_array)
+            .map(|pages| pages.iter().filter_map(held_page).collect())
+            .unwrap_or_default())
+    }
+
+    fn write_held(&mut self, pages: &[Value]) -> Result<(), String> {
+        let body = json!({ "pages": pages }).to_string();
+        self.store
+            .put_state_text(skiff_store::state::SESSION, &body)
+            .map_err(err)
+    }
+
+    /// A page left the session by name: the console's ⨯ or `/close`, which is the same intent as `z` in a
+    /// window (`/close` has no window half yet). Without this the page would come back on the next start —
+    /// the hold is the one place that knows it was on screen.
+    fn forget_held(&mut self, page_id: u64) -> Result<(), String> {
+        let held = self.held_pages()?;
+        if !held.iter().any(|page| page.id == page_id) {
+            return Ok(());
+        }
+        let kept: Vec<Value> = held
+            .iter()
+            .filter(|page| page.id != page_id)
+            .map(held_json)
+            .collect();
+        self.write_held(&kept)
     }
 
     fn pages(&self, limit: usize) -> Result<Value, String> {
@@ -314,6 +403,41 @@ impl Verbs {
 
 fn limit(req: &Value) -> usize {
     req.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize
+}
+
+/// One page of a session hold: the row that revives it, and what to say about it when the row is closed.
+struct HeldPage {
+    id: u64,
+    url: String,
+    title: String,
+}
+
+/// A hold entry, if it is something a restore can use: a row id and an http address.
+///
+/// The filter is not decoration: `/session`'s answer becomes a window's tabs, and a tab with no row would
+/// be a second row for the same address, while a `skiff://` tab would be chrome restored as content.
+fn held_page(value: &Value) -> Option<HeldPage> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id != 0)?;
+    let url = value.get("url").and_then(Value::as_str)?.trim();
+    if !url.starts_with("http") {
+        return None;
+    }
+    Some(HeldPage {
+        id,
+        url: url.to_string(),
+        title: value
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn held_json(page: &HeldPage) -> Value {
+    json!({ "id": page.id, "url": page.url, "title": page.title })
 }
 
 /// The current context's name. An empty slot is the initial state, and the initial state has a name.
@@ -841,6 +965,7 @@ impl Verbs {
         self.store
             .delete_page(&PageKey { id: page_id }, now_ms())
             .map_err(err)?;
+        self.forget_held(page_id)?;
         Ok(json!({ "page_id": page_id }))
     }
 
@@ -856,6 +981,9 @@ impl Verbs {
             .close_page(&PageKey { id: page_id }, now_ms())
             .map_err(err)?
             .ok_or(format!("page {page_id} is not open"))?;
+        // Closing by name is closing the page: it leaves the session too, or the next start would bring
+        // back the very row the reader just closed.
+        self.forget_held(page_id)?;
         Ok(json!({ "page_id": page_id, "target_id": target }))
     }
 
