@@ -1,129 +1,379 @@
-// Skiff's link hints.
+// Skiff's link hints, ported from mudra's content script.
 //
-// Run when the key is pressed, not injected on every load: a reader who never asks for hints should not
-// pay for the script on every page. The native side appends one call — `__skiff_hint("here")` or
-// `__skiff_hint("new")` — so this file only has to define the function.
+// Installed with every page context (ipc.rs), not injected on the keypress: the label pool and the
+// label's glass are config reads, and a script that only exists for the length of one press has
+// nowhere to keep the answer. `__skiff_hint("here"|"tab"|"window")` is the whole entry point; the
+// browser process is the only thing that can make a tab or a window (ADR-0006).
 //
-// Two things are deliberate. The labels sit *on* the links (a picker strips the page of the very context
-// that tells you which link you meant). And a hint session tells the browser process it is open, so the
-// keys it uses may reach the page: `s`, `d` and `e` belong to skiff otherwise, and a label alphabet that
-// avoids them would be a worse alphabet.
+// The behaviour is mudra's, key for key. Codes are laid out one character wide until the pool runs out
+// and only then two, so no code is the prefix of another and a typed character either narrows the set
+// or is the answer. A label sits at the centre of the thing it names: a chip at a tile's top-left reads
+// as belonging to whatever is above it. Typing narrows the set instead of being a sequence that must
+// be finished, Backspace steps back out, and a code that is the whole of what was typed fires at once.
 (() => {
-  const ALPHABET = 'asdfghjkl;'
-  let active = null
+  if (window.__skiff_hint) return
 
-  /** Links a reader could plausibly mean: on screen, big enough to hit, not script hooks. */
-  function candidates() {
-    const out = []
-    for (const el of document.querySelectorAll('a[href], area[href]')) {
-      const href = el.href
-      if (!href || href.startsWith('javascript:')) continue
-      const r = el.getBoundingClientRect()
-      if (r.width < 4 || r.height < 4) continue
-      if (r.bottom < 0 || r.top > window.innerHeight) continue
-      out.push({ el, href, rect: r })
+  const HINT_ATTR = 'data-skiff-hint'
+
+  // What the platform says is interactive. The second pass in `clickable` reads what the web actually
+  // is: a styled div with a pointer cursor and a click handler is a button in everything but name.
+  const EXPLICIT = 'a[href], button, input[type=submit], input[type=button], [role=button], [onclick]'
+
+  // The label's own tokens, from `hint { … }` in config.kdl. The defaults are what a cold config
+  // means, so a page whose config read never lands still draws labels worth reading.
+  const skin = {
+    chars: 'asdfghjkl;qwertyuiopzxcv',
+    size: 14,
+    fg: '#e6eef7',
+    bg: 'oklch(0.277 0 0)',
+    opacity: 0.42,
+    ring: 'oklch(0.277 0 0 / 0.45)',
+    ringWidth: 1,
+    blur: 12,
+    upper: false,
+  }
+
+  let session = null // { root, nodes, typed, mode, pool }
+
+  // ---- the browser channel ----
+  const waiting = new Map()
+  let seq = 0
+  if (window.__skiff_on_answer) {
+    window.__skiff_on_answer((id, payload) => {
+      const answer = waiting.get(id)
+      if (!answer) return
+      waiting.delete(id)
+      answer(payload)
+    })
+  }
+
+  /** One request, answered by the browser process; `null` when nothing answers in time. */
+  function ask(verb, body, budget = 800) {
+    return new Promise((resolve) => {
+      if (!window.__skiff_invoke) return resolve(null)
+      const id = ++seq
+      waiting.set(id, resolve)
+      window.__skiff_invoke(id, JSON.stringify({ verb, ...body }))
+      setTimeout(() => {
+        if (waiting.delete(id)) resolve(null)
+      }, budget)
+    })
+  }
+
+  /** Fire and forget: a hint taken is not a request whose answer anyone reads. */
+  function tell(verb, body) {
+    if (window.__skiff_invoke) window.__skiff_invoke(0, JSON.stringify({ verb, ...body }))
+  }
+
+  // One read per page, at install, because the press has to paint at once: a round trip on the
+  // keystroke is a tick of nothing happening, and the keys a hint uses are the keys typed into it.
+  ask('/config').then((answer) => {
+    const c = answer && answer.config
+    if (!c) return
+    if (typeof c.hintChars === 'string' && c.hintChars.length > 1) skin.chars = c.hintChars
+    if (typeof c.hintFontSize === 'number') skin.size = c.hintFontSize
+    if (typeof c.hintOpacity === 'number') skin.opacity = c.hintOpacity
+    if (typeof c.hintBlur === 'number') skin.blur = c.hintBlur
+    if (typeof c.hintBorderWidth === 'number') skin.ringWidth = c.hintBorderWidth
+    if (typeof c.hintBg === 'string' && c.hintBg.trim()) skin.bg = c.hintBg
+    if (typeof c.hintBorderColor === 'string' && c.hintBorderColor.trim()) skin.ring = c.hintBorderColor
+    // `auto` is a decision, not a colour: it means "whichever of black and white clears the tint",
+    // which CSS cannot ask. A background this cannot read (oklch included) keeps the light default,
+    // which is what a dark default tint wants anyway.
+    skin.fg = c.hintFg && c.hintFg.trim() && c.hintFg.trim() !== 'auto' ? c.hintFg : readable(skin.bg) || skin.fg
+    skin.upper = c.hintTextUpper === true
+  })
+
+  /** Black or white, whichever has the higher contrast against a hex or `rgb()` background. */
+  function readable(bg) {
+    const text = String(bg || '').trim()
+    let rgb = null
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+    if (hex) {
+      const h = hex[1].length === 3 ? hex[1].split('').map((c) => c + c).join('') : hex[1]
+      const n = parseInt(h, 16)
+      rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    } else {
+      const call = /^rgba?\(([^)]+)\)$/i.exec(text)
+      if (call) rgb = call[1].split(',').slice(0, 3).map(Number)
+    }
+    if (!rgb || rgb.some((v) => !Number.isFinite(v))) return null
+    const lin = rgb.map((v) => {
+      const s = v / 255
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+    })
+    const l = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? '#ffffff' : '#000000'
+  }
+
+  // ---- what a reader could mean ----
+
+  /** A colour token at an alpha: `oklch(…)` takes ` / a`, hex and `rgb()` become `rgba()`. */
+  function tint(css, alpha) {
+    const text = String(css || '').trim()
+    if (!(alpha < 1)) return text
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+    if (hex) {
+      const h = hex[1].length === 3 ? hex[1].split('').map((c) => c + c).join('') : hex[1]
+      const n = parseInt(h, 16)
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`
+    }
+    const call = /^(oklch|oklab|hsl|hsla|lab|lch|color)\(([^)]*)\)$/i.exec(text)
+    if (call && !call[2].includes('/')) return `${call[1]}(${call[2]} / ${alpha})`
+    return text
+  }
+
+  /** Every element under a root, shadow roots included: a WebUI page keeps its controls in there and
+   * a `document.querySelectorAll` reports no links on a page full of them. */
+  function deepAll(selector, root = document) {
+    const out = [...root.querySelectorAll(selector)]
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) out.push(...deepAll(selector, el.shadowRoot))
     }
     return out
   }
 
-  /** Fixed-width codes so no code is a prefix of another: `s`, `d`, then `sa`, `sd`, … */
-  function codes(n) {
-    let width = 1
-    while (Math.pow(ALPHABET.length, width) < n) width++
+  /** The element's rect and style when it is painted and on screen, else null. */
+  function onScreen(el) {
+    // Skiff's own chrome is not the page: the rail and the scrollbar are pixels a hint cannot take
+    // you to.
+    if (el.closest && el.closest('[id^="__skiff_"]')) return null
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    const style = getComputedStyle(el)
+    if (style.visibility === 'hidden' || style.display === 'none') return null
+    if (rect.bottom <= 0 || rect.top >= innerHeight) return null
+    return { rect, style }
+  }
+
+  /** Every target a reader could mean, in document order. */
+  function clickable() {
     const out = []
-    for (let i = 0; i < n; i++) {
-      let text = ''
-      let value = i
-      for (let k = 0; k < width; k++) {
-        text = ALPHABET[value % ALPHABET.length] + text
-        value = Math.floor(value / ALPHABET.length)
+    const taken = new Set()
+    for (const el of deepAll(EXPLICIT)) {
+      if (!onScreen(el)) continue
+      out.push(el)
+      taken.add(el)
+    }
+    const pointer = []
+    for (const el of deepAll('*')) {
+      if (taken.has(el)) continue
+      const seen = onScreen(el)
+      if (!seen || seen.style.cursor !== 'pointer') continue
+      pointer.push(el)
+    }
+    const chain = new Set(pointer)
+    for (const el of pointer) {
+      // The outermost of a pointer chain only: the span inside a tile is the same target as the
+      // tile, and two labels on one click is a coin flip.
+      if (el.parentElement && chain.has(el.parentElement)) continue
+      // A wrapper holding a real control is not the target — the control is.
+      if (el.querySelector(EXPLICIT)) continue
+      // An icon with no text counts only when something says what it is.
+      if (!(el.innerText || '').trim() && !el.getAttribute('aria-label') && !el.title) continue
+      out.push(el)
+    }
+    return out
+  }
+
+  /** One character wide first, then two, and so on: the cheap keys go to the first targets. */
+  function codes(n, pool) {
+    const out = []
+    for (let len = 1; out.length < n; len++) {
+      const total = Math.pow(pool.length, len)
+      for (let i = 0; i < total && out.length < n; i++) {
+        let text = ''
+        let value = i
+        for (let k = 0; k < len; k++) {
+          text = pool[value % pool.length] + text
+          value = Math.floor(value / pool.length)
+        }
+        out.push(text)
       }
-      out.push(text)
     }
     return out
   }
 
-  /** Tell the browser process the session is over, whatever ended it. */
+  // ---- the labels ----
+
+  /** The glass every label wears, in one string: tint at `opacity`, frost at `blur`, a ring for the
+   * edge. Without the ring a translucent label on a similarly lit page has no edge to read. */
+  function labelCss() {
+    return (
+      'position:fixed;transform:translate(-50%,-50%);' +
+      `font:${skin.size}px/1.1 ui-monospace,SFMono-Regular,monospace;` +
+      `color:${skin.fg};background:${tint(skin.bg, skin.opacity)};` +
+      (skin.blur > 0
+        ? `-webkit-backdrop-filter:blur(${skin.blur}px);backdrop-filter:blur(${skin.blur}px);`
+        : '') +
+      (skin.ringWidth > 0 ? `box-shadow:0 0 0 ${skin.ringWidth}px ${skin.ring};` : '') +
+      (skin.upper ? 'text-transform:uppercase;' : '') +
+      'padding:0 2px;border-radius:3px;white-space:pre'
+    )
+  }
+
+  /** Paint where the label belongs: the centre of its target, so it never claims the wrong row. */
+  function place(node) {
+    const box = node.el.getBoundingClientRect()
+    node.label.style.left = `${Math.max(0, box.left + box.width / 2)}px`
+    node.label.style.top = `${Math.max(0, box.top + box.height / 2)}px`
+  }
+
+  /** The typed part of a code is marked, so the narrowing shows on the page and not only in which
+   * labels are left. */
+  function repaint() {
+    const { nodes, typed } = session
+    for (const node of nodes) {
+      const on = node.code.startsWith(typed)
+      node.label.style.display = on ? '' : 'none'
+      if (!on) continue
+      node.head.textContent = node.code.slice(0, typed.length)
+      node.tail.textContent = node.code.slice(typed.length)
+    }
+  }
+
+  function remove() {
+    if (!session) return
+    window.removeEventListener('keydown', session.onKey, true)
+    window.removeEventListener('scroll', session.onMove, true)
+    window.removeEventListener('resize', session.onMove)
+    document.removeEventListener('click', session.onClick, true)
+    session.root.remove()
+    session = null
+  }
+
+  /** The session is over. The browser process hears it through the same verb mudra's bar used, or it
+   * would keep the page's keys to itself for the life of the page. */
   function done() {
-    if (active) {
-      window.removeEventListener('keydown', active.onKey, true)
-      active.root.remove()
-      active = null
-    }
-    if (window.__skiff_invoke) {
-      window.__skiff_invoke(0, JSON.stringify({ verb: '/session_done' }))
-    }
+    const open = !!session
+    remove()
+    if (open) tell('/session_done', {})
   }
 
-  function follow(item, mode) {
-    // A page can neither make a tab nor a window; the browser process does both. `tab` is the main
-    // window's strip, `window` is a swarm window of its own (ADR-0006).
+  /** Where a hint can send what it found: this page, this strip's new tab, or a window of its own. */
+  function follow(url, mode) {
     if (mode === 'tab' || mode === 'window' || mode === 'tile') {
-      if (window.__skiff_invoke) {
-        // `tile` is a pane beside this page, inside the same tab: the third destination (ADR-0006).
-        const verb =
-          mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
-        window.__skiff_invoke(0, JSON.stringify({ verb, url: item.href }))
-        return
-      }
-      window.open(item.href, '_blank')
-      return
+      const verb = mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
+      return tell(verb, { url })
     }
     // In place, even for a link that would open a tab of its own: this mode's promise is that the page
     // you are reading is the page that changes.
-    location.assign(item.href)
+    location.assign(url)
+  }
+
+  /** A ring over the target for a beat: a div tile's answer is a click, and a click that changes the
+   * page invisibly leaves the reader unsure which thing they hit. */
+  function ring(el) {
+    const box = el.getBoundingClientRect()
+    const mark = document.createElement('div')
+    mark.style.cssText =
+      'position:fixed;pointer-events:none;z-index:2147483647;border-radius:2px;' +
+      `border:2px solid ${skin.fg};box-shadow:0 0 0 2px ${tint(skin.bg, 0.6)};` +
+      `left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`
+    document.documentElement.appendChild(mark)
+    setTimeout(() => mark.remove(), 180)
+  }
+
+  function activate(el, mode) {
+    const anchor = el.closest('a')
+    const href = anchor && anchor.href
+    // A same-page anchor is a jump, not a page: no tab, no window, whatever the session's verb.
+    const jump =
+      href && anchor.hash && anchor.pathname === location.pathname && anchor.search === location.search
+    done()
+    // A hint can sit half off the edge of what it names: bring the thing fully in before it goes away.
+    const box = el.getBoundingClientRect()
+    if (box.top < 0 || box.bottom > innerHeight) {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    if (href && jump && mode === 'here') return void (location.hash = anchor.hash)
+    if (href && /^https?:/i.test(href)) return follow(href, mode)
+    // Anything else — a div tile, a button — means "click me", and a click is how that is said.
+    ring(el)
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   }
 
   function start(mode) {
-    done()
-    const items = candidates()
-    if (!items.length) return 'no links'
-    const labels = codes(items.length)
+    remove()
+    const els = clickable()
+    if (!els.length) return 'no clickable elements'
+    const pool = skin.chars.length > 1 ? skin.chars : 'asdfghjkl;'
+    const list = codes(els.length, pool)
 
     const root = document.createElement('div')
     root.id = '__skiff_hints'
-    root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647'
-    const chip =
-      'position:fixed;font:600 12px/1.15 ui-monospace,SFMono-Regular,monospace;' +
-      'padding:1px 4px;border-radius:3px;background:#12161c;color:#9ad7ff;' +
-      'box-shadow:0 0 0 1px #000a,0 1px 3px #0009'
-    for (let i = 0; i < items.length; i++) {
-      const r = items[i].rect
-      const label = document.createElement('div')
-      label.textContent = labels[i]
-      label.style.cssText =
-        chip + `left:${Math.max(0, r.left)}px;top:${Math.max(0, r.top)}px`
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646'
+    const css = labelCss()
+    const nodes = els.map((el, i) => {
+      const label = document.createElement('span')
+      label.setAttribute(HINT_ATTR, list[i])
+      label.style.cssText = css
+      const head = document.createElement('span')
+      // The typed prefix carries the weight: it is what the reader has committed to.
+      head.style.fontWeight = '700'
+      const tail = document.createElement('span')
+      tail.textContent = list[i]
+      label.appendChild(head)
+      label.appendChild(tail)
       root.appendChild(label)
-    }
+      const node = { el, code: list[i], label, head, tail }
+      place(node)
+      return node
+    })
     document.documentElement.appendChild(root)
 
-    let typed = ''
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        done()
-        return
-      }
-      const key = event.key.length === 1 ? event.key.toLowerCase() : ''
-      if (!key || !ALPHABET.includes(key)) return
-      // The page must not also act on a label key (`d` would scroll under the hints).
+    session = { root, nodes, typed: '', mode, pool, onKey, onClick }
+
+    function paint() {
+      const typed = session.typed
+      const hits = session.nodes.filter((n) => n.code.startsWith(typed))
+      // The code that is the whole of what was typed is the answer: no longer code has it as a prefix.
+      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.mode)
+      // Nothing matches: the session ends rather than sitting there swallowing keys that cannot land.
+      if (!hits.length) return done()
+      repaint()
+    }
+
+    function onKey(event) {
+      // Every key is ours while the labels are up: `d` and `e` scroll the page otherwise, and a label
+      // key that also scrolled would move the thing it points at.
       event.preventDefault()
       event.stopPropagation()
-      typed += key
-      const hit = labels.findIndex((code) => code.startsWith(typed))
-      if (hit < 0) {
-        done()
-        return
+      if (event.key === 'Escape') return done()
+      if (event.key === 'Backspace') {
+        session.typed = session.typed.slice(0, -1)
+        return repaint()
       }
-      if (labels[hit] === typed) {
-        const item = items[hit]
-        done()
-        follow(item, mode)
-      }
+      // The pool is the config's, as written: a label key is a key, and shift makes a different one.
+      if (event.key.length !== 1 || !session.pool.includes(event.key)) return
+      session.typed += event.key
+      paint()
     }
+
+    // A click with the labels up means THAT label. The labels take no pointer events, so the click
+    // lands on the page element underneath, whose own `target=_blank` would otherwise win the
+    // argument.
+    function onClick(event) {
+      if (event.button !== 0 || !session) return
+      const target = event.target instanceof Element ? event.target : event.target?.parentElement
+      const hit = target && session.nodes.find((n) => n.el === target || n.el.contains(target))
+      if (!hit) return
+      event.preventDefault()
+      event.stopPropagation()
+      activate(hit.el, session.mode)
+    }
+
+    // A viewport that moved or resized under the labels: every position is now a lie.
+    const onMove = () => {
+      if (session) for (const node of session.nodes) place(node)
+    }
+    window.addEventListener('scroll', onMove, true)
+    window.addEventListener('resize', onMove)
     window.addEventListener('keydown', onKey, true)
-    active = { root, onKey }
+    document.addEventListener('click', onClick, true)
+    session.onKey = onKey
+    session.onClick = onClick
+    session.onMove = onMove
     return 'ok'
   }
 
