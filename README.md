@@ -6,7 +6,7 @@ skiff is mudra's successor. mudra drove a browser it did not own: it spawned chr
 
 Nothing about the model changes. A page is a store write first and a window second; pages live in a tag forest (multi-axis, no sessions) and are scored by importance and urgency, so the browser sorts the inflow instead of just showing it.
 
-## Two window modes, mixable
+## Two window modes, coexisting
 
 - **swarm** — one window per page, tiled and filed by the window manager. This is what mudra does today and it stays: for reading a flood, a column per page is the point. It asks the WM for workspaces and widths (a *capability*, not a dependency: without a WM it degrades to plain windows).
 - **nest** — one window holding the pages as tabs, like an ordinary browser. For the long tail: checking three things, comparing two pages, keeping one open while scrolling another.
@@ -37,7 +37,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `PLAN.md` — the ledger: what is done, what is open, what "done" means for each item.
 - `docs/ADR-0001-own-the-renderer.md` — CEF in-process, and what it costs.
 - `docs/ADR-0002-one-process.md` — the daemon owns the store, one browser process owns the windows, a window is a verb.
-- `docs/ADR-0003-window-modes.md` — swarm / nest / mixed, and the hint destinations.
+- `docs/ADR-0003-window-modes.md` — swarm / nest, and the hint destinations.
 - `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP notifies, the store carries standing policy).
 - `docs/ADR-0005-omnibar-keys.md` — why the omnibar is `o`, and why `a` is its other name.
 - `docs/ADR-0006-strip-and-rail.md` — the window as a strip of tabs, the strip as a rail, and the key table.

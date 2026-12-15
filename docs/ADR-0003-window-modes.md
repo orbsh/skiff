@@ -1,4 +1,4 @@
-# ADR: swarm and nest windows, mixed, with four hint destinations
+# ADR: swarm and nest windows, with four hint destinations
 
 Date: 2026-12-14  Status: **Accepted** — design only.
 
@@ -15,7 +15,7 @@ moment a link is followed, not to a global setting.
 
 ## Decision
 
-Two window modes, mixable at runtime:
+Two window modes, both always present at runtime — a window's shape is its tab list:
 
 - **swarm** — one window per page. The WM is asked for workspaces, focus and column width through the
   `wm.rs` capability interface (niri today). This is a *capability*, not a dependency: with no WM the
