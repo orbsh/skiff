@@ -300,6 +300,17 @@
   }
 
   commands.define({
+    name: 'q',
+    desc: 'close this page',
+    takesArg: false,
+    placeholder: () => '',
+    preview: () => [],
+    complete: async () => [],
+    delay: 0,
+    run: () => tell('/close_self', {}),
+  })
+
+  commands.define({
     name: 'console',
     desc: 'switch the console surface',
     placeholder: () => 'console surface (fixed order)',
@@ -329,7 +340,7 @@
   function defineCustomCommands(defs) {
     for (const name of customNames) commands.undefine(name)
     customNames = []
-    const builtin = new Set(['open', 'new', 'console'])
+    const builtin = new Set(['open', 'new', 'console', 'q'])
     for (const [rawName, def] of Object.entries(defs || {})) {
       if (!def || typeof def !== 'object') continue
       const name = String(rawName || '').trim()
@@ -406,6 +417,13 @@
     if (!open || !candidate) return
     if (candidate.kind === 'error') return
     if (candidate.kind === 'command') {
+      if (candidate.takesArg === false) {
+        const ctx = { destination: open.destination, mode: open.mode }
+        const line = candidate.value
+        end()
+        commands.run(line, null, ctx)
+        return
+      }
       const line = `${candidate.value} `
       open.field.value = line
       try {

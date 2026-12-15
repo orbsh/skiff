@@ -884,6 +884,10 @@ impl SkiffStore {
         let mut p = p;
         p.closed_at = ts;
         self.pages.put(page, &p)?;
+        // Closing is a deliberate act: the row is read (unless pinned, which keeps its mark).
+        // `mark_done` writes the page state and touches the row, so the console's delta carries both
+        // the closed flag and the read mark in the same frame.
+        self.mark_done(page.id, ts)?;
         self.touch_page(page.id);
         self.emit_page_event(
             "mudra:page_close",

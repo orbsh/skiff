@@ -1402,12 +1402,17 @@ document.body.appendChild(el); el.select(); document.execCommand('copy'); el.rem
 /// the session there; a page that went down with its window was open until the end.
 fn close(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    let Some(strip) = strip_of(&browser) else {
+    close_browser(&browser)
+}
+
+/// Close the page this browser shows — shared by `z` and the omnibar's `:q` command.
+fn close_browser(browser: &Browser) -> bool {
+    let Some(strip) = strip_of(browser) else {
         return false;
     };
-    // The console is the window's floor: it never closes, so `z` on it does nothing. The console
-    // never exits through `z`; the window is closed through the window manager. Every other tab
-    // closes tab by tab, and a main window stays with its console; only a window with no console
+    // The console is the window's floor: it never closes, so `z` / `:q` on it does nothing. The
+    // console never exits through `z`; the window is closed through the window manager. Every other
+    // tab closes tab by tab, and a main window stays with its console; only a window with no console
     // (a swarm one-page window) goes with its last page.
     if strip.on_console() {
         return false;
@@ -1419,6 +1424,12 @@ fn close(browser: Option<&mut Browser>) -> bool {
     // honest post-condition (the tab is gone), not whatever the return code happens to say.
     let _ = browser.host().map(|h| h.try_close_browser());
     !strip.tabs.borrow().iter().any(|tab| tab.holds(id))
+}
+
+/// `/close_self`: the omnibar's `q` command (same act as `z`).
+pub fn close_self(browser: Option<&Browser>) -> String {
+    let ok = browser.is_some_and(close_browser);
+    json!({ "ok": ok, "closed": ok }).to_string()
 }
 
 /// Whether closing a tab takes its window with it: only when the strip has no tabs left.

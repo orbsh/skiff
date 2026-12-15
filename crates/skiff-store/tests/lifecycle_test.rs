@@ -859,6 +859,10 @@ fn every_page_and_tag_write_records_the_ids_it_touched() {
 
     s.close_page(&pk, 3000).unwrap();
     assert!(s.take_touched().pages.contains(&pk.id), "close touches");
+    assert!(
+        s.page_state(pk.id).unwrap().done != 0,
+        "an explicit close marks the page read"
+    );
     s.delete_page(&pk, 4000).unwrap();
     assert!(s.take_touched().pages.contains(&pk.id), "delete touches");
 

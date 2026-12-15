@@ -183,6 +183,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::set_sections(browser, sections, view);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // The omnibar's `q` command: close the page that asked (the same act as `z`).
+        "/close_self" => Some(crate::app::close_self(browser)),
         // The omnibar's `console ` command: read the console's published surfaces and switch its view.
         "/console_sections" => Some(crate::app::console_sections(browser)),
         "/console_view" => {

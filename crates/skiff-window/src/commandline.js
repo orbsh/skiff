@@ -72,6 +72,7 @@
         desc: command.desc,
         value: command.name,
         kind: 'command',
+        takesArg: command.takesArg,
       }))
   }
 

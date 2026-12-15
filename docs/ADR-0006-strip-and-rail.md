@@ -190,7 +190,8 @@ The omnibar is a command line, not an address box with extra keys. Its engine is
 placeholder "…"; destination "tab" } }` adds URL-template commands through the same call.
 
 Every way in is the same line with a different prefill: `o`/`a` → `open `, `O`/`A` → `new `,
-`Alt+o` → `new ` (new window), `Alt+q` → `console `, `:` → blank command line. `open ` and `new `
+`Alt+o` → `new ` (new window), `Alt+q` → `console `, `:` → blank command line. `:q` closes the
+page that asked (the same act as `z`, refused on the console). `open ` and `new `
 share the address completer (typed address/search row, live pages, ranked history), with placeholder
 and destination derived from the command and invocation; `console ` lists the console's published
 surfaces in their fixed order, never ranked. Enter on a command-name row fills `name ` rather than
