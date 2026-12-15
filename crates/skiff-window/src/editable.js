@@ -1,0 +1,103 @@
+// Whether the focused element takes text, reported to the browser process (`ipc.rs`, `/editable`).
+//
+// The window cannot see a renderer's focus, and a pre-key event cannot wait for an answer — so the
+// answer has to be *here* before the key arrives. The page therefore reports every change instead of
+// answering a question: bare `s`, `d`, `z` are the page's while a caret is in a field, and the whole
+// judgement of "is this a field" lives in one function below.
+(() => {
+  if (window.__skiff_editable_report) return
+
+  // The input types with a caret. A checkbox is a form control with none, and `d` next to one is a
+  // scroll rather than a letter.
+  const TEXTUAL = new Set([
+    'text',
+    'search',
+    'url',
+    'tel',
+    'email',
+    'password',
+    'number',
+    'date',
+    'datetime-local',
+    'month',
+    'week',
+    'time',
+  ])
+
+  /** An element that a key would type into. */
+  function takes_text(el) {
+    if (!el || !el.tagName) return false
+    if (el.disabled === true || el.readOnly === true) return false
+    if (el.tagName === 'TEXTAREA') return true
+    if (el.tagName === 'INPUT') return TEXTUAL.has(String(el.type || 'text').toLowerCase())
+    // A caret anywhere inside a `contenteditable` host is the host's caret.
+    return el.isContentEditable === true
+  }
+
+  /** The focused element, through shadow roots and same-origin frames. A frame we cannot read answers
+   * `true` — its field still has the keys and cannot say so from here — and a closed shadow root is
+   * invisible even here, so its host answers for it. */
+  function editable() {
+    if (document.designMode === 'on') return true
+    let el = document.activeElement
+    while (el) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) {
+        el = el.shadowRoot.activeElement
+        continue
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inside = null
+        try {
+          inside = el.contentDocument ? el.contentDocument.activeElement : null
+        } catch (error) {
+          // Cross-origin: the document is not ours to read, and the keys reach it all the same.
+          inside = null
+        }
+        if (!inside) return true
+        el = inside
+        continue
+      }
+      break
+    }
+    return takes_text(el)
+  }
+
+  let last = false
+  let sent = false
+
+  /** One report per change: a page that types is a page that must not send on every keypress. */
+  function send(value) {
+    if (sent && value === last) return
+    last = value
+    sent = true
+    if (window.__skiff_invoke) {
+      window.__skiff_invoke(0, JSON.stringify({ verb: '/editable', value }))
+    }
+  }
+
+  function report() {
+    send(editable())
+  }
+
+  // `focusin`/`focusout` bubble, unlike `focus`/`blur`, so one listener each covers the page. The
+  // `focusout` one is deferred a task: at that moment the old element is still the active one.
+  document.addEventListener('focusin', report, true)
+  document.addEventListener('focusout', () => setTimeout(report, 0), true)
+
+  // A page that makes the focused control read-only, or drops `contenteditable`, changes the answer
+  // with no focus event at all. Every such attribute anywhere is one compare against the last report.
+  new MutationObserver(report).observe(document, {
+    attributes: true,
+    attributeFilter: ['contenteditable', 'disabled', 'readonly', 'type'],
+    subtree: true,
+  })
+
+  // A page that is not on screen has no caret to protect, and no `focusout` says so — a tab switch
+  // would otherwise leave `true` behind for the next page the window shows.
+  window.addEventListener('blur', () => send(false))
+  document.addEventListener('visibilitychange', () => (document.hidden ? send(false) : report()))
+
+  // Installed means "nothing is focused yet": a fresh document must clear what the last one left.
+  report()
+  window.__skiff_editable_report = true
+})()
