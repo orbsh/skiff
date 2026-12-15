@@ -161,7 +161,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `Alt+q` | the console's own surfaces, listed: arrows/`Tab` move, `Enter` switches, `Esc` closes (`Alt+1..7` still pick one directly) |
 | `Alt+k` / `Alt+j` | next / previous tab, wrapping |
 | `x` / `c` | the same walk under mudra's names: previous / next tab |
-| `z` | close this page; only the last page in a window takes the window with it |
+| `z` | close this page; on the console (the main window's floor) it closes the window |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |
 | `j` / `k` | one line down / up |
