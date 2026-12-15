@@ -69,11 +69,22 @@ pub const EDITABLE: &str = include_str!("editable.js");
 pub const MENU: &str = include_str!("menu.js");
 
 /// Delivery for every answer the page's verbs produce: one arrival, any number of listeners.
+///
+/// **Ids are allocated here, page-wide, and that is the channel's invariant.** An answer is matched to
+/// its request by the id alone, and a page holds several consumers (the console, the rail, the gutter's
+/// two numbers, the hints, the omnibar, the export) that all hear every arrival. A consumer that counts
+/// from 1 of its own therefore hands its answer to whichever consumer asked first with the same number:
+/// measured on `skiff://panel/`, the console's `/ctx_pages` was settled by the rail's `/rail_state`
+/// (217 bytes of geometry instead of 132 rows) and the index drew an empty list while the daemon
+/// answered every verb. `0` means "no answer wanted" — the fire-and-forget sends — so nothing ever
+/// waits on it.
 pub const CHANNEL: &str = r#"
 (() => {
   if (window.__skiff_on_answer) return
   const listeners = []
+  let ids = 0
   window.__skiff_on_answer = (listener) => { listeners.push(listener) }
+  window.__skiff_id = () => ++ids
   window.__skiff_resolve = (id, payload) => {
     for (const listener of listeners) {
       try { listener(id, payload) } catch (e) { /* one consumer's bug is not another's */ }

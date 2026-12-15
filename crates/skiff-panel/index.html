@@ -14,7 +14,6 @@
     <script>
       (() => {
         const pending = new Map()
-        let seq = 0
         // The channel's registry: the renderer installs `__skiff_on_answer`, and registering leaves
         // the other consumers in this page (the rail) their own answers.
         window.__skiff_on_answer((id, payload) => {
@@ -29,7 +28,10 @@
               reject(new Error('skiff bridge missing (not running inside skiffd?)'))
               return
             }
-            const id = ++seq
+            // The id comes from the page's one allocator, never from a counter kept here: the rail,
+            // the gutter and the hints all hear this answer, and one of them counting from 1 of its
+            // own settled this page's `/ctx_pages` with its own `/rail_state`.
+            const id = window.__skiff_id()
             pending.set(id, resolve)
             window.__skiff_invoke(id, request)
           })

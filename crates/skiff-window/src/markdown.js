@@ -309,7 +309,7 @@
   // One question to the daemon, then convert. The page cannot read the store; the store cannot see the DOM.
   function askDaemon(verb, extra) {
     if (!window.__skiff_invoke || !window.__skiff_on_answer) return Promise.resolve(null)
-    const id = 990102
+    const id = window.__skiff_id ? window.__skiff_id() : 0
     return new Promise((resolve) => {
       let settled = false
       window.__skiff_on_answer((answerId, answer) => {
@@ -335,7 +335,7 @@
     const got = pageAsMarkdown()
     if (!got.markdown.trim()) return { ok: false, err: 'nothing to export' }
     if (!window.__skiff_invoke || !window.__skiff_on_answer) return { ok: false, err: 'no channel' }
-    const id = 990101
+    const id = window.__skiff_id ? window.__skiff_id() : 0
     const answer = await new Promise((resolve) => {
       window.__skiff_on_answer((answerId, payload) => {
         if (answerId === id) resolve(payload)
@@ -371,7 +371,7 @@
     if (!got.markdown.trim()) return 'empty'
     if (!window.__skiff_invoke) return 'no-channel'
     window.__skiff_invoke(
-      990103,
+      window.__skiff_id ? window.__skiff_id() : 0,
       JSON.stringify({
         verb: '/export_md',
         url: location.href,

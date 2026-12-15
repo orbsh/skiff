@@ -32,7 +32,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 4, length: 120, corner: 'round' }
+  const cfg = { width: 4, inset: 0, length: 120, corner: 'round' }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -47,10 +47,10 @@
   // already logical, so nothing here divides anything.
   const css = (n) => n
 
-  let seq = 0
   const pending = new Map()
   // Answers arrive through the channel's registry (see ipc.rs): the console parks promises of its own
-  // and so does the rail, and neither owns the channel.
+  // and so does the rail, and neither owns the channel — nor its id counter. A consumer that counted
+  // from 1 of its own settled the console's `/ctx_pages` with this one's `/rail_state`.
   if (window.__skiff_on_answer) {
     window.__skiff_on_answer((id, answer) => {
       const settle = pending.get(id)
@@ -65,7 +65,7 @@
         resolve(null)
         return
       }
-      const id = ++seq
+      const id = window.__skiff_id()
       pending.set(id, resolve)
       window.__skiff_invoke(id, JSON.stringify(request))
     })

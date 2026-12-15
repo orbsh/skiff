@@ -38,7 +38,6 @@
 
   // ---- the browser channel ----
   const waiting = new Map()
-  let seq = 0
   if (window.__skiff_on_answer) {
     window.__skiff_on_answer((id, payload) => {
       const answer = waiting.get(id)
@@ -52,7 +51,8 @@
   function ask(verb, body, budget = 1500) {
     return new Promise((resolve) => {
       if (!window.__skiff_invoke) return resolve(null)
-      const id = ++seq
+      // The page's one id source (ipc.rs's channel): the console and the rail hear this answer too.
+      const id = window.__skiff_id()
       waiting.set(id, resolve)
       window.__skiff_invoke(id, JSON.stringify({ verb, ...body }))
       setTimeout(() => {
