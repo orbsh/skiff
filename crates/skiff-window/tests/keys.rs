@@ -140,13 +140,10 @@ fn z_closes_and_mudras_other_page_keys_are_named() {
 }
 
 #[test]
-fn z_closes_a_tab_and_only_the_last_tab_takes_its_window() {
-    assert!(closes_window(1), "a one-tab window closes with its tab");
+fn z_closes_a_tab_and_only_an_empty_strip_takes_its_window() {
+    assert!(closes_window(0), "a window with no tabs left closes with its last tab");
+    assert!(!closes_window(1), "a nest keeps its console after its last page");
     assert!(!closes_window(2), "a two-tab window loses a tab and survives");
-    assert!(!closes_window(3));
-    // A strip with nothing in it is not a window worth keeping: it cannot be read, and the process would
-    // hold a window no key could reach.
-    assert!(closes_window(0));
 }
 
 #[test]

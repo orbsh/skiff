@@ -500,10 +500,6 @@ impl Strip {
         self.show(next);
     }
 
-    fn count(&self) -> usize {
-        self.tabs.borrow().len()
-    }
-
     /// Whether the tab on screen is the console — the one page that is never closed and never
     /// navigated away from (ADR-0006).
     fn on_console(&self) -> bool {
@@ -1394,14 +1390,11 @@ document.body.appendChild(el); el.select(); document.execCommand('copy'); el.rem
 
 /// `z`: close the tab you are looking at — not the window you are looking at it in.
 ///
-/// The window closes with its last tab (ADR-0006), so one key is enough for both shapes and a page never
-/// costs a window's worth of pages. Which of the two this is, is [`closes_window`].
-///
-/// The tab itself leaves the strip in the life-span handler's `on_before_close`, which is the one place
-/// that sees every way a browser can go (this key, a navigation into a download, the window being
-/// destroyed). What is left for here is the decision *and* the one fact the strip cannot see: a page the
-/// reader closed is a page the session no longer holds, while a page that went down with its window was
-/// open until the end.
+/// The window closes when no tab is left (ADR-0006), so one key is enough for both shapes and a page
+/// never costs a window's worth of pages. The tab itself is removed in the life-span handler's
+/// `do_close` (CEF's Alloy close callback; returning false there would make CEF forward the close to
+/// the top-level window and kill the whole strip). A page the reader closed is also forgotten from
+/// the session there; a page that went down with its window was open until the end.
 fn close(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
     let Some(strip) = strip_of(&browser) else {
@@ -1414,34 +1407,21 @@ fn close(browser: Option<&mut Browser>) -> bool {
     if strip.on_console() {
         return false;
     }
-    let last = closes_window(strip.count());
+    let id = browser.identifier();
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
     // when the tab actually did, or `z` would take a window and leave the page it could not close.
-    let closed = browser.host().map(|h| h.try_close_browser()).unwrap_or(0) != 0;
-    if closed && !last {
-        // A page the reader closed while the window stayed is a page the session no longer holds: `z`
-        // says "done with this one". The last tab is not that — it takes the window with it, which is how
-        // the reader quits, and quitting is not a verdict on the page that was on screen. So the session
-        // keeps it, and that is what the next start brings back.
-        //
-        // After the close was accepted, before the tab leaves (that report is posted, so the pane is
-        // still in the strip and still names its row).
-        forget_page(&browser);
-    }
-    if last && closed
-        && let Some(window) = strip.window.borrow().as_ref()
-    {
-        window.close();
-    }
-    closed
+    // Our Alloy `do_close` detaches the browser and removes its tab synchronously; `closed` is the
+    // honest post-condition (the tab is gone), not whatever the return code happens to say.
+    let _ = browser.host().map(|h| h.try_close_browser());
+    !strip.tabs.borrow().iter().any(|tab| tab.holds(id))
 }
 
-/// Whether closing a tab takes its window with it: only when it is the window's last one.
+/// Whether closing a tab takes its window with it: only when the strip has no tabs left.
 ///
-/// Pure because it is the whole of the rule, and the rule is what was wrong: a window holding two tabs
-/// must lose one and survive.
-pub fn closes_window(tabs: usize) -> bool {
-    tabs <= 1
+/// `remaining` is the count after the close. A nest always keeps its console (which cannot be closed),
+/// so it never reaches zero; a swarm window's one page is its last tab and does.
+pub fn closes_window(remaining: usize) -> bool {
+    remaining == 0
 }
 
 /// Whether the tab at `url` may be closed at all. The console may not: it is the window's floor —
@@ -1611,6 +1591,72 @@ wrap_load_handler! {
     }
 }
 
+/// Remove a browser's pane (or whole tab) from its strip and show the neighbour.
+///
+/// Split out of `on_before_close` because a tab close is initiated by `do_close` (return 1, detach the
+/// view, complete the teardown) while a window close reaches `on_before_close` with the tab still there.
+fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
+    let mut tabs = strip.tabs.borrow_mut();
+    let index = tabs.iter().position(|tab| tab.holds(id))?;
+    if tabs[index].panes.len() > 1 {
+        let pane = tabs[index].panes.iter().position(|p| p.has(id))?;
+        let gone = tabs[index].panes[pane].page_id.get();
+        let removed = tabs[index].panes.remove(pane);
+        let last = tabs[index].panes.len().saturating_sub(1);
+        tabs[index].focused.set(tabs[index].focused.get().min(last));
+        let now = tabs[index].pane().page_id.get();
+        let on_active_tab = index == strip.active.get();
+        drop(tabs);
+        drop(removed);
+        if on_active_tab && active_page_is(gone) {
+            set_active_page(now);
+        }
+        strip.layout();
+        strip.notify();
+        strip.publish();
+        return Some(gone);
+    }
+    let gone = tabs[index].pane().page_id.get();
+    let removed = tabs.remove(index);
+    let active = strip.active.get();
+    let next = if index <= active && active > 0 { active - 1 } else { active };
+    let next = next.min(tabs.len().saturating_sub(1));
+    let remaining = tabs.len();
+    let window = strip.window.borrow().is_some();
+    strip.active.set(next);
+    drop(tabs);
+    // Dropping the Tab drops its BrowserView; CEF may call back into the strip synchronously, so
+    // the RefCell borrow must be gone first.
+    drop(removed);
+    if index == active && active_page_is(gone) {
+        set_active_page(0);
+    }
+    if remaining > 0 && window {
+        strip.show(next);
+    }
+    strip.publish();
+    Some(gone)
+}
+
+// Close a window whose last tab has just been removed; deferred so CEF finishes the browser close
+// callback first (calling Window::close inside DoClose is ignored/canceled by CEF).
+wrap_task! {
+    struct CloseEmptyWindow {
+        strip: Rc<Strip>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if !self.strip.tabs.borrow().is_empty() {
+                return;
+            }
+            if let Some(window) = self.strip.window.borrow().as_ref() {
+                window.close();
+            }
+        }
+    }
+}
+
 wrap_life_span_handler! {
     struct Life {
         // Where this browser's id is written, for the strip that holds it. See `Pane::id`.
@@ -1625,6 +1671,48 @@ wrap_life_span_handler! {
             if let Some(browser) = browser.as_ref() {
                 self.id.set(browser.identifier());
             }
+        }
+
+        fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
+            // Alloy's default returns false, which makes CEF forward the close to the top-level
+            // window: closing one tab's browser closed the whole window. A tab is not a window:
+            // detach its BrowserView from the window, remove the tab from the strip (dropping the
+            // view so CEF can finish the browser teardown), report `/page_close`, and return true.
+            // The software `z`/last-tab logic in `close()` still decides when the window goes.
+            if let Some(browser) = browser {
+                let id = browser.identifier();
+                if let Some(strip) = strip_of(browser) {
+                    let view = strip
+                        .tabs
+                        .borrow()
+                        .iter()
+                        .flat_map(|tab| tab.panes.iter())
+                        .find(|pane| pane.has(id))
+                        .map(|pane| View::from(&pane.view));
+                    if let Some(mut view) = view
+                        && let Some(window) = strip.window.borrow().as_ref()
+                    {
+                        window.remove_child_view(Some(&mut view));
+                    }
+                    let page_id = remove_tab(&strip, id).unwrap_or(0);
+                    // A page the reader closed while the window stayed is a page the session no
+                    // longer holds: `z` says "done with this one". The last tab (a swarm window)
+                    // takes the window with it — close it on the next UI turn, after CEF has
+                    // finished this close callback, and keep the row in the session.
+                    if closes_window(strip.tabs.borrow().len()) {
+                        let mut task = CloseEmptyWindow::new(Rc::clone(&strip));
+                        post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+                    } else {
+                        forget_held(page_id);
+                    }
+                    report(browser, "/page_close", |body| {
+                        if page_id != 0 {
+                            body.insert("page_id".into(), json!(page_id));
+                        }
+                    });
+                }
+            }
+            1
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
@@ -1642,60 +1730,11 @@ wrap_life_span_handler! {
                     body.insert("page_id".into(), json!(page_id));
                 }
             });
-            // The tab leaves the strip here rather than in `close`: a page can also go away by
-            // navigating to a download, or by the window being destroyed, and the strip has to agree
-            // with what exists either way.
+            // A tab closed by `do_close` is already gone; a window closing reaches here with the
+            // tab still in the strip and removes it here (a page can also go away by navigating to
+            // a download, or by the window being destroyed, and the strip agrees either way).
             if let Some(strip) = strip_of(&browser) {
-                let id = browser.identifier();
-                strip.notify();
-                let mut tabs = strip.tabs.borrow_mut();
-                // `strip_of` found this strip through `holds(id)`, so the tab is here.
-                let Some(index) = tabs.iter().position(|tab| tab.holds(id)) else {
-                    return;
-                };
-                if tabs[index].panes.len() > 1 {
-                    // One pane of a tiled tab closed: the tab keeps the rest and re-divides.
-                    let tab = &mut tabs[index];
-                    let mut gone = 0;
-                    if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
-                        gone = tab.panes[pane].page_id.get();
-                        tab.panes.remove(pane);
-                        let last = tab.panes.len().saturating_sub(1);
-                        tab.focused.set(tab.focused.get().min(last));
-                    }
-                    let now = tab.pane().page_id.get();
-                    let on_active_tab = index == strip.active.get();
-                    drop(tabs);
-                    if on_active_tab && active_page_is(gone) {
-                        set_active_page(now);
-                    }
-                    strip.layout();
-                    strip.notify();
-                    strip.publish();
-                    return;
-                }
-                let gone = tabs[index].pane().page_id.get();
-                tabs.remove(index);
-                let active = strip.active.get();
-                let next = if index <= active && active > 0 { active - 1 } else { active };
-                let next = next.min(tabs.len().saturating_sub(1));
-                let remaining = tabs.len();
-                let window = strip.window.borrow().is_some();
-                strip.active.set(next);
-                drop(tabs);
-                // The page that just went away was the one the index marked: either the neighbour
-                // takes the mark (show reports it below) or nothing does.
-                if index == active && active_page_is(gone) {
-                    set_active_page(0);
-                }
-                // The tab that stays takes the screen here, because nothing else will: the last `show`
-                // left every surviving view hidden, and `z` on the visible tab of a two-tab window left a
-                // live window drawing nothing. Not while the window is going — a window being destroyed
-                // has cleared its own slot, and its views are leaving with it.
-                if remaining > 0 && window {
-                    strip.show(next);
-                }
-                strip.publish();
+                remove_tab(&strip, browser.identifier());
             }
         }
     }
@@ -2086,19 +2125,6 @@ fn forget_held(page: u64) {
 }
 
 /// The tab holding `browser` is being closed by `z`: take its row out of the session.
-fn forget_page(browser: &Browser) {
-    let id = browser.identifier();
-    let Some(strip) = strip_of(browser) else { return };
-    let page = {
-        let tabs = strip.tabs.borrow();
-        tabs.iter()
-            .flat_map(|tab| tab.panes.iter())
-            .find(|pane| pane.has(id))
-            .map(|pane| pane.page_id.get())
-            .unwrap_or(0)
-    };
-    forget_held(page);
-}
 
 /// Tell the daemon what this process holds. Nothing here touches the store: the daemon is the writer, and
 /// it already has a socket open to every window (ADR-0002).
