@@ -174,7 +174,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
     Ok(())
 }
 
-mod app;
+pub mod app;
 mod batch;
 mod collect;
 mod ipc;

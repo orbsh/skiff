@@ -134,7 +134,7 @@ console therefore rides on `Alt`:
 
 | key | meaning |
 | --- | --- |
-| `Alt+c` | the console's tab — focus it, or open it in this window |
+| `Alt+q` | the console's tab — focus it, or open it in this window |
 | `Alt+k` / `Alt+j` | next / previous tab, wrapping |
 | `z` | close this tab; the last tab closes the window |
 

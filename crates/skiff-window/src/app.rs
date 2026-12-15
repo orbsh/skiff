@@ -51,7 +51,7 @@ type WindowSlot = Rc<RefCell<Option<Window>>>;
 
 thread_local! {
     /// Every strip in this process. A keypress arrives with a browser, and the browser finds its strip
-    /// here — which is also how `Alt+c` knows which window to put the console in.
+    /// here — which is also how `Alt+q` knows which window to put the console in.
     static STRIPS: RefCell<Vec<Rc<Strip>>> = const { RefCell::new(Vec::new()) };
 
     /// The colour each page says it is, by browser id. The rail reads it; the page writes it (the
@@ -321,7 +321,7 @@ impl Strip {
         Some(index)
     }
 
-    /// The console's tab, made if this strip has none. `Alt+c` is the reason it exists as a function:
+    /// The console's tab, made if this strip has none. `Alt+q` is the reason it exists as a function:
     /// the console is not a special window, so finding it is a tab lookup.
     fn console(&self) {
         if let Some(index) = self
@@ -435,34 +435,61 @@ wrap_keyboard_handler! {
             if SESSION_OPEN.load(Ordering::Relaxed) {
                 return 0;
             }
-            let key = event.character as u8;
-            // Two families, three destinations (ADR-0006). `s` follows a link you can see, `o` opens
-            // one you can name. Shift puts it in a new tab of this window, Alt in a window of its own —
-            // which is what makes swarm mode a modifier rather than a mode switch.
-            match key {
-                b'c' if alt => i32::from(console(browser)),
-                b'k' if alt => i32::from(step_tab(browser, 1)),
-                b'j' if alt => i32::from(step_tab(browser, -1)),
-                b'S' => i32::from(session(browser, session::HINT_TAB)),
-                b's' if alt => i32::from(session(browser, session::HINT_WINDOW)),
-                b'O' => i32::from(session(browser, session::OMNIBAR_TAB)),
-                b'o' if alt => i32::from(session(browser, session::OMNIBAR_WINDOW)),
-                // `t` (tile beside this page) is deliberately unbound: the pane split is wired but the
-                // geometry is not (ADR-0009), and a key that opens a page nobody can see is worse than a
-                // key that does nothing.
-                b's' => i32::from(session(browser, session::HINT)),
-                b'o' => i32::from(session(browser, session::OMNIBAR)),
-                b'z' => i32::from(close(browser)),
-                b'e' => i32::from(scroll(browser, -SCROLL)),
-                b'd' => i32::from(scroll(browser, SCROLL)),
-                _ => 0,
-            }
+            let Some(action) = shortcut(event.character as u8, alt) else {
+                return 0;
+            };
+            let hit = match action {
+                Action::Console => console(browser),
+                Action::StepTab(by) => step_tab(browser, by),
+                Action::Session(call) => session(browser, call),
+                Action::Close => close(browser),
+                Action::Scroll(by) => scroll(browser, by),
+            };
+            i32::from(hit)
         }
     }
 }
 
+/// What a keypress asks for, before anything has a browser to ask it of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Console,
+    StepTab(isize),
+    Session(&'static str),
+    Close,
+    Scroll(i32),
+}
+
+/// The key table (ADR-0006). Pure on purpose: the interesting part is *which* key does what, and that
+/// is worth a test that needs no window.
+///
+/// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
+/// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
+/// modifier rather than a mode switch. `Alt+q` is the index page: a tab like any other, since the
+/// console is also just a page (ADR-0006).
+pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
+    Some(match (key, alt) {
+        (b'q', true) => Action::Console,
+        (b'k', true) => Action::StepTab(1),
+        (b'j', true) => Action::StepTab(-1),
+        (b'S', _) => Action::Session(session::HINT_TAB),
+        (b's', true) => Action::Session(session::HINT_WINDOW),
+        (b'O', _) => Action::Session(session::OMNIBAR_TAB),
+        (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
+        // `t` (tile beside this page) is deliberately unbound: the pane split is wired but the geometry
+        // is not (ADR-0009), and a key that opens a page nobody can see is worse than a key that does
+        // nothing.
+        (b's', false) => Action::Session(session::HINT),
+        (b'o', false) => Action::Session(session::OMNIBAR),
+        (b'z', false) => Action::Close,
+        (b'e', false) => Action::Scroll(-SCROLL),
+        (b'd', false) => Action::Scroll(SCROLL),
+        _ => return None,
+    })
+}
+
 /// The three places a page session can send what it found, plus the two in-place ones.
-mod session {
+pub mod session {
     pub const HINT: &str = "window.__skiff_hint && window.__skiff_hint(\"here\")";
     pub const HINT_TAB: &str = "window.__skiff_hint && window.__skiff_hint(\"tab\")";
     pub const HINT_WINDOW: &str = "window.__skiff_hint && window.__skiff_hint(\"window\")";
