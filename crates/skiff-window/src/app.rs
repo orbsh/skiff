@@ -58,6 +58,12 @@ static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 /// focus, and a pre-key event has no time to ask.
 static EDITABLE: AtomicBool = AtomicBool::new(false);
 
+// Effective keymap overrides from config `keybindings`, installed at browser start and on every
+// `/config_changed` push. `None` means "not installed yet": the pure default table answers.
+thread_local! {
+    static KEYMAP: RefCell<Option<Vec<((u8, bool), &'static str)>>> = const { RefCell::new(None) };
+}
+
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
@@ -68,6 +74,7 @@ const CHROME_POKE: &str =
      window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
      window.__skiff_hint_poke && window.__skiff_hint_poke(); \
      window.__skiff_omnibar_poke && window.__skiff_omnibar_poke(); \
+     window.__skiff_help_poke && window.__skiff_help_poke(); \
      window.__skiff_statusbar_poke && window.__skiff_statusbar_poke()";
 
 /// The console must not open with its filter box holding the keyboard: switching to a tab makes CEF
@@ -162,6 +169,10 @@ struct Pane {
     /// The title the page last announced. The rail shows it on hover, and asking the browser for it
     /// would be a round trip into a renderer for a string we were already told.
     title: RefCell<String>,
+    /// The address whose load failed, while the pane is showing our error page. `reload` re-navigates
+    /// to this instead of reloading the `data:` error document, and a successful other navigation
+    /// clears it.
+    failed_url: RefCell<Option<String>>,
     /// The store row this browser is showing, learned from the `/page_open` this window reported (0
     /// until the report lands). It is what the daemon names a page by, so the window must know it in
     /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
@@ -185,6 +196,7 @@ impl Pane {
             view,
             url: url.to_string(),
             title: RefCell::new(String::new()),
+            failed_url: RefCell::new(None),
             page_id: Cell::new(0),
             id,
         }
@@ -838,7 +850,7 @@ wrap_keyboard_handler! {
             {
                 return i32::from(yank_now(browser, what));
             }
-            let Some(action) = take(key, alt, claimed, typing) else {
+            let Some(action) = live_action(key, alt, claimed, typing) else {
                 return 0;
             };
             let hit = match action {
@@ -856,6 +868,7 @@ wrap_keyboard_handler! {
                     YANK_AT.with(|at| at.set(Some(std::time::Instant::now())));
                     true
                 }
+                Action::Help => help(browser),
             };
             i32::from(hit)
         }
@@ -880,6 +893,8 @@ pub enum Action {
     Export,
     /// `y`: the first key of a two-key sequence (`yy` address, `yt` title).
     Yank,
+    /// `?`: the keymap help overlay.
+    Help,
 }
 
 /// A scroll move, named the way the page understands it.
@@ -948,8 +963,10 @@ impl Move {
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
     Some(match (key, alt) {
         // The index, and the surfaces inside it.
-        (b'q', false) => Action::Console,
-        (b'q', true) => Action::ConsoleMenu,
+        // `q`/`a` swapped 2026-12-16: `a` toggles the index, `q` opens the omnibar (the `o` family's
+        // second name), with the modifier/uppercase forms moving with the letter.
+        (b'a', false) => Action::Console,
+        (b'a', true) => Action::ConsoleMenu,
         // The strip, by ADR-0006's keys and by mudra's walk. `j` is down/next, `k` is up/previous;
         // `x`/`c` is mudra's left-hand page walk (plain `w`/`r` stay history back/forward).
         (b'j', true) => Action::StepTab(1),
@@ -963,11 +980,10 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'S', false) => Action::Session(session::HINT_TAB),
         (b's', true) => Action::Session(session::HINT_WINDOW),
         (b'o', false) => Action::Session(session::OMNIBAR),
-        (b'O', false) => Action::Session(session::OMNIBAR_TAB),
         (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
-        // The address line's second pair of names: mudra's `a`/`A` were the same two verbs as `o`/`O`.
-        (b'a', false) => Action::Session(session::OMNIBAR),
-        (b'A', false) => Action::Session(session::OMNIBAR_TAB),
+        (b'q', false) => Action::Session(session::OMNIBAR),
+        (b'O', false) => Action::Session(session::OMNIBAR_TAB),
+        (b'Q', false) => Action::Session(session::OMNIBAR_TAB),
         // Moving in the page.
         (b'e', false) => Action::Scroll(Move::Half(-1)),
         (b'E', false) => Action::Scroll(Move::Page(-1)),
@@ -988,6 +1004,8 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'm', false) => Action::Export,
         (b'y', false) => Action::Yank,
         (b'z', false) => Action::Close,
+        // `?` is Shift+/ on a US layout; `event.character` carries the shifted glyph already.
+        (b'?', false) => Action::Help,
         _ => return None,
     })
 }
@@ -1002,6 +1020,72 @@ pub fn take(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action>
         return None;
     }
     shortcut(key, alt)
+}
+
+/// Install config `keybindings` overrides. Called before the message loop starts (from `/config`)
+/// and on every `/config_changed` push. An overridden action answers only its override keys; every
+/// other action keeps the defaults from `skiff-keys`.
+pub fn set_keybindings(config: &Value) {
+    let overrides = config
+        .get("keybindings")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let map = skiff_keys::effective_map(&overrides);
+    KEYMAP.with(|slot| *slot.borrow_mut() = Some(map));
+}
+
+/// The action name in `skiff-keys` spelled as the handler's `Action`.
+pub fn action_for_name(name: &str) -> Option<Action> {
+    Some(match name {
+        "index" => Action::Console,
+        "indexSurfaces" => Action::ConsoleMenu,
+        "command" => Action::Session(session::COMMAND),
+        "hint" => Action::Session(session::HINT),
+        "hintTab" => Action::Session(session::HINT_TAB),
+        "hintWindow" => Action::Session(session::HINT_WINDOW),
+        "omnibar" => Action::Session(session::OMNIBAR),
+        "omnibarTab" => Action::Session(session::OMNIBAR_TAB),
+        "omnibarWindow" => Action::Session(session::OMNIBAR_WINDOW),
+        "insert" => Action::Focus,
+        "help" => Action::Help,
+        "nextTab" => Action::StepTab(1),
+        "prevTab" => Action::StepTab(-1),
+        "halfUp" => Action::Scroll(Move::Half(-1)),
+        "pageUp" => Action::Scroll(Move::Page(-1)),
+        "halfDown" => Action::Scroll(Move::Half(1)),
+        "pageDown" => Action::Scroll(Move::Page(1)),
+        "lineUp" => Action::Scroll(Move::Line(-1)),
+        "lineDown" => Action::Scroll(Move::Line(1)),
+        "columnLeft" => Action::Scroll(Move::Column(-1)),
+        "columnRight" => Action::Scroll(Move::Column(1)),
+        "top" => Action::Scroll(Move::Top),
+        "bottom" => Action::Scroll(Move::Bottom),
+        "historyBack" => Action::History(-1),
+        "historyForward" => Action::History(1),
+        "reload" => Action::Reload,
+        "exportMd" => Action::Export,
+        "yank" => Action::Yank,
+        "close" => Action::Close,
+        _ => return None,
+    })
+}
+
+/// The handler's decision: claims gate it exactly like `take`, then the installed keymap (or the
+/// pure default table when no config has arrived yet) names the action.
+fn live_action(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action> {
+    if session || editable {
+        return None;
+    }
+    KEYMAP.with(|slot| {
+        let map = slot.borrow();
+        let Some(map) = map.as_ref() else {
+            return shortcut(key, alt);
+        };
+        map.iter()
+            .find(|((k, a), _)| *k == key && *a == alt)
+            .and_then(|(_, name)| action_for_name(name))
+    })
 }
 
 /// The second key of a `y` sequence: `yy` copies the page's address, `yt` its title.
@@ -1085,6 +1169,22 @@ pub mod session {
 /// `i`: the caret in the page's first field. Installed with `editable.js`, which owns the judgement of
 /// what a field is, so `i` cannot focus something `take()` would not yield to.
 const FOCUS_FIELD: &str = "window.__skiff_focus_field && window.__skiff_focus_field()";
+
+/// `?`: the page-side keymap overlay. Like hints, the session flag is held until the page's
+/// overlay says it closed (`/session_done`), so the keys it shows cannot scroll the page under it.
+const HELP_CALL: &str = "window.__skiff_help && window.__skiff_help()";
+
+fn help(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else {
+        return false;
+    };
+    let Some(frame) = browser.main_frame() else {
+        return false;
+    };
+    SESSION_OPEN.store(true, Ordering::Relaxed);
+    frame.execute_java_script(Some(&CefString::from(HELP_CALL)), None, 0);
+    true
+}
 
 /// How long a `y` waits for its second key, in milliseconds. `sequence { timeout }`'s default; the
 /// config reaches every window from the daemon, and a key sequence is the one thing that cannot wait
@@ -1360,13 +1460,14 @@ pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
 
 /// The page shown when a load fails, as a `data:` URL so it needs no scheme handler yet.
 fn error_page(failed: &str, text: &str, code: Errorcode) -> String {
+    let hints = error_hints();
     let html = format!(
         "<!doctype html><meta charset=utf-8><title>{text}</title>\
          <body style=\"background:#101418;color:#e8eef6;font:16px sans-serif;padding:48px\">\
          <h1 style=\"font-size:28px;font-weight:600\">{text}</h1>\
          <p style=\"opacity:.75;word-break:break-all\">{failed}</p>\
          <p style=\"opacity:.5\">{code:?}</p>\
-         <p style=\"opacity:.5;margin-top:32px\">z closes this page</p></body>",
+         {hints}</body>",
         text = escape(text),
         failed = escape(failed),
     );
@@ -1380,6 +1481,96 @@ fn error_page(failed: &str, text: &str, code: Errorcode) -> String {
         }
     }
     url
+}
+
+/// The action hints the error page prints, with the keys currently bound to reload and close.
+fn error_hints() -> String {
+    let reload = action_key_labels("reload").join(" / ");
+    let close = action_key_labels("close").join(" / ");
+    let mut hints = String::new();
+    if !reload.is_empty() {
+        hints.push_str(&format!(
+            "<p style=\"opacity:.5;margin-top:32px\">{}</p>",
+            escape(&format!("{reload} reloads this page"))
+        ));
+    }
+    if !close.is_empty() {
+        let margin = if reload.is_empty() { 32 } else { 8 };
+        hints.push_str(&format!(
+            "<p style=\"opacity:.5;margin-top:{margin}px\">{}</p>",
+            escape(&format!("{close} closes this page"))
+        ));
+    }
+    hints
+}
+
+/// The keys an action answers to right now: the installed keymap, or the defaults before `/config`
+/// arrives. The error page prints these, so a rebound reload/close shows its configured key.
+fn action_key_labels(action: &str) -> Vec<String> {
+    KEYMAP.with(|slot| {
+        let map = slot.borrow();
+        let Some(map) = map.as_ref() else {
+            return default_key_labels(action);
+        };
+        let keys: Vec<String> = map
+            .iter()
+            .filter(|(_, name)| *name == action)
+            .map(|((key, alt), _)| key_label(*key, *alt))
+            .collect();
+        if keys.is_empty() {
+            default_key_labels(action)
+        } else {
+            keys
+        }
+    })
+}
+
+fn default_key_labels(action: &str) -> Vec<String> {
+    skiff_keys::DEFAULTS
+        .iter()
+        .find(|b| b.action == action)
+        .map(|b| b.keys.iter().map(|k| (*k).to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn key_label(key: u8, alt: bool) -> String {
+    let mut label = String::new();
+    if alt {
+        label.push_str("Alt+");
+    }
+    match key {
+        b' ' => label.push_str("Space"),
+        _ if key.is_ascii_graphic() => label.push(key as char),
+        _ => label.push_str(&format!("#{key}")),
+    }
+    label
+}
+
+/// Remember which address failed so `f` can retry it rather than reloading the error document.
+fn remember_failed_url(browser: &Browser, failed: &str) {
+    let Some(strip) = strip_of(browser) else { return };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    if let Some(pane) = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id)) {
+        *pane.failed_url.borrow_mut() = Some(failed.to_string());
+    }
+}
+
+fn take_failed_url(browser: &Browser) -> Option<String> {
+    let strip = strip_of(browser)?;
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    let pane = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id))?;
+    pane.failed_url.borrow_mut().take()
+}
+
+fn clear_failed_url(browser: &Browser) {
+    let Some(strip) = strip_of(browser) else { return };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    if let Some(pane) = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id)) {
+        pane.failed_url.borrow_mut().take();
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -1416,9 +1607,16 @@ fn history(browser: Option<&mut Browser>, by: i32) -> bool {
 }
 
 /// `f`: reload the page you are looking at. `bypass_cache` stays off, as it does in every browser whose
-/// reload is not a developer tool.
+/// reload is not a developer tool. On our error page the browser is showing a `data:` document, so
+/// reload goes back to the address whose load failed instead of re-displaying the error.
 fn reload(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
+    if let Some(url) = take_failed_url(browser) {
+        let Some(frame) = browser.main_frame() else { return false };
+        let target = CefString::from(url.as_str());
+        frame.load_url(Some(&target));
+        return true;
+    }
     browser.reload();
     true
 }
@@ -1458,10 +1656,15 @@ fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
         Yank::Url => "location.href",
         Yank::Title => "document.title",
     };
+    let label = match what {
+        Yank::Url => "url",
+        Yank::Title => "title",
+    };
     let code = format!(
         "(() => {{ const el = document.createElement('textarea'); el.value = {value}; \
 el.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; \
-document.body.appendChild(el); el.select(); document.execCommand('copy'); el.remove() }})()"
+document.body.appendChild(el); el.select(); document.execCommand('copy'); el.remove(); \
+window.__skiff_message && window.__skiff_message('copied {label}: ' + {value}) }})()"
     );
     call(browser, &code)
 }
@@ -1591,6 +1794,11 @@ wrap_load_handler! {
                 return;
             }
             let url = crate::ipc::userfree_to_string(&frame.url());
+            // A real navigation means the pane is no longer showing an error page; keep no stale
+            // retry target. The error document is itself loaded as a `data:` page and must not clear it.
+            if !url.starts_with("data:text/html") {
+                clear_failed_url(&browser);
+            }
             // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
             // went to, and writing them into the store would put our own chrome in the archive.
             if url.starts_with("skiff://") {
@@ -1656,7 +1864,7 @@ wrap_load_handler! {
 
         fn on_load_error(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             error_code: Errorcode,
             error_text: Option<&CefString>,
@@ -1664,11 +1872,14 @@ wrap_load_handler! {
         ) {
             // mudra showed chromium's error page, which has no keyboard of its own. Here the error is
             // data, drawn in this window: the keyboard handler belongs to the window, not the page, so
-            // `z` keeps working on a page that failed to load.
+            // `z`/`f` keep working on a page that failed to load.
             let Some(frame) = frame else { return };
             let text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed = failed_url.map(CefString::to_string).unwrap_or_default();
             println!("load error {error_code:?} {text} — {failed}");
+            if let Some(browser) = browser {
+                remember_failed_url(browser, &failed);
+            }
             let page = CefString::from(error_page(&failed, &text, error_code).as_str());
             frame.load_url(Some(&page));
         }
@@ -2451,9 +2662,18 @@ pub fn delta(delta: Value) {
     all_panes(&script);
 }
 
+/// Show one transient message in every page's bottom-bar message slot (background capture events,
+/// daemon notices). The page-side bar owns the timeout and the message-over-hover priority.
+pub fn flash(text: &str) {
+    let quoted = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    let code = format!("window.__skiff_message && window.__skiff_message({quoted})");
+    all_panes(&code);
+}
+
 /// A config frame from the daemon: every console page applies the new values, and every page's
-/// chrome re-reads the numbers it draws (rail, scrollbar, hints, omnibar).
+/// chrome re-reads the numbers it draws (rail, scrollbar, hints, omnibar, keymap).
 pub fn config_changed(config: Value) {
+    set_keybindings(&config);
     let payload = config.to_string();
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
@@ -2736,5 +2956,26 @@ pub fn set_sections(browser: Option<&Browser>, sections: Vec<Value>, view: &str)
     });
     if let Some(strip) = strip_of(browser) {
         strip.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_hints_follow_the_installed_keymap() {
+        set_keybindings(&json!({}));
+        let html = error_hints();
+        assert!(html.contains("f reloads this page"), "{html}");
+        assert!(html.contains("z closes this page"), "{html}");
+
+        set_keybindings(&json!({ "keybindings": { "g": "reload", "x": "close" } }));
+        let html = error_hints();
+        assert!(html.contains("g reloads this page"), "{html}");
+        assert!(html.contains("x closes this page"), "{html}");
+        assert!(!html.contains("f reloads this page"), "{html}");
+        assert!(!html.contains("z closes this page"), "{html}");
+        set_keybindings(&json!({}));
     }
 }

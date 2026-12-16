@@ -327,13 +327,24 @@
     })
   }
 
+  function flash(text) {
+    if (window.__skiff_message) window.__skiff_message(text)
+  }
+
   async function exportMarkdown() {
     // The console is the UI, not a document.
-    if (location.protocol === 'skiff:') return { ok: false, err: 'the console page is not exported' }
+    if (location.protocol === 'skiff:') {
+      flash('the console page is not exported')
+      return { ok: false, err: 'the console page is not exported' }
+    }
+    flash('exporting markdown…')
     const rules = await askDaemon('/extract_for', { url: location.href })
     if (rules && rules.ok) absorb(rules.rules)
     const got = pageAsMarkdown()
-    if (!got.markdown.trim()) return { ok: false, err: 'nothing to export' }
+    if (!got.markdown.trim()) {
+      flash('nothing to export')
+      return { ok: false, err: 'nothing to export' }
+    }
     if (!window.__skiff_invoke || !window.__skiff_on_answer) return { ok: false, err: 'no channel' }
     const id = window.__skiff_id ? window.__skiff_id() : 0
     const answer = await new Promise((resolve) => {
@@ -352,7 +363,10 @@
         }),
       )
     })
-    return answer || { ok: false, err: 'no answer' }
+    const out = answer || { ok: false, err: 'no answer' }
+    if (out.ok === false) flash('export failed: ' + (out.err || 'no answer'))
+    else flash('saved → ' + (out.display || out.path || '?'))
+    return out
   }
 
   window.__skiff_export = exportMarkdown

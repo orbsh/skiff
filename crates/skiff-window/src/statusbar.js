@@ -18,11 +18,14 @@
     statusHeight: 16,
     statusFg: 'oklch(0.51 0 0)',
     statusBg: 'oklch(0 0 0 / 0.1)',
+    insertFg: 'auto',
+    insertBg: 'oklch(0.62 0.17 145 / 0.85)',
     statusBlur: 12,
     statusActions: true,
     cmdBg: 'oklch(0.956 0.055 96.2)',
     cmdFg: 'oklch(0.344 0.007 48.5)',
     cmdOpacity: 0.62,
+    consoleRowTagPath: false,
   }
 
   let cfg = { ...DEFAULTS }
@@ -42,6 +45,38 @@
   let hint = ''
   let link = ''
   let picker = null
+  let insertMode = window.__skiff_editable === true
+  let message = ''
+  let messageT = 0
+
+  // The middle slot is the one status line a page has: background notices and key results land here
+  // (mudra's `_flash`), with a timeout so the hover hint is readable again afterwards. Defined
+  // before the bar mounts so a message that arrives during boot is kept and painted once it does.
+  function flashMessage(text) {
+    const next = String(text == null ? '' : text).trim()
+    if (messageT) {
+      clearTimeout(messageT)
+      messageT = 0
+    }
+    message = next
+    if (next) {
+      messageT = setTimeout(() => {
+        messageT = 0
+        message = ''
+        paintMessage()
+      }, 2500)
+    }
+    paintMessage()
+  }
+  window.__skiff_message = flashMessage
+
+  function paintMode() {
+    if (bar) bar.dataset.mode = insertMode ? 'insert' : 'normal'
+  }
+  window.addEventListener('skiff-insert', (event) => {
+    insertMode = !!(event && event.detail)
+    paintMode()
+  })
 
   // ---- colours -------------------------------------------------------------
   // Same reasoning as mudra's bar: canvas gives the browser's own sRGB answer for oklch(), so a
@@ -96,6 +131,11 @@
     if (!rgb || Number.isNaN(n)) return color
     return `rgba(${rgb.join(',')},${Math.max(0, Math.min(1, n))})`
   }
+  // Same rule as the console (`http::wants_full_path`): true or the word "full" asks for the whole
+  // tag path; everything else is the leaf-only default.
+  function wantsFullPath(v) {
+    return v === true || (typeof v === 'string' && v.toLowerCase() === 'full')
+  }
 
   // ---- verbs ---------------------------------------------------------------
   const waiting = new Map()
@@ -130,12 +170,14 @@
     st.textContent = [
       ':root{',
       `--skiff-bar-bg:${cfg.statusBg};--skiff-bar-fg:${fgFor(cfg.statusBg, cfg.statusFg)};`,
+      `--skiff-insert-bg:${cfg.insertBg};--skiff-insert-fg:${fgFor(cfg.insertBg, cfg.insertFg)};`,
       `--skiff-h:${cfg.statusHeight}px;--skiff-font:${cfg.statusFont};`,
       `--skiff-blur:${cfg.statusBlur}px;`,
       `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};`,
       '}',
       '#skiff-bar{background:var(--skiff-bar-bg);color:var(--skiff-bar-fg);',
       'height:var(--skiff-h);font:var(--skiff-font);}',
+      '#skiff-bar[data-mode="insert"]{background:var(--skiff-insert-bg);color:var(--skiff-insert-fg);}',
       '#skiff-bar[data-frost="on"]{backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);',
       '-webkit-backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);}',
     ].join('')
@@ -173,7 +215,7 @@
     tagsNode.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto;max-width:30%;overflow:hidden;pointer-events:auto;margin-left:auto'
     const left = document.createElement('span')
     left.id = 'skiff-bar-left'
-    left.style.cssText = 'display:flex;align-items:center;gap:9px;flex:0 0 auto;pointer-events:auto'
+    left.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto;pointer-events:auto'
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-scroll'
     scroll.style.cssText = 'flex:0 0 auto;min-width:3.2em;text-align:right;opacity:0.8'
@@ -231,6 +273,7 @@
       urgency: page.urgency || 0,
       tags: plain,
       tagIds: ids,
+      leafOnly: !wantsFullPath(cfg.consoleRowTagPath),
     }
   }
 
@@ -247,12 +290,16 @@
           onTogglePin: togglePin,
           onRank: (axis, value) => setRank(axis, value == null ? 0 : value),
           onTags: (ids) => setTags(ids),
-          onAdd: (anchor) => openTagPicker(anchor),
+          onAdd: (anchor) => clickTagPicker(anchor),
+          onAddEnter: (anchor) => hoverTagPicker(anchor),
+          onAddLeave: () => leaveTagPicker(),
         }, window.SkiffUI.Controls)
         tagUi = window.SkiffUI.mount(tagsEl, {
           state: stateForUi,
           onTags: (ids) => setTags(ids),
-          onAdd: (anchor) => openTagPicker(anchor),
+          onAdd: (anchor) => clickTagPicker(anchor),
+          onAddEnter: (anchor) => hoverTagPicker(anchor),
+          onAddLeave: () => leaveTagPicker(),
         }, window.SkiffUI.TagPill)
       } catch (e) {
         window.__skiff_status_error = String((e && e.stack) || e)
@@ -267,6 +314,7 @@
     if (!bar) return
     const on = !!cfg.statusActions && !!page
     bar.dataset.frost = Number(cfg.statusBlur) > 0 ? 'on' : 'off'
+    bar.dataset.mode = insertMode ? 'insert' : 'normal'
     bar.style.cssText = on
       ? [
           'position:fixed', 'left:0', 'right:0', 'bottom:0', 'z-index:2147483647',
@@ -294,7 +342,7 @@
 
   function paintMessage() {
     if (!msgEl) return
-    msgEl.textContent = hint || link || ''
+    msgEl.textContent = message || hint || link || ''
   }
 
   let scrollQueued = false
@@ -325,7 +373,7 @@
       return
     }
     const st = stateForUi()
-    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.tagIds.join(',')].join('|')
+    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.tagIds.join(','), st.leafOnly].join('|')
     if (nextSig === sig) return
     sig = nextSig
     if (ui) ui.set(st)
@@ -334,8 +382,8 @@
 
   // ---- page state ----------------------------------------------------------
   function plainTags(raw) {
-    // Plain tags only: a root names a tree, a rank tag names an axis; neither is a page tag.
-    return (raw || []).filter((t) => t && !t.root && t.rank == null)
+    // Plain tags only: a root names a tree, a rank or rank-axis names an axis; neither is a page tag.
+    return (raw || []).filter((t) => t && !t.root && t.rank == null && t.rank_axis == null)
   }
 
   async function refreshPage() {
@@ -425,18 +473,40 @@
     if (picker) picker.setChosen(new Set(page._plainTags.map((t) => t.id)))
   }
 
-  async function openTagPicker(anchor) {
-    if (picker) {
-      picker.close()
-      return
-    }
+  let tagHover = false
+  function hoverTagPicker(anchor) {
+    tagHover = true
+    if (picker) picker.keep()
+    else openTagPicker(anchor, { fromHover: true })
+  }
+  function clickTagPicker(anchor) {
+    tagHover = true
+    if (picker) picker.keep()
+    else openTagPicker(anchor, {})
+  }
+  function leaveTagPicker() {
+    tagHover = false
+    if (picker) picker.leave()
+  }
+  async function openTagPicker(anchor, opts = {}) {
+    if (picker) return
     const forest = await ask('/forest')
     if (!forest || forest.ok === false || !Array.isArray(forest.forest)) return
+    if (opts.fromHover && !tagHover) return
+    if (picker) return
+    // The picker is the console's one-level cascade: roots are containers (click opens their
+    // level), plain tags are picks, and rank/rank-axis nodes are neither. Roots keep their path as
+    // the level key so the hover trail is just the tag path.
     const rows = []
     const walk = (nodes, prefix) => {
       for (const n of nodes || []) {
         const path = prefix ? `${prefix}::${n.name}` : n.name
-        rows.push({ id: n.id, name: n.name, path, pick: !n.root && n.rank == null && n.rank_axis == null })
+        const plain = n.rank == null && n.rank_axis == null
+        if (!prefix) {
+          if (plain) rows.push({ id: n.id, name: n.name, path, pick: false })
+        } else if (!n.root && plain) {
+          rows.push({ id: n.id, name: n.name, path, pick: true })
+        }
         if (n.children && n.children.length) walk(n.children, path)
       }
     }
@@ -452,8 +522,12 @@
         await setTags(ids)
         if (picker) picker.setChosen(new Set((page._plainTags || []).map((t) => t.id)))
       },
-      onClose: () => { picker = null },
+      onClose: () => {
+        picker = null
+        tagHover = false
+      },
     })
+    if (!tagHover) picker.leave()
   }
 
   // ---- boot ----------------------------------------------------------------

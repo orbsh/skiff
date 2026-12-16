@@ -261,7 +261,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 
 pub mod app;
 /// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
-pub use app::{gone, lost};
+pub use app::{gone, lost, set_keybindings};
 mod batch;
 mod collect;
 pub mod host;

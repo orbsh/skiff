@@ -1,0 +1,183 @@
+//! The keymap as data: one declaration of the default bindings, read by the browser process
+//! (key handling and its default table test), the daemon (`/keymap`) and the page-side help overlay.
+//!
+//! Actions are named once here; the browser process maps a name to the `Action` it runs. A config
+//! `keybindings` map is key -> action overrides: an action with at least one override uses those
+//! keys instead of its defaults, so rebinding moves a key rather than leaving the old one active.
+
+use serde_json::{Map, Value, json};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Binding {
+    pub action: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+pub const DEFAULTS: &[Binding] = &[
+    Binding { action: "index", group: "Modes", label: "index", help: "toggle the index tab", keys: &["a"] },
+    Binding { action: "indexSurfaces", group: "Modes", label: "index surfaces", help: "pick a console surface from the omnibar", keys: &["Alt+a"] },
+    Binding { action: "command", group: "Modes", label: "command line", help: "open the omnibar command line", keys: &[":"] },
+    Binding { action: "hint", group: "Modes", label: "hint here", help: "follow a link in this page", keys: &["s"] },
+    Binding { action: "hintTab", group: "Modes", label: "hint in tab", help: "follow a link in a new tab", keys: &["S"] },
+    Binding { action: "hintWindow", group: "Modes", label: "hint in window", help: "follow a link in a new window", keys: &["Alt+s"] },
+    Binding { action: "omnibar", group: "Modes", label: "open", help: "open a url or search in this page", keys: &["o", "q"] },
+    Binding { action: "omnibarTab", group: "Modes", label: "open in tab", help: "open a url or search in a new tab", keys: &["O", "Q"] },
+    Binding { action: "omnibarWindow", group: "Modes", label: "open in window", help: "open a url or search in a new window", keys: &["Alt+o"] },
+    Binding { action: "insert", group: "Modes", label: "insert mode", help: "focus the first text field", keys: &["i"] },
+    Binding { action: "help", group: "Modes", label: "help", help: "show this keymap", keys: &["?"] },
+    Binding { action: "nextTab", group: "Tabs", label: "next tab", help: "switch to the next tab", keys: &["c", "Alt+j"] },
+    Binding { action: "prevTab", group: "Tabs", label: "previous tab", help: "switch to the previous tab", keys: &["x", "Alt+k"] },
+    Binding { action: "halfUp", group: "Move", label: "half page up", help: "scroll up half a viewport", keys: &["e"] },
+    Binding { action: "pageUp", group: "Move", label: "page up", help: "scroll up one viewport", keys: &["E"] },
+    Binding { action: "halfDown", group: "Move", label: "half page down", help: "scroll down half a viewport", keys: &["d"] },
+    Binding { action: "pageDown", group: "Move", label: "page down", help: "scroll down one viewport", keys: &["D", "Space"] },
+    Binding { action: "lineUp", group: "Move", label: "line up", help: "scroll up one line", keys: &["k"] },
+    Binding { action: "lineDown", group: "Move", label: "line down", help: "scroll down one line", keys: &["j"] },
+    Binding { action: "columnLeft", group: "Move", label: "column left", help: "scroll left one column", keys: &["h"] },
+    Binding { action: "columnRight", group: "Move", label: "column right", help: "scroll right one column", keys: &["l"] },
+    Binding { action: "top", group: "Move", label: "top", help: "jump to the top of the page", keys: &["g"] },
+    Binding { action: "bottom", group: "Move", label: "bottom", help: "jump to the bottom of the page", keys: &["G"] },
+    Binding { action: "historyBack", group: "Page", label: "back", help: "go back in page history", keys: &["w"] },
+    Binding { action: "historyForward", group: "Page", label: "forward", help: "go forward in page history", keys: &["r"] },
+    Binding { action: "reload", group: "Page", label: "reload", help: "reload the page", keys: &["f"] },
+    Binding { action: "exportMd", group: "Page", label: "export markdown", help: "save the page as markdown", keys: &["m"] },
+    Binding { action: "yank", group: "Page", label: "copy url / title", help: "yy copies the url, yt copies the title", keys: &["y"] },
+    Binding { action: "close", group: "Page", label: "close page", help: "close the current tab", keys: &["z"] },
+];
+
+/// Parse a key spec (`"a"`, `"S"`, `"?"`, `"Alt+s"`, `"Space"`) into the byte and Alt flag the
+/// pre-key handler sees. `None` for anything malformed or non-ASCII — the key table is ASCII.
+pub fn parse_key(spec: &str) -> Option<(u8, bool)> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (alt, rest) = match s.strip_prefix("Alt+") {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let byte = match rest {
+        "Space" | "space" | "SPC" | " " => b' ',
+        _ => {
+            let mut chars = rest.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() || !c.is_ascii() {
+                return None;
+            }
+            c as u8
+        }
+    };
+    Some((byte, alt))
+}
+
+/// The spec strings an override map binds to `action`, validated and in map order.
+pub fn override_keys(overrides: &Map<String, Value>, action: &str) -> Vec<String> {
+    overrides
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = value.as_str()?;
+            (name == action && parse_key(key).is_some()).then(|| key.trim().to_string())
+        })
+        .collect()
+}
+
+/// The keys each default action answers to after `keybindings` overrides.
+pub fn effective_keys(overrides: &Map<String, Value>, binding: &Binding) -> Vec<String> {
+    let over = override_keys(overrides, binding.action);
+    if over.is_empty() {
+        binding.keys.iter().map(|s| s.to_string()).collect()
+    } else {
+        over
+    }
+}
+
+/// Effective key -> action pairs: default keys, then overrides. An overridden action's default
+/// keys are removed, so a rebind moves the action instead of adding a second key.
+pub fn effective_map(overrides: &Map<String, Value>) -> Vec<((u8, bool), &'static str)> {
+    let mut out: Vec<((u8, bool), &'static str)> = Vec::new();
+    let overridden: Vec<&str> = DEFAULTS
+        .iter()
+        .filter(|b| !override_keys(overrides, b.action).is_empty())
+        .map(|b| b.action)
+        .collect();
+    for b in DEFAULTS {
+        if overridden.contains(&b.action) {
+            continue;
+        }
+        for spec in b.keys {
+            if let Some(parsed) = parse_key(spec) {
+                out.push((parsed, b.action));
+            }
+        }
+    }
+    for b in DEFAULTS {
+        for spec in override_keys(overrides, b.action) {
+            if let Some(parsed) = parse_key(&spec) {
+                out.push((parsed, b.action));
+            }
+        }
+    }
+    out
+}
+
+/// JSON for `/keymap` and the page-side help overlay: every default action, its effective keys, and
+/// the groups in declaration order.
+pub fn effective_json(overrides: &Map<String, Value>) -> Value {
+    let bindings: Vec<Value> = DEFAULTS
+        .iter()
+        .map(|b| {
+            json!({
+                "action": b.action,
+                "group": b.group,
+                "label": b.label,
+                "help": b.help,
+                "keys": effective_keys(overrides, b),
+                "default": b.keys,
+            })
+        })
+        .collect();
+    let overrides = Value::Object(overrides.clone());
+    json!({ "bindings": bindings, "overrides": overrides })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_default_key() {
+        for b in DEFAULTS {
+            for spec in b.keys {
+                assert!(parse_key(spec).is_some(), "{}: {spec}", b.action);
+            }
+        }
+    }
+
+    #[test]
+    fn an_override_moves_the_action_instead_of_adding_a_key() {
+        let mut overrides = Map::new();
+        overrides.insert("u".into(), json!("halfUp"));
+        let map = effective_map(&overrides);
+        assert!(map.contains(&((b'u', false), "halfUp")));
+        assert!(!map.iter().any(|((k, _), a)| *a == "halfUp" && *k == b'e'));
+        assert!(map.iter().any(|((k, alt), act)| *k == b'a' && *act == "index" && !*alt));
+    }
+
+    #[test]
+    fn effective_json_carries_effective_and_default_keys() {
+        let mut overrides = Map::new();
+        overrides.insert("u".into(), json!("halfUp"));
+        let v = effective_json(&overrides);
+        let half = v["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["action"] == "halfUp")
+            .unwrap();
+        assert_eq!(half["keys"], json!(["u"]));
+        assert_eq!(half["default"], json!(["e"]));
+    }
+}

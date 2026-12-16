@@ -94,8 +94,8 @@ default {
         height 16                 // status bar height px
         fg "oklch(0.51 0 0)"      // dark gray by default; "auto" = black or white, picked from bg's luminance
         bg "oklch(0 0 0 / 0.1)"   // normal mode; the alpha is part of the colour (0.55 for a heavier strip)
-        insertFg "auto"
-        insertBg "oklch(0.931 0 0 / 0.1)"
+        insertFg "auto"                 // insert mode: "auto" = black or white, picked from insertBg
+        insertBg "oklch(0.62 0.17 145 / 0.85)" // insert mode: green by default; the alpha is part of the colour
         blur 12                   // frosted-glass radius px (the strip, command panel and hint labels); 0 = off
         // The bar's left half: the page's own controls — the mark, the two
         // ratings, the tags — the same three the console's row carries, so a

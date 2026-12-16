@@ -6,8 +6,25 @@
 //! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
 //! is what was wrong.
 use skiff_window::app::{
-    Action, Move, Yank, closable, closes_window, session, shortcut, take, yank,
+    Action, Move, Yank, action_for_name, closable, closes_window, session, shortcut, take, yank,
 };
+
+#[test]
+fn default_keymap_agrees_with_the_shortcut_table() {
+    for b in skiff_keys::DEFAULTS {
+        let Some(action) = action_for_name(b.action) else {
+            assert!(false, "no Action for {}", b.action);
+            return;
+        };
+        for spec in b.keys {
+            let Some((key, alt)) = skiff_keys::parse_key(spec) else {
+                assert!(false, "bad key {spec}");
+                continue;
+            };
+            assert_eq!(shortcut(key, alt), Some(action), "{} {spec}", b.action);
+        }
+    }
+}
 
 #[test]
 fn colon_opens_the_command_line() {
@@ -16,9 +33,13 @@ fn colon_opens_the_command_line() {
 }
 
 #[test]
-fn q_is_the_index_page_and_alt_q_is_its_menu() {
-    assert_eq!(shortcut(b'q', false), Some(Action::Console));
-    assert_eq!(shortcut(b'q', true), Some(Action::ConsoleMenu));
+fn a_is_the_index_page_and_alt_a_is_its_menu() {
+    // `q`/`a` swapped 2026-12-16: the index moved to `a`, the omnibar took `q` as `o`'s second name.
+    assert_eq!(shortcut(b'a', false), Some(Action::Console));
+    assert_eq!(shortcut(b'a', true), Some(Action::ConsoleMenu));
+    assert_eq!(shortcut(b'q', false), Some(Action::Session(session::OMNIBAR)));
+    assert_eq!(shortcut(b'Q', false), Some(Action::Session(session::OMNIBAR_TAB)));
+    assert_eq!(shortcut(b'q', true), None);
 }
 
 #[test]
@@ -38,11 +59,9 @@ fn s_and_o_pick_a_destination_by_modifier() {
 }
 
 #[test]
-fn a_and_shift_a_are_the_address_lines_other_names() {
-    // mudra offered two entry points per verb (`a`/`o`, `A`/`O`) and they were the same command. Ported
-    // as aliases, not as a second mechanism: one session call, four keys.
-    assert_eq!(shortcut(b'a', false), Some(Action::Session(session::OMNIBAR)));
-    assert_eq!(shortcut(b'A', false), Some(Action::Session(session::OMNIBAR_TAB)));
+fn shift_a_is_no_longer_the_omnibar() {
+    // The `a` family moved to the index; the omnibar's second pair is `q`/`Q` now.
+    assert_eq!(shortcut(b'A', false), None);
 }
 
 #[test]
@@ -142,11 +161,11 @@ fn z_closes_and_mudras_other_page_keys_are_named() {
     //   `P` switch page        — the strip is that list
     //   `b` fill a password    — no page-side fill exists in skiff yet
     //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url
-    //   `:` command line       — the omnibar is the address line (ADR-0005)
-    //   `?` the keymap panel   — a surface nobody has drawn yet
-    for key in [b't', b'P', b'b', b'M', b'?'] {
+    for key in [b't', b'P', b'b', b'M'] {
         assert_eq!(shortcut(key, false), None, "{}", key as char);
     }
+    // `?` is the keymap help overlay now (Shift+/ on a US layout).
+    assert_eq!(shortcut(b'?', false), Some(Action::Help));
 }
 
 #[test]
@@ -212,6 +231,7 @@ fn the_table_is_untouched_when_the_page_claims_nothing() {
     assert_eq!(take(b'g', false, false, false), Some(Action::Scroll(Move::Top)));
     assert_eq!(take(b's', false, false, false), Some(Action::Session(session::HINT)));
     assert_eq!(take(b'z', false, false, false), Some(Action::Close));
-    assert_eq!(take(b'q', false, false, false), Some(Action::Console));
-    assert_eq!(take(b'q', true, false, false), Some(Action::ConsoleMenu));
+    assert_eq!(take(b'a', false, false, false), Some(Action::Console));
+    assert_eq!(take(b'a', true, false, false), Some(Action::ConsoleMenu));
+    assert_eq!(take(b'?', false, false, false), Some(Action::Help));
 }

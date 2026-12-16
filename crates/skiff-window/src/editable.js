@@ -70,6 +70,12 @@
     if (sent && value === last) return
     last = value
     sent = true
+    window.__skiff_editable = value
+    try {
+      window.dispatchEvent(new CustomEvent('skiff-insert', { detail: value }))
+    } catch (error) {
+      // An old engine without CustomEvent cannot paint the mode, but the key gate still gets its report.
+    }
     if (window.__skiff_invoke) {
       window.__skiff_invoke(0, JSON.stringify({ verb: '/editable', value }))
     }
@@ -119,7 +125,7 @@
    */
   window.__skiff_focus_field = () => {
     for (const el of document.querySelectorAll(
-      'input,textarea,select,[contenteditable=""],[contenteditable=true]',
+      'input,textarea,select,[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only]',
     )) {
       if (!takes_text(el) || !shown(el)) continue
       el.focus()
@@ -128,9 +134,27 @@
       } catch (error) {
         // A `select()` the element does not offer is not a failure to focus it.
       }
+      if (window.__skiff_message) window.__skiff_message('insert mode')
       return true
     }
+    if (window.__skiff_message) window.__skiff_message('no input on page')
     return false
+  }
+
+  /** Whether an element is a text field for hint activation and `i`. */
+  window.__skiff_is_text_field = (el) => takes_text(el)
+
+  /** Focus a text field (the hint picker's insert path): focus and select like `i`. */
+  window.__skiff_focus_element = (el) => {
+    if (!takes_text(el)) return false
+    el.focus()
+    try {
+      el.select()
+    } catch (error) {
+      // Same rule as `i`: a field without select is still focused.
+    }
+    if (window.__skiff_message) window.__skiff_message('insert mode')
+    return true
   }
 
   window.__skiff_editable_report = true

@@ -5,9 +5,9 @@
 //! Both end here on purpose: a verb must behave the same whoever asks, and a second dispatch table
 //! would be a second set of bugs.
 //!
-//! The answer shapes are the contract — they are what the console deserialises (`crates/skiff-panel/
-//! src/http.rs`) and what the CLI prints. The console's read verbs were ported from mudrad's control
-//! plane with their shapes unchanged, which is why the console needed nothing but a new transport.
+//! The answer shapes are the contract — they are what the console (`crates/skiff-panel/ui`) and
+//! what the CLI prints. The console's read verbs were ported from mudrad's control plane with
+//! their shapes unchanged, which is why the console needed nothing but a new transport.
 
 use std::sync::{Arc, Mutex};
 
@@ -210,6 +210,7 @@ impl Verbs {
             "/events" => self.events(req),
             "/hook_list" => self.hook_list(),
             "/adblock_list" => self.adblock_list(),
+            "/keymap" => self.keymap(),
             "/extract_rule_ls" => self.extract_rule_ls(),
             // The page's text, on its way to a file. The page walked its own DOM; this side decides where
             // the document lands and what its head says (ADR-0007: no rendering needed for text).
@@ -891,9 +892,10 @@ impl Verbs {
             .map(str::trim)
             .filter(|k| !k.is_empty())
         {
-            if !crate::config::key_infos()
-                .iter()
-                .any(|info| info.key == key)
+            if key != "keybindings"
+                && !crate::config::key_infos()
+                    .iter()
+                    .any(|info| info.key == key)
             {
                 return Err(format!("setting: unknown key {key:?}"));
             }
@@ -1345,11 +1347,20 @@ impl Verbs {
         if !running.insert(page_id) {
             return;
         }
+        // Background captures speak through the bottom bar. The message travels the window lease
+        // like any other daemon frame; with no window alive, broadcasting is a no-op.
+        let announce = |text: &str| {
+            if let Some(inventory) = self.inventory.as_ref() {
+                inventory.broadcast(&json!({ "verb": "/message", "text": text }).to_string());
+            }
+        };
+        announce("generating thumbnail…");
         let capturing = Arc::clone(&self.capturing);
         let data_dir = self.data_dir.clone();
         let url = url.to_string();
         let control = self.control_socket();
         let config = self.config.clone();
+        let inventory = self.inventory.clone();
         std::thread::spawn(move || {
             let dir = data_dir.join("thumbs");
             let _ = std::fs::create_dir_all(&dir);
@@ -1374,8 +1385,20 @@ impl Verbs {
                             eprintln!("skiffd: thumbnail title not stored: {why}");
                         }
                     }
+                    if let Some(inventory) = inventory.as_ref() {
+                        inventory.broadcast(
+                            &json!({ "verb": "/message", "text": "thumbnail saved" }).to_string(),
+                        );
+                    }
                 }
-                Err(why) => eprintln!("skiffd: thumbnail not taken: {why}"),
+                Err(why) => {
+                    eprintln!("skiffd: thumbnail not taken: {why}");
+                    if let Some(inventory) = inventory.as_ref() {
+                        inventory.broadcast(
+                            &json!({ "verb": "/message", "text": "thumbnail failed" }).to_string(),
+                        );
+                    }
+                }
             }
             if let Ok(mut running) = capturing.lock() {
                 running.remove(&page_id);
@@ -1554,6 +1577,18 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "rules": rules }))
+    }
+
+    /// The effective keymap for the settings page and the `?` overlay: defaults from `skiff-keys`
+    /// with the config's `keybindings` overrides folded in.
+    fn keymap(&self) -> Result<Value, String> {
+        let overrides = self
+            .config
+            .get("keybindings")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        Ok(skiff_keys::effective_json(&overrides))
     }
 
     /// Write the history table as the NDJSON interchange file.

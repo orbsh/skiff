@@ -1,0 +1,11 @@
+[package]
+name = "skiff-keys"
+edition.workspace = true
+version.workspace = true
+description = "skiff keymap: defaults, key parsing, effective bindings after config overrides"
+
+[dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

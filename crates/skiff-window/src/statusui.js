@@ -1,12 +1,9 @@
 // The console's controls, written once, in Solid.
 //
-// Why Solid and not leptos: the console window is a wasm app (`crates/skiff-panel`, leptos), but
-// the bar lives in a content script, where a page's CSP can refuse a wasm instantiation. Two
-// runtimes, one set of components: these are the JS half. `crates/skiff-panel/src/lib.rs` still
-// draws the same shapes in leptos and is the reference — the class names, the glyphs, the card's
-// geometry and the "picking the value you hold clears it" rule are copied from it line for line.
-// When the console ports, it binds THIS file and the leptos copies retire; until then a change to a
-// capsule or a fuse has to land in both, and that is the one duplication left on purpose.
+// The console and the page-side bar now share one runtime (`solid.js` in both hosts). These are
+// the bar's widgets; the console's views in `crates/skiff-panel/ui/src` are the same shapes in
+// TypeScript + Solid signals, and the shared component layer moves here next. Until then a change
+// to a capsule or a fuse has to land in both, and that is the one duplication left on purpose.
 //
 // No templates and no JSX: `solid-js/html` parses its template with `innerHTML`, and a real page
 // broke it (measured: `Cannot read properties of null (reading 'firstChild')` inside the parser on
@@ -179,15 +176,15 @@
       closeT = setTimeout(() => { setOpen(false); setHover(null); }, 160);
     };
     const place = () => {
-      // The card's head must land on the chip's own box: bottom edge flush with the chip's top,
-      // left edge on the chip's left — the console's card is anchored to the rect for the same
-      // reason. Only a card that would leave the window is nudged, and then sideways only.
+      // The card keeps the console's rule: the head sits on the chip's own box and the ladder
+      // grows away from it. In the bar the away direction is up, so the card's bottom edge is
+      // the chip's bottom and the head is the card's last row.
       const r = chipHold.getBoundingClientRect();
       const w = host.offsetWidth || 120;
       const h = host.offsetHeight || 24;
       const up = props.place !== "down";
       host.style.left = Math.max(2, Math.min(r.left, window.innerWidth - w - 2)) + "px";
-      host.style.top = (up ? r.top - h : r.bottom) + "px";
+      host.style.top = (up ? Math.max(2, r.bottom - h) : r.top) + "px";
     };
     const root = el("span", {
       class: "fuse " + (props.axisClass || ""),
@@ -199,14 +196,14 @@
     host.addEventListener("mouseleave", scheduleClose);
 
     createEffect(() => {
-      const lit = hover() != null ? hover() : cur();
+      const lit = hover() != null ? hover() + 1 : cur();
       const base = "thr " + (props.axisClass || "");
-      chipHold.className = base + (cur() > 0 ? " on" : "");
+      chipHold.className = base + (cur() > 0 ? " on" : "") + (open() ? " hidden" : "");
       chipHead.className = base + (has() ? " on" : "");
-      card.className = "fuse-card";
+      card.className = "fuse-card" + (props.place === "down" ? "" : " up");
       for (let i = 0; i < picks.length; i++) picks[i].className = "fuse-pick" + (i < lit ? " lit" : "");
       if (open()) {
-        if (!host.isConnected) document.body.appendChild(host);
+        if (!host.isConnected) document.documentElement.appendChild(host);
         host.style.display = "block";
         place();
       } else {
@@ -230,9 +227,10 @@
     const last = all.length - 1;
     // `leafOnly` is the row's rule (tag_forest::capsule with leaf_only): the capsule names the tag,
     // and a path is named by its last segment. The whole path lives in the hint and the menu.
-    const segs = props.leafOnly === false ? all : all.slice(Math.max(0, last));
-    segs.forEach((s) => node.appendChild(
-      el("span", { class: "seg" + (all[last] === s ? " leaf" : "") }, s),
+    const leafOnly = props.leafOnly !== false;
+    const segs = leafOnly ? all.slice(Math.max(0, last)) : all;
+    segs.forEach((s, i) => node.appendChild(
+      el("span", { class: "seg" + ((leafOnly || i === last) ? " leaf" : "") }, s),
     ));
     if (props.onRemove) {
       const x = el("span", { class: "cp-x", "data-hint": "remove " + props.path }, "✕");
@@ -274,6 +272,12 @@
         "stroke-width": "1.3", "stroke-linecap": "round",
       }]));
     add.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onAdd(add); });
+    add.addEventListener("mouseenter", (e) => {
+      if (props.onAddEnter) props.onAddEnter(add);
+    });
+    add.addEventListener("mouseleave", () => {
+      if (props.onAddLeave) props.onAddLeave();
+    });
     pill.append(list, add);
     createEffect(() => {
       const st = props.state();
@@ -282,8 +286,9 @@
       clear(list);
       if (!st) return;
       const ids = st.tagIds || [];
+      const leafOnly = st.leafOnly !== false;
       (st.tags || []).forEach((path, i) => list.appendChild(Capsule({
-        path, leafOnly: true,
+        path, leafOnly,
         onRemove: ids[i] != null ? () => props.onTags(ids.filter((_, k) => k !== i)) : null,
       })));
     });
@@ -316,67 +321,151 @@
     return root;
   };
 
-  // ---- the tag picker: the forest, one level at a time --------------------------------------------
-  // The console's picker is a column menu: a root row only opens its level (a root is a path prefix,
-  // not a tag), a row inside a level is a pick, and `›` opens the row's children. The console unfolds
-  // the child column beside the parent on hover; the bar has no room beside anything, so it walks one
-  // column and offers `‹` back. Same markup (`.menu > .menu-body`, `.frow > .fitem + .fgo`), same
-  // rules: two verbs, two hit areas — picking a parent stays possible while its children are one
-  // click away.
-  const TagPicker = (props) => {
-    // props: { rows: [{id, name, path, pick}], chosen: () => Set, onToggle(id) }
-    const [levels, setLevels] = createSignal([""]);
-    const at = (p) => (props.rows() || [])
-      .filter((r) => (p ? r.path.startsWith(p + "::") : true))
-      .filter((r) => !(p ? r.path.slice(p.length + 2) : r.path).includes("::"));
-    const hasKids = (r) => (props.rows() || []).some((o) => o.path.startsWith(r.path + "::"));
-    const openAt = (idx, path) => setLevels(levels().slice(0, idx + 1).concat([path]));
-    const menu = el("div", { class: "menu cascade" });
-    createEffect(() => {
-      clear(menu);
-      const chosen = props.chosen() || new Set();
-      levels().forEach((p, idx) => {
-        const col = el("div", { class: "menu-col" });
-        const rows = at(p);
-        if (!rows.length) col.appendChild(el("div", { class: "mempty" }, "no tags here"));
-        for (const r of rows) {
-          const pickable = r.pick !== false;
-          const item = el("button", {
-            class: "fitem" + (p && pickable && chosen.has(r.id) ? " on" : ""),
-            "data-hint": r.path,
-          }, r.name || r.path.split("::").pop());
-          item.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (!p || !pickable) { openAt(idx, r.path); return; }
-            props.onToggle(r.id);
-          });
-          const row = el("div", { class: "frow" }, item);
-          if (hasKids(r)) {
-            const go = el("button", { class: "fgo", "data-hint": "open " + r.path }, "›");
-            go.addEventListener("click", (e) => { e.stopPropagation(); openAt(idx, r.path); });
-            row.appendChild(go);
-          }
-          col.appendChild(row);
-        }
-        menu.appendChild(col);
-      });
-    });
-    return menu;
+  // ---- the tag picker: the forest as a cascade ------------------------------------------------
+  // Same shape and rules as the console's picker: the root rows open a level, a level's rows are
+  // picks and hover a row with children to unfold the next column beside it. The base level is
+  // replaced when a root is clicked; the trail is the hovered path to the right, each column
+  // starting on its parent row's line. Picking toggles membership and keeps the menu open; the
+  // menu closes after the pointer leaves it for a moment (or on Escape / a click outside).
+  const parentOf = (path) => {
+    const i = path.lastIndexOf("::");
+    return i < 0 ? "" : path.slice(0, i);
   };
 
-  // a floating picker: fixed above the anchor, closed by Escape or a click outside
+  const TagPicker = (props) => {
+    // props: { rows: [{id, name, path, pick}], chosen: () => Set, onToggle(id), dir: "up"|"down" }
+    const [level, setLevel] = createSignal("");
+    const [trail, setTrail] = createSignal([]);
+    const cols = el("div", { class: "lcols" });
+    let chosenSet = new Set(props.chosen ? props.chosen() : []);
+    let base = null;
+    let trailDom = [];
+    let rowsRef = null;
+
+    const rowsNow = () => props.rows() || [];
+    const hasKids = (path, rows) => rows.some((r) => parentOf(r.path) === path);
+    const at = (path, rows) => rows.filter((r) => parentOf(r.path) === path);
+    const down = props.dir === "down";
+
+    // Child columns mirror the parent row, not the popup's top edge: downward they start at the
+    // parent's top edge, upward (the bottom bar) they end at the parent's bottom edge.
+    function placeTrail() {
+      const colsTop = cols.getBoundingClientRect().top;
+      for (const c of trailDom) {
+        if (!c.row || !c.row.isConnected) continue;
+        const pr = c.row.getBoundingClientRect();
+        const h = c.el.getBoundingClientRect().height;
+        const margin = down
+          ? pr.top - colsTop - 4
+          : pr.bottom + 4 - colsTop - h;
+        c.el.style.marginTop = margin + "px";
+      }
+    }
+
+    function buildColumn(path, colIndex, rows) {
+      const column = el("div", { class: "lcol" });
+      const items = new Map();
+      const list = at(path, rows);
+      if (!list.length) column.appendChild(el("div", { class: "mempty" }, "no tags here"));
+      for (const r of list) {
+        const pickable = r.pick !== false;
+        const item = el("button", {
+          class: "fitem" + (pickable && chosenSet.has(r.id) ? " on" : ""),
+          "data-hint": r.path,
+          title: r.path,
+        }, r.name || r.path.split("::").pop());
+        if (pickable) items.set(r.id, item);
+        const row = el("div", { class: "frow" }, item);
+        const kids = hasKids(r.path, rows);
+        if (kids) row.appendChild(el("span", { class: "fgo" }, "›"));
+        // Console uses mousemove, not mouseenter: the popup opens under a pointer that has not
+        // moved; a row landing there must not unfold a column nobody asked for.
+        row.addEventListener("mousemove", () => {
+          const cur = trail();
+          const prefix = colIndex < 0 ? [] : cur.slice(0, colIndex + 1);
+          const want = kids
+            ? prefix.concat([{ path: r.path, row }])
+            : prefix;
+          if (want.length !== cur.length ||
+              want.some((s, i) => s.path !== cur[i].path || s.row !== cur[i].row)) {
+            setTrail(want);
+          }
+        });
+        item.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (colIndex < 0 && !pickable) {
+            setLevel(r.path);
+            setTrail([]);
+            return;
+          }
+          if (pickable) props.onToggle(r.id);
+        });
+        column.appendChild(row);
+      }
+      return { el: column, items, path };
+    }
+
+    createEffect(() => {
+      const lv = level();
+      const rows = rowsNow();
+      if (base) base.el.remove();
+      base = buildColumn(lv, -1, rows);
+      cols.insertBefore(base.el, cols.firstChild);
+    });
+
+    createEffect(() => {
+      const want = trail();
+      const rows = rowsNow();
+      if (rows !== rowsRef) {
+        for (const c of trailDom) c.el.remove();
+        trailDom = [];
+        rowsRef = rows;
+      }
+      let keep = 0;
+      while (keep < want.length && keep < trailDom.length && trailDom[keep].path === want[keep].path) {
+        trailDom[keep].row = want[keep].row;
+        keep++;
+      }
+      while (trailDom.length > keep) {
+        const col = trailDom.pop();
+        col.el.remove();
+      }
+      for (let i = keep; i < want.length; i++) {
+        const built = buildColumn(want[i].path, i, rows);
+        trailDom.push({ ...built, path: want[i].path, row: want[i].row });
+        cols.appendChild(built.el);
+      }
+      placeTrail();
+    });
+
+    createEffect(() => {
+      chosenSet = props.chosen ? props.chosen() : new Set();
+      const mark = (items) => {
+        for (const [id, item] of items) item.classList.toggle("on", chosenSet.has(id));
+      };
+      if (base) mark(base.items);
+      for (const c of trailDom) mark(c.items);
+    });
+
+    return cols;
+  };
+
+  // a floating picker: fixed above the anchor, closed by Escape, a click outside, or a short delay
+  // after the pointer leaves (the hover crossing from the ＋ into the menu is the only reason for
+  // the delay; entering the menu cancels it).
   const openPicker = (anchor, opts) => {
     style();
     const [rows, setRows] = createSignal(opts.rows || []);
     const [chosen, setChosen] = createSignal(opts.chosen || new Set());
     const host = el("div", { class: "skiff-ui" });
-    // `display:block` is not decoration: `.skiff-ui` is `display:contents` (the strip's cluster is
-    // laid out by the bar), and `contents` ignores `position`, which would drop the layer back into
-    // the page's flow — a full-width menu under the article instead of a card above the bar.
-    host.style.cssText = "position:fixed;z-index:2147483647;display:block";
-    document.body.appendChild(host);
+    // `max-content` keeps the width independent of `left`: a fixed box whose width is shrink-to-fit
+    // can be squeezed by the space left of the anchor, which made the first correction move the
+    // whole menu a few pixels when the column finished mounting.
+    host.style.cssText = "position:fixed;z-index:2147483647;display:block;width:max-content;visibility:hidden";
+    document.documentElement.appendChild(host);
     render(() => TagPicker({
       rows, chosen,
+      dir: opts.dir || "up",
       onToggle: (id) => {
         const cur = chosen();
         const next = new Set(cur);
@@ -385,31 +474,78 @@
         opts.onToggle(id);
       },
     }), host);
+    let placed = false;
     const place = () => {
       const r = anchor.getBoundingClientRect();
-      const w = host.offsetWidth || 180;
+      const w = host.getBoundingClientRect().width;
+      if (!w) return;
       const left = Math.max(4, Math.min(r.left, window.innerWidth - w - 4));
       host.style.left = left + "px";
       host.style.bottom = (window.innerHeight - r.top + 4) + "px";
+      if (!placed) {
+        placed = true;
+        host.style.visibility = "visible";
+      }
     };
     place();
-    const onDoc = (e) => { if (!host.contains(e.target) && e.target !== anchor) close(); };
-    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+    if (!placed) requestAnimationFrame(place);
+    let ro = null;
+    if (window.ResizeObserver) {
+      ro = new ResizeObserver(place);
+      ro.observe(host);
+    }
+    let closeT = 0;
+    const keep = () => {
+      if (closeT) {
+        clearTimeout(closeT);
+        closeT = 0;
+      }
+    };
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
+      keep();
       document.removeEventListener("mousedown", onDoc, true);
       document.removeEventListener("keydown", onKey, true);
+      host.removeEventListener("mouseenter", keep);
+      host.removeEventListener("mouseleave", leave);
+      if (ro) ro.disconnect();
       host.remove();
       if (opts.onClose) opts.onClose();
     };
+    const leave = () => {
+      keep();
+      closeT = setTimeout(close, 180);
+    };
+    const onDoc = (e) => {
+      if (!host.contains(e.target) && e.target !== anchor) close();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    host.addEventListener("mouseenter", keep);
+    host.addEventListener("mouseleave", leave);
     setTimeout(() => {
+      if (closed) return;
       document.addEventListener("mousedown", onDoc, true);
       document.addEventListener("keydown", onKey, true);
     }, 0);
-    return { setRows: (r) => setRows(r), setChosen: (c) => setChosen(c), close };
+    return {
+      setRows: (r) => setRows(r),
+      setChosen: (c) => setChosen(c),
+      close,
+      keep,
+      leave,
+    };
   };
 
   // ---- the stylesheet: the console's grammar, scoped so a page cannot inherit it -------------------
-  // Copied from crates/skiff-panel/styles.css (.capsule/.seg/.cp-x, .fuse/.fuse-card/.fuse-pick,
+  // Copied from crates/skiff-panel/ui/styles.css (.capsule/.seg/.cp-x, .fuse/.fuse-card/.fuse-pick,
   // .g/.mark-n, .rd, .plus) with the strip's own sizes: the bar is 16px tall, the console's chips are
   // 18. Class names are identical on purpose — one component, two hosts; the day the console binds
   // this file, that section of its stylesheet retires.
@@ -420,9 +556,10 @@
     const css = `
 .skiff-ui { display: contents; }
 /* The roles, named as the console names them, painted with the strip's palette. Geometry is copied
-   from crates/skiff-panel/styles.css; only the colours differ, because the console is paper and this
+   from crates/skiff-panel/ui/styles.css; only the colours differ, because the console is paper and this
    is a translucent strip over someone else's page. */
 .skiff-ui { display: contents;
+  color: var(--skiff-bar-fg, oklch(0.9 0 0));
   --m-line: color-mix(in oklab, currentColor 26%, transparent);
   --m-chip: color-mix(in oklab, currentColor 13%, transparent);
   --m-muted: color-mix(in oklab, currentColor 58%, transparent);
@@ -436,13 +573,16 @@
 .skiff-ui .tags-pill { display: inline-flex; align-items: center; gap: 1px; flex: 0 1 auto;
   min-width: 0; height: 16px; box-sizing: border-box; padding: 1px;
   border: 1px solid var(--m-line); border-radius: 8px; }
-.skiff-ui .tags-list { display: inline-flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; }
+.skiff-ui .tags-list { display: inline-flex; align-items: center; gap: 1px; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.skiff-ui .tags-list::-webkit-scrollbar { display: none; }
 
 /* ---- capsule: '.tags .capsule' — no frame of its own, the pill is the frame ----------------------- */
 .skiff-ui .capsule { position: relative; display: inline-flex; align-items: stretch; flex: 0 0 auto;
   height: 13px; font-size: 10.5px; line-height: 1; color: inherit;
   background: var(--m-chip); border: none; border-radius: 6px; overflow: hidden; }
 .skiff-ui .capsule > .seg { display: flex; align-items: center; height: auto; padding: 0 7px; white-space: nowrap; }
+.skiff-ui .capsule > .seg + .seg { border-left: 1px solid var(--m-line); }
 .skiff-ui .capsule > .seg.leaf { background: oklch(0.72 0.11 215.8 / 0.18); }
 /* the ✕ floats over the left edge (laid out it would leave the hole its hiding saves) */
 .skiff-ui .capsule > .cp-x { position: absolute; left: 1px; top: 50%; transform: translateY(-50%);
@@ -461,12 +601,15 @@
 
 /* ---- the mark: '.thr' is a framed readout, the number sits inside the glyph ----------------------- */
 .skiff-ui .fuse { display: inline-flex; position: relative; }
+/* The hidden hold keeps its box and its hit area; the card's head sits on top of it. */
+.skiff-ui .fuse > span.hidden { opacity: 0; }
+/* The rank readout has no frame of its own: the frame belongs to the popup card, which draws one
+   overall ring around the head and the ladder when it opens (console row rank vs the popup card). */
 .skiff-ui .thr { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto;
   height: 16px; box-sizing: border-box; padding: 0 5px; cursor: pointer;
-  color: var(--m-muted); background: none;
-  border: 1px solid var(--m-line); border-radius: 5px; }
-.skiff-ui .thr:hover { color: inherit; border-color: var(--m-sel); }
-.skiff-ui .thr.on { color: var(--tint); border-color: var(--tint); background: var(--m-chip); }
+  color: var(--m-muted); background: none; border: 0; border-radius: 5px; }
+.skiff-ui .thr:hover { color: inherit; }
+.skiff-ui .thr.on { color: var(--tint); background: none; }
 .skiff-ui .thr svg { width: 13px; height: 13px; display: block; }
 .skiff-ui .thr b { font-weight: 600; }
 .skiff-ui .g { position: relative; display: inline-flex; align-items: center; color: inherit; }
@@ -479,15 +622,22 @@
 
 /* ---- the card: '.fuse-card' — head on top, the ladder under it, its bottom edge on the chip -------- */
 .skiff-ui .fuse-card { display: flex; flex-direction: column; align-items: flex-start;
-  background: var(--m-bg); border-radius: 6px; padding: 0 0 3px; color: inherit;
+  background: var(--skiff-bar-bg, oklch(0 0 0 / 0.1)); border-radius: 6px; padding: 0 0 3px; color: inherit;
   backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
   -webkit-backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
   box-shadow: 0 0 0 1px var(--m-line), 0 6px 16px oklch(0 0 0 / 0.28); }
 /* the chip in the card is the same box as the chip in the line; only the edge belongs to the card,
    and the pointer resting on it must not light a ring inside it */
-.skiff-ui .fuse-card > .thr { border-color: transparent; border-radius: 6px 6px 0 0; }
-.skiff-ui .fuse-card > .thr:hover { border-color: transparent; color: var(--m-muted); }
-.skiff-ui .fuse-card > .thr.on { color: var(--tint); border-color: var(--tint); background: transparent; }
+.skiff-ui .fuse-card > .thr { border-radius: 6px 6px 0 0; }
+.skiff-ui .fuse-card > .thr:hover { color: var(--m-muted); }
+.skiff-ui .fuse-card > .thr.on { color: var(--tint); background: transparent; }
+/* In the bottom bar the ladder grows upward while the head still lands on the chip: reverse the
+   card so the head is its bottom row, and give the bottom corners the chip's rounding. */
+.skiff-ui .fuse-card.up { flex-direction: column-reverse; padding: 3px 0 0; }
+.skiff-ui .fuse-card.up > .thr { border-radius: 0 0 6px 6px; }
+/* The ladder mirrors with the card: the first notch sits next to the head, so the lit run is the
+   stretch between the head and the hovered notch, not the stretch between the notch and the top. */
+.skiff-ui .fuse-card.up > .fuse-list { flex-direction: column-reverse; padding: 0 0 1px; }
 .skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: center;
   padding: 1px 0 0; }
 /* no padding and no gap: the marks touch, so the lit run reads as one bar of ink */
@@ -498,36 +648,30 @@
 
 /* ---- read mark: '.rd' — the dot nobody has finished, then a faint check, then the pinned ring ------ */
 .skiff-ui .rd { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 13px; height: 13px; padding: 0; margin: 0 3px 0 0; background: none; border: none;
+  width: 13px; height: 13px; padding: 0; margin: 0; background: none; border: none;
   cursor: pointer; color: var(--m-sel); }
 .skiff-ui .rd svg { width: 11px; height: 11px; display: block; }
 .skiff-ui .rd.done { color: var(--m-line); }
 .skiff-ui .rd.pin { color: var(--m-on); }
 .skiff-ui .rd:hover { color: inherit; }
 
-.skiff-ui .menu { color: inherit; border-radius: 8px; min-width: 170px; max-height: 46vh;
-  overflow: auto; padding: 2px;
-  background: var(--skiff-cmd-bg, oklch(0.2 0 0));
+.skiff-ui .lcols { display: flex; align-items: flex-start; }
+.skiff-ui .lcol { display: flex; flex-direction: column; gap: 1px; min-width: 88px;
+  max-height: 46vh; overflow: auto; padding: 4px;
+  background: var(--skiff-bar-bg, oklch(0 0 0 / 0.1)); border-radius: 8px;
   backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
   -webkit-backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
   box-shadow: 0 0 0 1px color-mix(in oklab, currentColor 30%, transparent), 0 8px 24px oklch(0 0 0 / 0.3); }
-.skiff-ui .menu.cascade { display: flex; align-items: flex-start; gap: 2px; }
-.skiff-ui .menu-col { display: flex; flex-direction: column; gap: 1px; min-width: 118px;
-  max-height: 44vh; overflow: auto; padding: 3px; }
-.skiff-ui .menu-col + .menu-col { border-left: 1px solid color-mix(in oklab, currentColor 14%, transparent); }
 .skiff-ui .frow { display: flex; align-items: stretch; }
 .skiff-ui .fitem { flex: 1 1 auto; text-align: left; background: none; border: 0; color: inherit;
   font: inherit; font-size: 11px; padding: 3px 6px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; }
 .skiff-ui .frow:hover > .fitem, .skiff-ui .fitem:hover {
   background: color-mix(in oklab, currentColor 14%, transparent); }
+.skiff-ui .frow:hover > .fgo { color: inherit; opacity: 1; }
 .skiff-ui .fitem.on { background: oklch(0.725 0.143 77.7); color: oklch(0.344 0.007 48.5); font-weight: 600; }
-.skiff-ui .fgo { flex: 0 0 auto; align-self: center; width: 16px; background: none; border: 0;
-  color: inherit; opacity: 0.6; font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
-.skiff-ui .fgo:hover { opacity: 1; }
-.skiff-ui .mback { text-align: left; background: none; border: 0; color: inherit; opacity: 0.75;
-  font: inherit; font-size: 11px; padding: 2px 6px; cursor: pointer; margin-bottom: 2px;
-  border-bottom: 1px solid color-mix(in oklab, currentColor 16%, transparent); }
+.skiff-ui .fgo { flex: 0 0 auto; align-self: center; width: 14px; text-align: center;
+  color: inherit; opacity: 0.6; font-size: 11px; line-height: 1; cursor: default; }
 .skiff-ui .mempty { opacity: 0.6; font-size: 11px; padding: 4px 6px; }
 .skiff-ui .plus-b { background: none; border: 0; padding: 0 1px; margin: 0; cursor: pointer;
   color: inherit; opacity: 0.45; display: inline-flex; align-items: center; }

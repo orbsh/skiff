@@ -280,6 +280,14 @@ fn browse() -> Result<(), String> {
     let cfg = load_config()?;
     let socket = client::socket_path(&cfg, None)?;
     client::probe(&socket)?;
+    // The daemon folds the store's setting overrides over the file layers; ask it for the merged
+    // config before CEF boots so the very first keypress sees the configured keymap.
+    if let Ok(answer) = client::call(&socket, r#"{"verb":"/config"}"#)
+        && let Ok(value) = serde_json::from_str::<Value>(&answer)
+        && let Some(merged) = value.get("config")
+    {
+        skiff_window::set_keybindings(merged);
+    }
     let control = skiff_window::host::socket_path(&socket);
     // One browser process per data directory, enforced by the OS. Not a nicety: chromium's
     // `ProcessSingleton` would refuse the second one later and with no readable error, and the loser would

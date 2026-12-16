@@ -66,6 +66,9 @@ pub const SOLID: &str = include_str!("solid.js");
 pub const STATUSUI: &str = include_str!("statusui.js");
 pub const STATUSBAR: &str = include_str!("statusbar.js");
 
+/// `?`: the keymap overlay, drawn from `/keymap` so it shows the effective bindings.
+pub const HELP: &str = include_str!("help.js");
+
 /// The page as markdown: the DOM half of the export (ADR-0007 — text needs no rendering).
 pub const MARKDOWN: &str = include_str!("markdown.js");
 
@@ -228,6 +231,18 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/config_changed" => {
             let config = value.get("config")?.clone();
             crate::app::config_changed(config);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A transient notice from the daemon (background capture starting/saved, ...). Every page's
+        // bottom bar shows it; the page-side bar owns the timeout and priority over hover hints.
+        "/message" => {
+            let text = value
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if !text.is_empty() {
+                crate::app::flash(text);
+            }
             Some(r#"{"ok":true}"#.to_string())
         }
         // A write moved the config, and the chrome is drawn from it: every tab re-reads its numbers.
@@ -409,6 +424,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&statusui), None, 0);
             let statusbar = CefString::from(STATUSBAR);
             frame.execute_java_script(Some(&statusbar), None, 0);
+            let help = CefString::from(HELP);
+            frame.execute_java_script(Some(&help), None, 0);
             let markdown = CefString::from(MARKDOWN);
             frame.execute_java_script(Some(&markdown), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is

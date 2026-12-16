@@ -15,9 +15,11 @@
 
   const HINT_ATTR = 'data-skiff-hint'
 
-  // What the platform says is interactive. The second pass in `clickable` reads what the web actually
-  // is: a styled div with a pointer cursor and a click handler is a button in everything but name.
-  const EXPLICIT = 'a[href], button, input[type=submit], input[type=button], [role=button], [onclick]'
+  // What the platform says is interactive. Text fields are included so a hint can take the caret
+  // there (insert mode), the same destination `i` reaches. The second pass in `clickable` reads what
+  // the web actually is: a styled div with a pointer cursor and a click handler is a button in
+  // everything but name.
+  const EXPLICIT = 'a[href], button, input, textarea, select, [contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only], [role=button], [onclick]'
 
   // The label's own tokens, from `hint { … }` in config.kdl. The defaults are what a cold config
   // means, so a page whose config read never lands still draws labels worth reading.
@@ -281,6 +283,19 @@
   }
 
   function activate(el, mode) {
+    // A text field is an insert-mode destination, not a click: focus it so the caret and the
+    // insert-mode status colour both happen, exactly as `i` does.
+    if (window.__skiff_is_text_field && window.__skiff_is_text_field(el)) {
+      done()
+      const fieldBox = el.getBoundingClientRect()
+      if (fieldBox.top < 0 || fieldBox.bottom > innerHeight) {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+      ring(el)
+      if (window.__skiff_focus_element) window.__skiff_focus_element(el)
+      else el.focus()
+      return
+    }
     const anchor = el.closest('a')
     const href = anchor && anchor.href
     // A same-page anchor is a jump, not a page: no tab, no window, whatever the session's verb.

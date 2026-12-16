@@ -258,7 +258,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "insertFg",
-        "the address line's own pair, so it stays readable while typing",
+        "insert mode: auto = black or white, chosen from the insert background",
+    ),
+    (
+        "insertBg",
+        "insert mode background; green by default, configurable like any status colour",
     ),
     ("statusBlur", "0 turns the frost off"),
     (
