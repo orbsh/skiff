@@ -82,7 +82,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .fuse { display: inline-flex; position: relative; }
 .fuse > span.hidden { visibility: hidden; }
 .fuse-card {
-  position: fixed; z-index: 40; display: none;
+  display: flex;
   flex-direction: column; align-items: flex-start;
   background: var(--bg); border-radius: 6px; padding: 0 0 3px;
   box-shadow: 0 0 0 1px var(--line), 0 6px 16px oklch(0 0 0 / 0.2);

@@ -49,7 +49,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 
 ## Build
 
-Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime library path and carries `nodejs` + `typescript`). Run `crates/skiff-panel/ui/build.sh` to compile the console (Solid + TypeScript; writes `crates/skiff-panel/dist`), then `cargo build -p skiffd --features window`. A precompiled release package is built with `nix/build-prebuilt.sh` (release binary + CEF distribution published to the local mirror, `nix/prebuilt.json` rewritten) followed by `nix build .#skiff`: the package lays out CEF beside the binary and wraps `skiffd` with `CEF_PATH` and the runtime libraries, compiling nothing in nix.
+Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime library path and carries `nodejs` + `typescript` + `esbuild`). Run `crates/skiff-panel/ui/build.sh` to compile the console and the shared page widgets (Solid + TypeScript; writes `crates/skiff-panel/dist`), then `cargo build -p skiffd --features window`. A precompiled release package is built with `nix/build-prebuilt.sh` (release binary + CEF distribution published to the local mirror, `nix/prebuilt.json` rewritten) followed by `nix build .#skiff`: the package lays out CEF beside the binary and wraps `skiffd` with `CEF_PATH` and the runtime libraries, compiling nothing in nix.
 
 ## Status
 

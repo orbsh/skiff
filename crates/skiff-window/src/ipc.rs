@@ -60,9 +60,11 @@ pub const RAIL: &str = include_str!("rail.js");
 /// The scrollbar's half of the gutter: same numbers as the rail, length proportional to the content.
 pub const SCROLL: &str = include_str!("scroll.js");
 
-/// The status bar's cluster of page controls: the same Mark/RankFuse/Capsule components the
-/// console uses, in plain DOM + a bundled Solid runtime (a page's CSP can refuse wasm).
+/// The status bar's cluster of page controls: the shared Mark/RankFuse/Capsule widgets the console
+/// uses too, in template-free DOM + a bundled Solid runtime (no wasm, no innerHTML templates).
 pub const SOLID: &str = include_str!("solid.js");
+/// Shared Solid widgets compiled from `crates/skiff-panel/ui/src/widgets.ts` by `ui/build.sh`.
+pub const WIDGETS: &str = include_str!("../../skiff-panel/dist/skiff-widgets.js");
 pub const STATUSUI: &str = include_str!("statusui.js");
 pub const STATUSBAR: &str = include_str!("statusbar.js");
 
@@ -420,6 +422,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&scroll), None, 0);
             let solid = CefString::from(SOLID);
             frame.execute_java_script(Some(&solid), None, 0);
+            let widgets = CefString::from(WIDGETS);
+            frame.execute_java_script(Some(&widgets), None, 0);
             let statusui = CefString::from(STATUSUI);
             frame.execute_java_script(Some(&statusui), None, 0);
             let statusbar = CefString::from(STATUSBAR);

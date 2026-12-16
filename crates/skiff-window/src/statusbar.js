@@ -7,9 +7,9 @@
 // here through `__skiff_page_delta`. A page the store does not track (the console, an extension
 // page) gets no bar: the strip is for a row, not chrome.
 //
-// The widget cluster is `statusui.js` (the same Mark/RankFuse/Capsule components the console uses,
-// ported in plain DOM + the bundled Solid runtime); this file only owns the bar, its config tokens,
-// the verbs, and the page state.
+// The widget cluster is the shared Solid widgets (built from crates/skiff-panel/ui/src/widgets.ts and
+// injected as window.SkiffWidgets); statusui.js paints the strip's skin, and this file owns the bar,
+// its config tokens, the verbs, and the page state.
 (() => {
   if (window.__skiff_statusbar) return
 

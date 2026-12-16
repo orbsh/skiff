@@ -10,6 +10,7 @@ export const createMemo = S.createMemo as <T>(fn: () => T) => () => T;
 export const createRoot = S.createRoot as <T>(fn: (dispose: () => void) => T) => T;
 export const onCleanup = S.onCleanup as (fn: () => void) => void;
 export const batch = S.batch as (fn: () => void) => void;
+export const render = S.render as (fn: () => any, node: Element) => any;
 export const Show = S.Show;
 export const For = S.For;
 

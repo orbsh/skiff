@@ -11,6 +11,10 @@ if ! command -v tsc >/dev/null 2>&1; then
   echo "ui/build.sh: tsc not found — enter the dev shell (nix develop) or put typescript on PATH" >&2
   exit 1
 fi
+if ! command -v esbuild >/dev/null 2>&1; then
+  echo "ui/build.sh: esbuild not found — enter the dev shell (nix develop) or put esbuild on PATH" >&2
+  exit 1
+fi
 
 version="$(awk '/^version = / {gsub(/"/, "", $3); print $3; exit}' "$root/Cargo.toml")"
 sha=""; subject=""; dirty=""
@@ -36,7 +40,9 @@ NODE
 
 rm -rf "$out/console"
 tsc -p "$here/tsconfig.json"
+esbuild "$here/page-widgets.ts" --bundle --format=iife --log-level=warning \
+  --outfile="$out/skiff-widgets.js"
 cp "$here/index.html" "$out/index.html"
 cp "$here/styles.css" "$out/styles.css"
 cp "$here/../../skiff-window/src/solid.js" "$out/solid.js"
-echo "console: $(find "$out/console" -name '*.js' | wc -l) modules, solid $(wc -c <"$out/solid.js") bytes"
+echo "console: $(find "$out/console" -name '*.js' | wc -l) modules, widgets $(wc -c <"$out/skiff-widgets.js") bytes, solid $(wc -c <"$out/solid.js") bytes"

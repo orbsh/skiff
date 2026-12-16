@@ -1,27 +1,20 @@
-// The console's controls, written once, in Solid.
-//
-// The console and the page-side bar now share one runtime (`solid.js` in both hosts). These are
-// the bar's widgets; the console's views in `crates/skiff-panel/ui/src` are the same shapes in
-// TypeScript + Solid signals, and the shared component layer moves here next. Until then a change
-// to a capsule or a fuse has to land in both, and that is the one duplication left on purpose.
+// The bar's skin and mount helpers. The widgets themselves (Mark/Pin/RankFuse/Capsule/Plus/
+// TagPicker/openPicker) live once in crates/skiff-panel/ui/src/widgets.ts and are injected as
+// window.SkiffWidgets (dist/skiff-widgets.js) before this script; the console binds the same
+// TypeScript source.
 //
 // No templates and no JSX: `solid-js/html` parses its template with `innerHTML`, and a real page
 // broke it (measured: `Cannot read properties of null (reading 'firstChild')` inside the parser on
-// the first mount). These build their nodes with `createElement`/`createElementNS` and let Solid's
-// signals drive only the parts that change — same reactivity, no runtime HTML parsing, so nothing on
-// a page can refuse them.
-//
-// The runtime is `solid.js` next to this file: solid-js 1.9.9 bundled to one IIFE (global `Solid`)
-// by esbuild, because a content script cannot `import`. Rebuild it with:
-//   esbuild entry.js --bundle --format=iife --global-name=Solid --minify --outfile=solid.js
-// where entry.js re-exports createSignal/createMemo/createEffect/createRoot/onCleanup and render from
-// solid-js/web.
+// the first mount). The shared widgets build nodes with `createElement`/`createElementNS` and let
+// Solid's signals drive only the parts that change.
 (() => {
   if (window.SkiffUI) return;
   const { createSignal, createEffect, render } = window.__skiff_solid;
-  if (!createSignal) throw new Error("SkiffUI: frontend/shared/solid.js must load first");
+  if (!createSignal) throw new Error("SkiffUI: solid.js must load first");
+  const W = window.SkiffWidgets;
+  if (!W) throw new Error("SkiffUI: skiff-widgets.js must load first");
+  const { Mark, Pin, RankFuse, Capsule, Plus, TagPicker, openPicker: sharedOpenPicker, rankMark, plusSvg } = W;
 
-  const svgNS = "http://www.w3.org/2000/svg";
   const el = (tag, props, ...kids) => {
     const n = document.createElement(tag);
     for (const k in props || {}) {
@@ -39,240 +32,22 @@
   };
   const clear = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
 
-  // ---- the glyphs: one path per semantics, filled (see `rank_svg` in the console) ------------------
-  const FLAME_VIEWBOX = "-6.5 -19 288 288";
-  const GLYPH = {
-    imp: ["0 0 24 24", "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"],
-    rate: ["0 0 24 24", "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5z"],
-    urg: [FLAME_VIEWBOX, "M128 239C76 239 39 205 39 158c0-38 23-64 48-91 17-19 27-39 29-56 27 22 42 48 44 76 16-11 27-25 34-43 25 29 42 64 42 106 0 53-40 89-108 89Z"],
-  };
-  const svgOf = (viewBox, shapes) => {
-    const s = document.createElementNS(svgNS, "svg");
-    s.setAttribute("viewBox", viewBox);
-    s.setAttribute("aria-hidden", "true");
-    for (const sh of shapes) {
-      const p = document.createElementNS(svgNS, sh.t);
-      for (const k in sh) if (k !== "t") p.setAttribute(k, sh[k]);
-      s.appendChild(p);
-    }
-    return s;
-  };
-  const filled = (d, viewBox) => svgOf(viewBox || "0 0 24 24", [{ t: "path", d, fill: "currentColor" }]);
-  const rankMark = (kind) => {
-    const g = GLYPH[kind] || GLYPH.urg;
-    return filled(g[1], g[0]);
-  };
-
-  // ---- the read mark: a dot or a check; the pin is its own control --------------------------------
-  // The console row only toggles read/unread; pinning lives here in the page's action strip and is
-  // orthogonal to the read mark. Shapes copied from the console's own.
-  const readGlyph = (read) => {
-    if (read) {
-      return svgOf("0 0 24 24", [{
-        t: "path", d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor",
-        "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round",
-      }]);
-    }
-    return svgOf("0 0 24 24", [{ t: "circle", cx: "12", cy: "12", r: "4.6", fill: "currentColor" }]);
-  };
-  const pinGlyph = (pinned) => {
-    const shapes = [{ t: "circle", cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9", fill: "none" }];
-    if (pinned) shapes.push({ t: "circle", cx: "12", cy: "12", r: "2.4", fill: "currentColor" });
-    return svgOf("0 0 24 24", shapes);
-  };
-
-  const Mark = (props) => {
-    const btn = el("button", { class: "rd", "data-hint": "unread — click to mark read" }, readGlyph(false));
-    btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onToggle(); });
-    createEffect(() => {
-      const read = !!props.read();
-      btn.className = "rd" + (read ? " done" : "");
-      btn.dataset.hint = read ? "read — click to mark unread" : "unread — click to mark read";
-      clear(btn);
-      btn.appendChild(readGlyph(read));
-    });
-    return btn;
-  };
-
-  const Pin = (props) => {
-    const btn = el("button", { class: "rd", "data-hint": "pin this page" }, pinGlyph(false));
-    btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onToggle(); });
-    createEffect(() => {
-      const pinned = !!props.pinned();
-      btn.className = "rd" + (pinned ? " pin" : "");
-      btn.dataset.hint = pinned ? "pinned — click to unpin" : "pin this page";
-      clear(btn);
-      btn.appendChild(pinGlyph(pinned));
-    });
-    return btn;
-  };
-
-  // ---- the rating fuse -----------------------------------------------------------------------------
-  // The chip is a readout (glyph with the value inside it); the card repeats it as its head and lists
-  // five FIXED candidates, and the value you hold is the one that clears it. `place: "up"` is the bar's
-  // only difference from a row's — there is no room below the bottom of a window.
-  //
-  // The card is a child of the root, so `mouseleave` on the root does not fire while the pointer is on
-  // the card. The console anchors the same card to the chip's rect because its tree scrolls and clips;
-  // the bar has nothing to escape.
-  const RankFuse = (props) => {
-    const [open, setOpen] = createSignal(false);
-    const [hover, setHover] = createSignal(null);
-    const [stash, setStash] = createSignal(null);
-    const cur = () => props.value() | 0;
-    const shown = () => (hover() != null ? hover() + 1 : cur());
-    const has = () => shown() > 0;
-    const chipTitle = props.quick
-      ? "click to put it away, click again to bring it back"
-      : props.label;
-    const head = () => {
-      const g = el("span", { class: "g" }, rankMark(props.kind));
-      if (has()) g.appendChild(el("b", { class: "mark-n" }, String(shown())));
-      return g;
-    };
-    // quick: the head is the toggle (a filter wants one click out and one back); a rating does not,
-    // and keeps "click the notch you are on" as its way out — a star that vanishes under a mis-aimed
-    // click is a value the reader has to re-enter.
-    const toggle = () => {
-      if (!props.quick) return;
-      const now = cur();
-      if (now > 0) { setStash(now); props.onSet(null); }
-      else if (stash() != null) props.onSet(stash());
-      setOpen(false);
-    };
-    const chip = () => {
-      const c = el("span", { class: "thr " + (props.axisClass || ""), "data-hint": chipTitle }, head());
-      c.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
-      return c;
-    };
-    const chipHold = chip();
-    const chipHead = chip();
-    const picks = [1, 2, 3, 4, 5].map((n, i) => {
-      const b = el("button", { class: "fuse-pick", "data-hint": props.label + " " + n }, rankMark(props.kind));
-      b.addEventListener("mouseenter", () => setHover(i));
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        props.onSet(cur() === n ? null : n);
-        setOpen(false);
-      });
-      return b;
-    });
-    const list = el("span", { class: "fuse-list" }, picks);
-    list.addEventListener("mouseleave", () => setHover(null));
-    // The card cannot live inside the bar: the strip is `overflow:hidden` (the url on the right
-    // has to clip, not push the controls off the edge), so a child card is simply cut away. It
-    // goes into a fixed layer under <body>, anchored to the chip's own rect — the console does the
-    // same thing for the same reason (its tree scrolls and clips).
-    const card = el("span", { class: "fuse-card" }, chipHead, list);
-    const host = el("div", { class: "skiff-ui" });
-    // the layer is a child of <body>, not of `.fuse`, so the tint does not inherit into it: the
-    // head and the lit picks would lose their colour the moment the card left the strip
-    host.style.cssText = "position:fixed;z-index:2147483647;display:none;--tint:" + (props.tint || "currentColor");
-    host.appendChild(card);
-    let closeT = 0;
-    const cancel = () => { if (closeT) { clearTimeout(closeT); closeT = 0; } };
-    const scheduleClose = () => {
-      cancel();
-      closeT = setTimeout(() => { setOpen(false); setHover(null); }, 160);
-    };
-    const place = () => {
-      // The card keeps the console's rule: the head sits on the chip's own box and the ladder
-      // grows away from it. In the bar the away direction is up, so the card's bottom edge is
-      // the chip's bottom and the head is the card's last row.
-      const r = chipHold.getBoundingClientRect();
-      const w = host.offsetWidth || 120;
-      const h = host.offsetHeight || 24;
-      const up = props.place !== "down";
-      host.style.left = Math.max(2, Math.min(r.left, window.innerWidth - w - 2)) + "px";
-      host.style.top = (up ? Math.max(2, r.bottom - h) : r.top) + "px";
-    };
-    const root = el("span", {
-      class: "fuse " + (props.axisClass || ""),
-      style: "--tint:" + (props.tint || "currentColor"),
-    }, chipHold);
-    root.addEventListener("mouseenter", () => { cancel(); setOpen(true); });
-    root.addEventListener("mouseleave", scheduleClose);
-    host.addEventListener("mouseenter", cancel);
-    host.addEventListener("mouseleave", scheduleClose);
-
-    createEffect(() => {
-      const lit = hover() != null ? hover() + 1 : cur();
-      const base = "thr " + (props.axisClass || "");
-      chipHold.className = base + (cur() > 0 ? " on" : "") + (open() ? " hidden" : "");
-      chipHead.className = base + (has() ? " on" : "");
-      card.className = "fuse-card" + (props.place === "down" ? "" : " up");
-      for (let i = 0; i < picks.length; i++) picks[i].className = "fuse-pick" + (i < lit ? " lit" : "");
-      if (open()) {
-        if (!host.isConnected) document.documentElement.appendChild(host);
-        host.style.display = "block";
-        place();
-      } else {
-        host.style.display = "none";
-        host.remove();
-      }
-      clear(chipHold);
-      chipHold.appendChild(head());
-      clear(chipHead);
-      chipHead.appendChild(head());
-    });
-    return root;
-  };
-
-  // ---- the tag capsule: a path in cells -------------------------------------------------------------
-  // Same markup as `tag_forest::capsule_html` and the console's capsule: one cell per segment, the leaf
-  // named, the ✕ floating over the left edge (laid out, it would leave the hole its hiding saves).
-  const Capsule = (props) => {
-    const node = el("span", { class: "capsule", "data-hint": props.path });
-    const all = String(props.path || "").split("::").filter(Boolean);
-    const last = all.length - 1;
-    // `leafOnly` is the row's rule (tag_forest::capsule with leaf_only): the capsule names the tag,
-    // and a path is named by its last segment. The whole path lives in the hint and the menu.
-    const leafOnly = props.leafOnly !== false;
-    const segs = leafOnly ? all.slice(Math.max(0, last)) : all;
-    segs.forEach((s, i) => node.appendChild(
-      el("span", { class: "seg" + ((leafOnly || i === last) ? " leaf" : "") }, s),
-    ));
-    if (props.onRemove) {
-      const x = el("span", { class: "cp-x", "data-hint": "remove " + props.path }, "✕");
-      x.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onRemove(); });
-      node.appendChild(x);
-    }
-    return node;
-  };
-
-  const Plus = (props) => {
-    const b = el("button", { class: "plus-b", "data-hint": props.title || "add a tag" },
-      svgOf("0 0 12 12", [{
-        t: "path", d: "M6 2.6v6.8M2.6 6h6.8", fill: "none", stroke: "currentColor",
-        "stroke-width": "1.3", "stroke-linecap": "round",
-      }]));
-    b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onClick(b); });
-    return b;
-  };
-
   // ---- the bar's left cluster: one Solid app, mounted into a hole the bar leaves for it ------------
-  // The bar (lib.js) knows how to talk to the daemon; this file knows how a mark, a rating and a
-  // capsule look. `state()` returns `{ read, pinned, importance, urgency, tags, tagIds }`, or null on
-  // a page mudrad does not track.
+  // The bar knows how to talk to the daemon; this file knows how a mark, a rating and a capsule look.
+  // `state()` returns `{ read, pinned, importance, urgency, tags, tagIds }`, or null on an untracked page.
   // ---- the tag pill --------------------------------------------------------------------------------
   // The console's row holds its tags in one pill: `.tags` is an 18px frame with 1px of padding, the
   // capsules inside wear no border of their own (a box in a box at this size reads as two tags), and
   // the `＋` is a round 14px button with its own hairline — so an empty strip still shows one ring,
-  // and a filled one shows two around the mark. Copied from styles.css, not invented.
+  // and a filled one shows two around the mark.
   const TagPill = (props) => {
     const s = () => props.state() || {};
-    // the mount root carries the scope class: `.skiff-ui` is display:contents there, so the pill
-    // inside stays a flex box while every rule keyed on `.skiff-ui` still reaches it
     const scope = el("span", { class: "skiff-ui", style: "display:contents" });
     const pill = el("span", { class: "tags-pill" });
     const list = el("span", { class: "tags-list" });
-    const add = el("button", { class: "b-add", "data-hint": props.title || "add a tag" },
-      svgOf("0 0 12 12", [{
-        t: "path", d: "M6 2.6v6.8M2.6 6h6.8", fill: "none", stroke: "currentColor",
-        "stroke-width": "1.3", "stroke-linecap": "round",
-      }]));
+    const add = el("button", { class: "b-add", "data-hint": props.title || "add a tag" }, plusSvg());
     add.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); props.onAdd(add); });
-    add.addEventListener("mouseenter", (e) => {
+    add.addEventListener("mouseenter", () => {
       if (props.onAddEnter) props.onAddEnter(add);
     });
     add.addEventListener("mouseleave", () => {
@@ -288,7 +63,7 @@
       const ids = st.tagIds || [];
       const leafOnly = st.leafOnly !== false;
       (st.tags || []).forEach((path, i) => list.appendChild(Capsule({
-        path, leafOnly,
+        path, leafOnly, hint: true,
         onRemove: ids[i] != null ? () => props.onTags(ids.filter((_, k) => k !== i)) : null,
       })));
     });
@@ -304,13 +79,13 @@
       Pin({ pinned: () => s().pinned, onToggle: () => props.onTogglePin() }),
       RankFuse({
         kind: "imp", label: "importance", axisClass: "imp",
-        tint: "oklch(0.78 0.14 75)", place: "up",
+        tint: "oklch(0.78 0.14 75)", place: "up", hint: true,
         value: () => s().importance || 0,
         onSet: (v) => props.onRank("importance", v),
       }),
       RankFuse({
         kind: "urg", label: "urgency", axisClass: "urg",
-        tint: "oklch(0.63 0.19 28.7)", place: "up",
+        tint: "oklch(0.63 0.19 28.7)", place: "up", hint: true,
         value: () => s().urgency || 0,
         onSet: (v) => props.onRank("urgency", v),
       }),
@@ -321,234 +96,14 @@
     return root;
   };
 
-  // ---- the tag picker: the forest as a cascade ------------------------------------------------
-  // Same shape and rules as the console's picker: the root rows open a level, a level's rows are
-  // picks and hover a row with children to unfold the next column beside it. The base level is
-  // replaced when a root is clicked; the trail is the hovered path to the right, each column
-  // starting on its parent row's line. Picking toggles membership and keeps the menu open; the
-  // menu closes after the pointer leaves it for a moment (or on Escape / a click outside).
-  const parentOf = (path) => {
-    const i = path.lastIndexOf("::");
-    return i < 0 ? "" : path.slice(0, i);
-  };
-
-  const TagPicker = (props) => {
-    // props: { rows: [{id, name, path, pick}], chosen: () => Set, onToggle(id), dir: "up"|"down" }
-    const [level, setLevel] = createSignal("");
-    const [trail, setTrail] = createSignal([]);
-    const cols = el("div", { class: "lcols" });
-    let chosenSet = new Set(props.chosen ? props.chosen() : []);
-    let base = null;
-    let trailDom = [];
-    let rowsRef = null;
-
-    const rowsNow = () => props.rows() || [];
-    const hasKids = (path, rows) => rows.some((r) => parentOf(r.path) === path);
-    const at = (path, rows) => rows.filter((r) => parentOf(r.path) === path);
-    const down = props.dir === "down";
-
-    // Child columns mirror the parent row, not the popup's top edge: downward they start at the
-    // parent's top edge, upward (the bottom bar) they end at the parent's bottom edge.
-    function placeTrail() {
-      const colsTop = cols.getBoundingClientRect().top;
-      for (const c of trailDom) {
-        if (!c.row || !c.row.isConnected) continue;
-        const pr = c.row.getBoundingClientRect();
-        const h = c.el.getBoundingClientRect().height;
-        const margin = down
-          ? pr.top - colsTop - 4
-          : pr.bottom + 4 - colsTop - h;
-        c.el.style.marginTop = margin + "px";
-      }
-    }
-
-    function buildColumn(path, colIndex, rows) {
-      const column = el("div", { class: "lcol" });
-      const items = new Map();
-      const list = at(path, rows);
-      if (!list.length) column.appendChild(el("div", { class: "mempty" }, "no tags here"));
-      for (const r of list) {
-        const pickable = r.pick !== false;
-        const item = el("button", {
-          class: "fitem" + (pickable && chosenSet.has(r.id) ? " on" : ""),
-          "data-hint": r.path,
-          title: r.path,
-        }, r.name || r.path.split("::").pop());
-        if (pickable) items.set(r.id, item);
-        const row = el("div", { class: "frow" }, item);
-        const kids = hasKids(r.path, rows);
-        if (kids) row.appendChild(el("span", { class: "fgo" }, "›"));
-        // Console uses mousemove, not mouseenter: the popup opens under a pointer that has not
-        // moved; a row landing there must not unfold a column nobody asked for.
-        row.addEventListener("mousemove", () => {
-          const cur = trail();
-          const prefix = colIndex < 0 ? [] : cur.slice(0, colIndex + 1);
-          const want = kids
-            ? prefix.concat([{ path: r.path, row }])
-            : prefix;
-          if (want.length !== cur.length ||
-              want.some((s, i) => s.path !== cur[i].path || s.row !== cur[i].row)) {
-            setTrail(want);
-          }
-        });
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (colIndex < 0 && !pickable) {
-            setLevel(r.path);
-            setTrail([]);
-            return;
-          }
-          if (pickable) props.onToggle(r.id);
-        });
-        column.appendChild(row);
-      }
-      return { el: column, items, path };
-    }
-
-    createEffect(() => {
-      const lv = level();
-      const rows = rowsNow();
-      if (base) base.el.remove();
-      base = buildColumn(lv, -1, rows);
-      cols.insertBefore(base.el, cols.firstChild);
-    });
-
-    createEffect(() => {
-      const want = trail();
-      const rows = rowsNow();
-      if (rows !== rowsRef) {
-        for (const c of trailDom) c.el.remove();
-        trailDom = [];
-        rowsRef = rows;
-      }
-      let keep = 0;
-      while (keep < want.length && keep < trailDom.length && trailDom[keep].path === want[keep].path) {
-        trailDom[keep].row = want[keep].row;
-        keep++;
-      }
-      while (trailDom.length > keep) {
-        const col = trailDom.pop();
-        col.el.remove();
-      }
-      for (let i = keep; i < want.length; i++) {
-        const built = buildColumn(want[i].path, i, rows);
-        trailDom.push({ ...built, path: want[i].path, row: want[i].row });
-        cols.appendChild(built.el);
-      }
-      placeTrail();
-    });
-
-    createEffect(() => {
-      chosenSet = props.chosen ? props.chosen() : new Set();
-      const mark = (items) => {
-        for (const [id, item] of items) item.classList.toggle("on", chosenSet.has(id));
-      };
-      if (base) mark(base.items);
-      for (const c of trailDom) mark(c.items);
-    });
-
-    return cols;
-  };
-
-  // a floating picker: fixed above the anchor, closed by Escape, a click outside, or a short delay
-  // after the pointer leaves (the hover crossing from the ＋ into the menu is the only reason for
-  // the delay; entering the menu cancels it).
   const openPicker = (anchor, opts) => {
     style();
-    const [rows, setRows] = createSignal(opts.rows || []);
-    const [chosen, setChosen] = createSignal(opts.chosen || new Set());
-    const host = el("div", { class: "skiff-ui" });
-    // `max-content` keeps the width independent of `left`: a fixed box whose width is shrink-to-fit
-    // can be squeezed by the space left of the anchor, which made the first correction move the
-    // whole menu a few pixels when the column finished mounting.
-    host.style.cssText = "position:fixed;z-index:2147483647;display:block;width:max-content;visibility:hidden";
-    document.documentElement.appendChild(host);
-    render(() => TagPicker({
-      rows, chosen,
-      dir: opts.dir || "up",
-      onToggle: (id) => {
-        const cur = chosen();
-        const next = new Set(cur);
-        if (next.has(id)) next.delete(id); else next.add(id);
-        setChosen(next);
-        opts.onToggle(id);
-      },
-    }), host);
-    let placed = false;
-    const place = () => {
-      const r = anchor.getBoundingClientRect();
-      const w = host.getBoundingClientRect().width;
-      if (!w) return;
-      const left = Math.max(4, Math.min(r.left, window.innerWidth - w - 4));
-      host.style.left = left + "px";
-      host.style.bottom = (window.innerHeight - r.top + 4) + "px";
-      if (!placed) {
-        placed = true;
-        host.style.visibility = "visible";
-      }
-    };
-    place();
-    if (!placed) requestAnimationFrame(place);
-    let ro = null;
-    if (window.ResizeObserver) {
-      ro = new ResizeObserver(place);
-      ro.observe(host);
-    }
-    let closeT = 0;
-    const keep = () => {
-      if (closeT) {
-        clearTimeout(closeT);
-        closeT = 0;
-      }
-    };
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      keep();
-      document.removeEventListener("mousedown", onDoc, true);
-      document.removeEventListener("keydown", onKey, true);
-      host.removeEventListener("mouseenter", keep);
-      host.removeEventListener("mouseleave", leave);
-      if (ro) ro.disconnect();
-      host.remove();
-      if (opts.onClose) opts.onClose();
-    };
-    const leave = () => {
-      keep();
-      closeT = setTimeout(close, 180);
-    };
-    const onDoc = (e) => {
-      if (!host.contains(e.target) && e.target !== anchor) close();
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        close();
-      }
-    };
-    host.addEventListener("mouseenter", keep);
-    host.addEventListener("mouseleave", leave);
-    setTimeout(() => {
-      if (closed) return;
-      document.addEventListener("mousedown", onDoc, true);
-      document.addEventListener("keydown", onKey, true);
-    }, 0);
-    return {
-      setRows: (r) => setRows(r),
-      setChosen: (c) => setChosen(c),
-      close,
-      keep,
-      leave,
-    };
+    return sharedOpenPicker(anchor, opts);
   };
 
   // ---- the stylesheet: the console's grammar, scoped so a page cannot inherit it -------------------
-  // Copied from crates/skiff-panel/ui/styles.css (.capsule/.seg/.cp-x, .fuse/.fuse-card/.fuse-pick,
-  // .g/.mark-n, .rd, .plus) with the strip's own sizes: the bar is 16px tall, the console's chips are
-  // 18. Class names are identical on purpose — one component, two hosts; the day the console binds
-  // this file, that section of its stylesheet retires.
+  // Shared widget geometry comes from crates/skiff-panel/ui/styles.css; only the colours differ,
+  // because the console is paper and this is a translucent strip over someone else's page.
   let styled = false;
   const style = () => {
     if (styled) return;

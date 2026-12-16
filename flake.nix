@@ -42,7 +42,7 @@
       devShells.${system}.default = pkgs.mkShell {
         # TypeScript is the console's UI language (crates/skiff-panel/ui/build.sh -> tsc);
         # node is the launcher runtime tsc needs.
-        packages = with pkgs; [ cargo rustc cmake ninja clang pkg-config rustfmt clippy nodejs typescript ];
+        packages = with pkgs; [ cargo rustc cmake ninja clang pkg-config rustfmt clippy nodejs typescript esbuild ];
         buildInputs = cefRuntime;
         shellHook = ''
           export CEF_PATH="$HOME/.local/share/cef"

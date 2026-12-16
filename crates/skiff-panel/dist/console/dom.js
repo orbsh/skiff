@@ -9,6 +9,7 @@ export const createMemo = S.createMemo;
 export const createRoot = S.createRoot;
 export const onCleanup = S.onCleanup;
 export const batch = S.batch;
+export const render = S.render;
 export const Show = S.Show;
 export const For = S.For;
 export function txt(value) {
