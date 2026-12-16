@@ -187,14 +187,13 @@
 .skiff-ui .fuse-card > .thr:hover { color: var(--m-muted); }
 .skiff-ui .fuse-card > .thr.on { color: var(--tint); background: transparent; }
 /* In the bottom bar the ladder grows upward while the head still lands on the chip: reverse the
-   card so the head is its bottom row, and give the bottom corners the chip's rounding. */
+   card so the head is its bottom row, and give the bottom corners the chip's rounding. The
+   options form a wide row above the head; no gap separates the head from the row. */
 .skiff-ui .fuse-card.up { flex-direction: column-reverse; padding: 3px 0 0; }
 .skiff-ui .fuse-card.up > .thr { border-radius: 0 0 6px 6px; }
-/* The ladder mirrors with the card: the first notch sits next to the head, so the lit run is the
-   stretch between the head and the hovered notch, not the stretch between the notch and the top. */
-.skiff-ui .fuse-card.up > .fuse-list { flex-direction: column-reverse; padding: 0 0 1px; }
-.skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: center;
-  padding: 1px 0 0; }
+.skiff-ui .fuse-card.up > .fuse-list { flex-direction: row; padding: 0 5px; margin-bottom: -1.5px; }
+.skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: row; align-items: flex-start;
+  padding: 0; }
 /* no padding and no gap: the marks touch, so the lit run reads as one bar of ink */
 .skiff-ui .fuse-pick { position: relative; background: none; border: none; padding: 0; cursor: pointer;
   color: var(--m-muted); display: flex; justify-content: center; }

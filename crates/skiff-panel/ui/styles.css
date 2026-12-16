@@ -89,8 +89,8 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 }
 /* top-aligned, never centred: the head has to sit on the chip's own row of pixels, and centring it
    against a taller ladder moves it down by the difference (2px was enough to see) */
-.fuse-card.row { flex-direction: row; align-items: flex-start; padding: 0 3px 0 0; column-gap: 4px; }
-.fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: center; padding: 1px 0 0; }
+.fuse-card.row { flex-direction: row; align-items: flex-start; padding: 0 3px 0 0; }
+.fuse-list { align-self: stretch; display: flex; flex-direction: row; align-items: flex-start; padding: 0 0 0 6px; }
 .fuse-card.row > .fuse-list { flex-direction: row; align-items: flex-start; padding: 0; }
 /* No padding and no gap: the marks touch, so the lit run reads as one bar of ink rather than five
    separate stars. Nothing is written on them — how much is said by how many are lit. */
@@ -102,12 +102,18 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .fuse-pick svg { width: 13px; height: 13px; display: block; }
 .fuse-pick.lit { color: var(--tint); }
 
-/* the chip in the card is the same box as the chip in the line; only the edge belongs to the card,
-   and the pointer resting on it must not light a ring inside it */
-.fuse-card > .thr { border-color: transparent; border-radius: 6px 6px 0 0; }
-.fuse-card.row > .thr { border-radius: 6px 0 0 6px; padding-right: 0; }
-.fuse-card > .thr:hover { border-color: transparent; color: var(--muted); }
-.fuse-card > .thr.on { color: var(--tint); border-color: var(--tint); background: transparent; }
+/* the chip in the card keeps the line chip's geometry (same icon position) without its frame;
+   the options row starts exactly at the head's bottom edge — no blank between head and picks */
+.fuse-card > .thr {
+  display: inline-flex; align-items: center; gap: 1px;
+  height: 13px; margin-top: 2.5px; padding: 0 0 0 6px; box-sizing: border-box;
+  border: none; background: none; cursor: pointer; color: var(--muted);
+  border-radius: 6px 6px 0 0;
+}
+.fuse-card > .thr b { font-weight: 600; }
+.fuse-card.row > .thr { border-radius: 6px 0 0 6px; margin-top: 0; padding-left: 0; }
+.fuse-card > .thr:hover { color: var(--muted); }
+.fuse-card > .thr.on { color: var(--tint); background: transparent; }
 /* The sort control is one button group: three keys and the direction arrow inside a single frame,
    so "what am I looking at" reads as one mode with three settings, not as three loose buttons. */
 .sortgrp {
