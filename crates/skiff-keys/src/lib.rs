@@ -47,7 +47,7 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "exportMd", group: "Page", label: "export markdown", help: "save the page as markdown", keys: &["m"] },
     Binding { action: "yank", group: "Page", label: "copy url / title", help: "yy copies the url, yt copies the title", keys: &["y"] },
     Binding { action: "close", group: "Page", label: "close page", help: "close the current tab (marks read)", keys: &["z"] },
-    Binding { action: "closeUnread", group: "Page", label: "close page, keep unread, back to index", help: "close the current tab without marking it read and return to the index", keys: &["Z"] },
+    Binding { action: "closeUnread", group: "Page", label: "close page, mark unread, back to index", help: "close the current tab, mark it unread, and return to the index", keys: &["Z"] },
 ];
 
 /// Parse a key spec (`"a"`, `"S"`, `"?"`, `"Alt+s"`, `"Space"`) into the byte and Alt flag the

@@ -886,13 +886,17 @@ impl SkiffStore {
     /// — close_target's `closed_at == 0` guard keeps that idempotent.
     /// Returns the target id, or None when the row is not open (no write).
     pub fn close_page(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<String>> {
-        self.close_page_with_mark(page, ts, true)
+        self.close_page_with_mark(page, ts, true, false)
     }
 
-    /// Close a page without turning it read: the browser's `z`/`:q` exit. The row is done with as a
-    /// live tab (`closed_at`), but the reader did not finish it; the read mark is theirs to set.
+    /// Close a page without touching its read mark (`on_before_close` / window or process close).
     pub fn close_page_unread(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<String>> {
-        self.close_page_with_mark(page, ts, false)
+        self.close_page_with_mark(page, ts, false, false)
+    }
+
+    /// Close a page AND clear its read mark (capital `Z`: close, mark unread, back to index).
+    pub fn close_page_as_unread(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<String>> {
+        self.close_page_with_mark(page, ts, false, true)
     }
 
     fn close_page_with_mark(
@@ -900,6 +904,7 @@ impl SkiffStore {
         page: &PageKey,
         ts: u64,
         mark_read: bool,
+        mark_unread: bool,
     ) -> StoreResult<Option<String>> {
         let Some(p) = self.pages.get_row(page)? else {
             return Ok(None);
@@ -915,6 +920,8 @@ impl SkiffStore {
             // `mark_done` writes the page state and touches the row, so the console's delta carries
             // both the closed flag and the read mark in the same frame.
             self.mark_done(page.id, ts)?;
+        } else if mark_unread {
+            self.mark_unread(page.id)?;
         }
         self.touch_page(page.id);
         self.emit_page_event(

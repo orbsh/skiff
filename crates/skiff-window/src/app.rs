@@ -2224,8 +2224,12 @@ wrap_life_span_handler! {
                         report(browser, "/page_close", |body| {
                             if page_id != 0 {
                                 body.insert("page_id".into(), json!(page_id));
-                                // Lowercase z/:q and the index square mark read; capital Z does not.
+                                // Lowercase z/:q and the index square mark read; capital Z marks
+                                // unread and returns to the index.
                                 body.insert("mark_read".into(), json!(!unread));
+                                if unread {
+                                    body.insert("mark_unread".into(), json!(true));
+                                }
                             }
                         });
                         if unread {

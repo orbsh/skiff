@@ -1868,15 +1868,25 @@ impl Verbs {
         let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
             return Ok(json!({ "skipped": "no page id" }));
         };
-        // Capital Z closes without touching the read mark; lowercase z/:q and the index square report
-        // `mark_read: true`. A missing field (older browsers, on_before_close) stays unread.
+        // Capital Z closes, marks unread and goes back to the index; lowercase z/:q and the index
+        // square report `mark_read: true`. A missing field (older browsers, on_before_close) leaves
+        // the read mark as it was.
         let mark_read = req
             .get("mark_read")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mark_unread = req
+            .get("mark_unread")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let closed = if mark_read {
             self.store
                 .close_page(&PageKey { id: page_id }, now_ms())
+                .map_err(err)?
+                .is_some()
+        } else if mark_unread {
+            self.store
+                .close_page_as_unread(&PageKey { id: page_id }, now_ms())
                 .map_err(err)?
                 .is_some()
         } else {

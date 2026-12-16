@@ -918,6 +918,23 @@ fn a_page_closed_without_a_read_mark_stays_unread() {
     assert!(!state.read(), "the read mark is the reader's to set");
 }
 
+#[test]
+fn a_page_closed_as_unread_clears_an_existing_read_mark() {
+    let (_d, mut s) = open_tmp();
+    let batch = vec![info("T1", "https://a.test", "A", "")];
+    s.sync_targets(7, &batch, 1000, true).unwrap();
+    let pk = s.pages_of_instance(7, false).unwrap().remove(0).0;
+    s.mark_done(pk.id, 2000).unwrap();
+    assert!(s.page_state(pk.id).unwrap().read());
+
+    s.close_page_as_unread(&pk, 3000).unwrap();
+    let row = s.pages.get_row(&pk).unwrap().unwrap();
+    assert_eq!(row.closed_at, 3000);
+    let state = s.page_state(pk.id).unwrap();
+    assert_eq!(state.done, 0, "capital Z clears the read mark");
+    assert!(!state.read());
+}
+
 // ================= the touched journal (the delta push's input) =================
 
 #[test]
