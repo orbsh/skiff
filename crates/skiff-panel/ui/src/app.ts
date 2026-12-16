@@ -1,0 +1,107 @@
+// Console shell: the one `.panel`, the surface switch (published to the rail as
+// `__skiff_sections` / `window.__skiff_set_view`), and the initial config read.
+
+import { el } from "./dom.js";
+import { makeScope, installPush, loadInitialConfig, configNow, request, type Scope } from "./api.js";
+import type { View } from "./view.js";
+import * as page from "./page.js";
+import * as tag from "./tag.js";
+import * as hook from "./hook.js";
+import * as adblock from "./adblock.js";
+import * as event from "./event.js";
+import * as extractor from "./extractor.js";
+import * as setting from "./setting.js";
+import * as keys from "./keys.js";
+import * as about from "./about.js";
+
+const BANDS: [string, string][] = [
+  ["page", "#7f8fa6"],
+  ["tag", "#8f7fbf"],
+  ["hook", "#5f9ea0"],
+  ["adblock", "#c0885f"],
+  ["event", "#6f9f6f"],
+  ["extractor", "#b06f8f"],
+  ["setting", "#8a919b"],
+  ["keys", "#a69062"],
+  ["about", "#9a8f7c"],
+];
+
+const MODULES: Record<string, { mount: (scope: Scope) => View }> = {
+  page, tag, hook, adblock, event, extractor, setting, keys, about,
+};
+
+async function main() {
+  installPush();
+  await loadInitialConfig();
+  const panel = el("div", { class: "panel", style: `--indent: ${Number(configNow().indent) || 1.4}em` });
+  document.body.appendChild(panel);
+
+  const rootScope = makeScope();
+  rootScope.onConfig((patch) => {
+    if (patch.indent != null) panel.style.setProperty("--indent", `${Number(patch.indent) || 1.4}em`);
+  });
+
+  let currentName = "page";
+  let currentView: View | null = null;
+  let currentScope: Scope | null = null;
+
+  const publish = (name: string) => {
+    (window as any).__skiff_view = name;
+    const sections = BANDS.map(([name, colour]) => ({ name, colour }));
+    (window as any).__skiff_sections = sections;
+    const poke = (window as any).__skiff_rail_poke;
+    if (typeof poke === "function") {
+      try { poke(); } catch { /* rail not installed yet */ }
+    }
+    void request("/sections", { sections, view: name }).catch(() => {});
+  };
+
+  const show = (name: string) => {
+    const mod = MODULES[name];
+    if (!mod) return;
+    if (currentView?.destroy) {
+      try { currentView.destroy(); } catch (e) { console.warn(e); }
+    }
+    currentScope?.close();
+    currentView = null;
+    currentScope = null;
+    for (const child of [...panel.children]) {
+      if (!(child as HTMLElement).dataset?.chrome) child.remove();
+    }
+    currentName = name;
+    publish(name);
+    const scope = makeScope();
+    currentScope = scope;
+    let view: View;
+    try {
+      view = mod.mount(scope);
+    } catch (e: any) {
+      view = { el: el("div", { class: "err" }, `failed to mount ${name}: ${e?.message || e}`) };
+      console.warn(e);
+    }
+    currentView = view;
+    if (view.full) {
+      panel.appendChild(view.el);
+    } else {
+      const col = el("div", { class: "col" }, el("main", { class: "tree" }, view.el));
+      panel.appendChild(col);
+    }
+    panel.dataset.view = name;
+  };
+
+  (window as any).__skiff_set_view = (name: string) => {
+    if (typeof name === "string" && MODULES[name] && name !== currentName) show(name);
+  };
+  (window as any).__skiff_sections = BANDS.map(([name, colour]) => ({ name, colour }));
+  (window as any).__skiff_view = currentName;
+  publish("page");
+  show("page");
+}
+
+main().catch((e) => {
+  console.error(e);
+  const out = document.createElement("pre");
+  out.style.cssText = "color:#b00;padding:16px;white-space:pre-wrap";
+  out.textContent = `console failed to start: ${e?.stack || e}`;
+  document.body.appendChild(out);
+});

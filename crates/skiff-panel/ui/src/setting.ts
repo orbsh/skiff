@@ -1,0 +1,713 @@
+// Settings — the console's view of the keys a running extension can change.
+//
+// One section per config.kdl group, one row per key. The control is the type:
+// colour panel, slider, number, switch, or text. There is no Save button — every
+// edit goes to `/setting_set` as it happens. `/setting_ls` seeds the rows; a
+// refused write (or a successful section reset) pulls once so the screen stops
+// showing a value the store does not hold.
+
+import type { Scope } from "./api.js";
+import type { View } from "./view.js";
+import {
+  el,
+  show,
+  txt,
+  into,
+  createSignal,
+  createEffect,
+  createMemo,
+} from "./dom.js";
+
+interface SettingRow {
+  group: string;
+  name: string;
+  key: string;
+  control: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  help?: string;
+  value?: any;
+  override?: string;
+}
+
+// ================= colour =================
+
+type Terms = [number, number, number, number];
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function mod360(v: number): number {
+  const r = v % 360;
+  const out = r < 0 ? r + 360 : r;
+  return out === 0 ? 0 : out;
+}
+
+function parseF64(text: string): number | null {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
+function srgbToLinear(c: number): number {
+  if (c <= 0.04045) return c / 12.92;
+  return Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function rgbToOklch(r: number, g: number, b: number): [number, number, number] {
+  const lr = srgbToLinear(r);
+  const lg = srgbToLinear(g);
+  const lb = srgbToLinear(b);
+  const l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+  const m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+  const s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+  const l_ = Math.cbrt(l);
+  const m_ = Math.cbrt(m);
+  const s_ = Math.cbrt(s);
+  const okL = 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_;
+  const okA = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_;
+  const okB = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_;
+  const c = Math.sqrt(okA * okA + okB * okB);
+  const h = c < 1e-6 ? 0 : mod360((Math.atan2(okB, okA) * 180) / Math.PI);
+  return [clamp(okL, 0, 1), c, h];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = h / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  switch (Math.trunc(hp)) {
+    case 0:
+      r = c; g = x; b = 0;
+      break;
+    case 1:
+      r = x; g = c; b = 0;
+      break;
+    case 2:
+      r = 0; g = c; b = x;
+      break;
+    case 3:
+      r = 0; g = x; b = c;
+      break;
+    case 4:
+      r = x; g = 0; b = c;
+      break;
+    default:
+      r = c; g = 0; b = x;
+      break;
+  }
+  const m = l - c / 2;
+  return [r + m, g + m, b + m];
+}
+
+function hexDigit(ch: string): number | null {
+  if (!/^[0-9a-fA-F]$/.test(ch)) return null;
+  return parseInt(ch, 16);
+}
+
+function parseChannels(body: string): Terms | null {
+  const t = body.trim();
+  if (t.startsWith("#")) {
+    const digits = Array.from(t.slice(1));
+    const one = (ch: string): number | null => {
+      const d = hexDigit(ch);
+      return d === null ? null : d / 15;
+    };
+    const two = (a: string, b: string): number | null => {
+      const da = hexDigit(a);
+      const db = hexDigit(b);
+      if (da === null || db === null) return null;
+      return (da * 16 + db) / 255;
+    };
+    if (digits.length === 3) {
+      const r = one(digits[0]);
+      const g = one(digits[1]);
+      const b = one(digits[2]);
+      if (r === null || g === null || b === null) return null;
+      return [r, g, b, 1];
+    }
+    if (digits.length === 6) {
+      const r = two(digits[0], digits[1]);
+      const g = two(digits[2], digits[3]);
+      const b = two(digits[4], digits[5]);
+      if (r === null || g === null || b === null) return null;
+      return [r, g, b, 1];
+    }
+    if (digits.length === 8) {
+      const r = two(digits[0], digits[1]);
+      const g = two(digits[2], digits[3]);
+      const b = two(digits[4], digits[5]);
+      const a = two(digits[6], digits[7]);
+      if (r === null || g === null || b === null || a === null) return null;
+      return [r, g, b, a];
+    }
+    return null;
+  }
+  let inner: string;
+  if (t.startsWith("rgba(")) inner = t.slice(5);
+  else if (t.startsWith("rgb(")) inner = t.slice(4);
+  else return null;
+  const nums = inner
+    .replace(/\)+$/, "")
+    .replace(/[,\/]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => p.replace(/%+$/, ""));
+  if (nums.length < 3) return null;
+  const r = parseF64(nums[0]);
+  const g = parseF64(nums[1]);
+  const b = parseF64(nums[2]);
+  if (r === null || g === null || b === null) return null;
+  let a = 1;
+  if (nums.length >= 4) {
+    const av = parseF64(nums[3]);
+    if (av !== null) a = av > 1 ? av / 255 : av;
+  }
+  return [r / 255, g / 255, b / 255, clamp(a, 0, 1)];
+}
+
+function parseColor(input: string): Terms | null {
+  const t = input.trim();
+  let inner: string | null = null;
+  if (t.startsWith("oklch(")) inner = t.slice(6);
+  else if (t.startsWith("oklcha(")) inner = t.slice(7);
+  if (inner !== null) {
+    const parts: number[] = [];
+    for (const tok of inner
+      .replace(/\)+$/, "")
+      .replace(/[,\/]/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)) {
+      const n = parseF64(tok.replace(/%+$/, ""));
+      if (n !== null) parts.push(n);
+    }
+    if (parts.length < 3) return null;
+    let l = parts[0];
+    if (l > 1.5) l /= 100;
+    let a = parts.length >= 4 ? parts[3] : 1;
+    if (a > 1) a /= 100;
+    return [clamp(l, 0, 1), Math.max(0, parts[1]), mod360(parts[2]), clamp(a, 0, 1)];
+  }
+  inner = null;
+  if (t.startsWith("hsl(")) inner = t.slice(4);
+  else if (t.startsWith("hsla(")) inner = t.slice(5);
+  if (inner !== null) {
+    const parts = inner
+      .replace(/\)+$/, "")
+      .replace(/[,\/]/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((p) => p.replace(/%+$/, ""));
+    if (parts.length < 3) return null;
+    const h = parseF64(parts[0]);
+    const sat = parseF64(parts[1]);
+    const lig = parseF64(parts[2]);
+    if (h === null || sat === null || lig === null) return null;
+    let a = 1;
+    if (parts.length >= 4) {
+      const av = parseF64(parts[3]);
+      if (av !== null) a = av;
+    }
+    const [r, g, b] = hslToRgb(
+      mod360(h),
+      clamp(sat / 100, 0, 1),
+      clamp(lig / 100, 0, 1),
+    );
+    const [l, c, hh] = rgbToOklch(r, g, b);
+    return [l, c, hh, clamp(a, 0, 1)];
+  }
+  const ch = parseChannels(t);
+  if (!ch) return null;
+  const [r, g, b, a] = ch;
+  const [l, c, h] = rgbToOklch(r, g, b);
+  return [l, c, h, a];
+}
+
+function num(v: number, decimals: number): string {
+  if (decimals === 0) return v.toFixed(0);
+  const s = v.toFixed(decimals);
+  const dot = s.indexOf(".");
+  if (dot < 0) return s;
+  const int = s.slice(0, dot);
+  const frac = s.slice(dot + 1).replace(/0+$/, "");
+  return frac ? `${int}.${frac}` : int;
+}
+
+function literal([l, c, h, a]: Terms): string {
+  const body = `${num(l, 3)} ${num(c, 3)} ${num(h, 0)}`;
+  if (a >= 0.999) return `oklch(${body})`;
+  return `oklch(${body} / ${num(a, 2)})`;
+}
+
+function swatchStyle(terms: Terms): string {
+  return (
+    "width:18px;height:18px;border-radius:4px;flex:0 0 auto;" +
+    "border:1px solid var(--border,oklch(0.387 0 0));" +
+    `background:${literal(terms)};cursor:pointer;`
+  );
+}
+
+// ================= paint on the track =================
+
+function hueRamp([l, c, _h, a]: Terms): string {
+  const stops: string[] = [];
+  for (let i = 0; i <= 12; i++) {
+    stops.push(
+      `oklch(${num(l, 3)} ${num(Math.max(c, 0.01), 3)} ${i * 30}deg / ${num(a, 2)})`,
+    );
+  }
+  return `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
+function chromaRamp([l, _c, h, a]: Terms): string {
+  return (
+    `linear-gradient(to right, oklch(${num(l, 3)} 0 ${num(h, 0)} / ${num(a, 2)}), ` +
+    `oklch(${num(l, 3)} 0.4 ${num(h, 0)} / ${num(a, 2)}))`
+  );
+}
+
+function lightnessRamp([_l, c, h, a]: Terms): string {
+  return (
+    `linear-gradient(to right, oklch(0 ${num(c, 3)} ${num(h, 0)} / ${num(a, 2)}), ` +
+    `oklch(1 ${num(c, 3)} ${num(h, 0)} / ${num(a, 2)}))`
+  );
+}
+
+function alphaRamp([l, c, h]: Terms): string {
+  return (
+    "repeating-conic-gradient(oklch(0.786 0 0) 0% 25%, oklch(0.961 0 0) 0% 50%) 0 0 / 8px 8px, " +
+    `linear-gradient(to right, oklch(${num(l, 3)} ${num(c, 3)} ${num(h, 0)} / 0), ` +
+    `oklch(${num(l, 3)} ${num(c, 3)} ${num(h, 0)} / 1))`
+  );
+}
+
+// ================= rows =================
+
+function rawValue(v: any): string {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+function errorText(e: any): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function crowRow(
+  label: string,
+  max: number,
+  step: number,
+  value: () => number,
+  set: (n: number) => void,
+  paint: () => string,
+  onPut: () => void,
+): HTMLElement {
+  const range = el("input", {
+    class: "crange",
+    type: "range",
+    min: "0",
+    max: String(max),
+    step: String(step),
+    value: num(value(), 3),
+    style: () => `background:${paint()};`,
+    onInput: (ev: Event) => {
+      const n = parseF64((ev.currentTarget as HTMLInputElement).value);
+      if (n !== null) {
+        set(n);
+        onPut();
+      }
+    },
+  });
+  return el(
+    "div",
+    { class: "crow" },
+    el("span", { class: "clabel" }, label),
+    range,
+    el("span", { class: "cnum" }, txt(() => num(value(), 2))),
+  );
+}
+
+function normalizeRows(answer: any): SettingRow[] {
+  const raw = Array.isArray(answer?.settings) ? answer.settings : [];
+  return raw.map((r: any) => ({
+    group: typeof r?.group === "string" ? r.group : "",
+    name: typeof r?.name === "string" ? r.name : "",
+    key: typeof r?.key === "string" ? r.key : "",
+    control: typeof r?.control === "string" ? r.control : "",
+    min: typeof r?.min === "number" ? r.min : undefined,
+    max: typeof r?.max === "number" ? r.max : undefined,
+    step: typeof r?.step === "number" ? r.step : undefined,
+    help: typeof r?.help === "string" ? r.help : undefined,
+    value: r?.value,
+    override: typeof r?.override === "string" ? r.override : undefined,
+  }));
+}
+
+function groupRows(rows: SettingRow[]): [string, SettingRow[]][] {
+  const out: [string, SettingRow[]][] = [];
+  const byGroup = new Map<string, SettingRow[]>();
+  for (const r of rows) {
+    let list = byGroup.get(r.group);
+    if (!list) {
+      list = [];
+      byGroup.set(r.group, list);
+      out.push([r.group, list]);
+    }
+    list.push(r);
+  }
+  return out;
+}
+
+export function mount(scope: Scope): View {
+  const [rows, setRows] = createSignal<SettingRow[]>([]);
+  const [err, setErr] = createSignal("");
+
+  let alive = true;
+  let timer: any = null;
+  let requestSeq = 0;
+
+  async function pullNow(): Promise<void> {
+    const seq = ++requestSeq;
+    try {
+      const answer = await scope.request("/setting_ls", {});
+      if (!alive || seq !== requestSeq) return;
+      setRows(normalizeRows(answer));
+      setErr("");
+    } catch (e: any) {
+      if (!alive || seq !== requestSeq) return;
+      setErr(errorText(e));
+    }
+  }
+
+  function schedulePull(delay = 150): void {
+    if (!alive) return;
+    if (timer != null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void pullNow();
+    }, delay);
+  }
+
+  function post(path: string, body: any): void {
+    void scope.verb(path, body).then(
+      () => {
+        if (!alive) return;
+        setErr("");
+        if (path === "/setting_reset") schedulePull();
+      },
+      (e: any) => {
+        if (!alive) return;
+        setErr(errorText(e));
+        schedulePull();
+      },
+    );
+  }
+
+  function rowView(row: SettingRow): HTMLElement {
+    const raw = rawValue(row.value);
+    const control = row.control || "";
+    const swap = control !== "color" && control !== "slider";
+    const [pin, setPin] = createSignal(false);
+    const [typing, setTyping] = createSignal(false);
+    const togglePin = () => setPin(!pin());
+    const save = (value: string) => post("/setting_set", { key: row.key, value });
+
+    let body: HTMLElement;
+
+    if (control === "color") {
+      const start: Terms = parseColor(raw) ?? [0.6, 0, 0, 1];
+      const [l, setL] = createSignal(start[0]);
+      const [c, setC] = createSignal(start[1]);
+      const [h, setH] = createSignal(start[2]);
+      const [a, setA] = createSignal(start[3]);
+      const [text, setText] = createSignal(raw);
+
+      const put = () => {
+        const v = literal([l(), c(), h(), a()]);
+        setText(v);
+        save(v);
+      };
+
+      const panel = el(
+        "div",
+        { class: "cpanel" },
+        el(
+          "div",
+          { class: "chead" },
+          el("button", {
+            class: "cswatch",
+            type: "button",
+            title: "click to keep the panel open",
+            style: () => swatchStyle([l(), c(), h(), a()]),
+            onClick: togglePin,
+          }),
+          el("span", { class: "clit" }, txt(() => text())),
+        ),
+        el(
+          "div",
+          { class: "cbody" },
+          crowRow(
+            "L",
+            1.0,
+            0.005,
+            () => l(),
+            setL,
+            () => lightnessRamp([l(), c(), h(), a()]),
+            put,
+          ),
+          crowRow(
+            "C",
+            0.4,
+            0.005,
+            () => c(),
+            setC,
+            () => chromaRamp([l(), c(), h(), a()]),
+            put,
+          ),
+          crowRow(
+            "H",
+            360.0,
+            1.0,
+            () => h(),
+            setH,
+            () => hueRamp([l(), c(), h(), a()]),
+            put,
+          ),
+          crowRow(
+            "A",
+            1.0,
+            0.01,
+            () => a(),
+            setA,
+            () => alphaRamp([l(), c(), h(), a()]),
+            put,
+          ),
+        ),
+      );
+      body = el("div", { class: "cfield" }, panel);
+    } else if (control === "slider") {
+      const min = row.min ?? 0;
+      const max = row.max ?? 100;
+      const step = row.step ?? 1;
+      const initial = parseF64(raw) ?? min;
+      const [v, setV] = createSignal(initial);
+      let numInput: HTMLInputElement | null = null;
+
+      const range = el("input", {
+        type: "range",
+        min: String(min),
+        max: String(max),
+        step: String(step),
+        value: () => num(v(), 2),
+        onInput: (ev: Event) => {
+          const n = parseF64((ev.currentTarget as HTMLInputElement).value);
+          if (n !== null) {
+            setV(n);
+            if (numInput && document.activeElement !== numInput) {
+              numInput.value = num(n, 2);
+            }
+            save(num(n, 2));
+          }
+        },
+      });
+
+      numInput = el("input", {
+        class: "inplace num",
+        type: "number",
+        min: String(min),
+        max: String(max),
+        step: String(step),
+        value: num(initial, 2),
+        onInput: (ev: Event) => {
+          const n = parseF64((ev.currentTarget as HTMLInputElement).value);
+          if (n !== null) {
+            setV(n);
+            save(num(n, 2));
+          }
+        },
+        onBlur: (ev: FocusEvent) => {
+          const input = ev.currentTarget as HTMLInputElement;
+          input.value = num(v(), 2);
+          setTyping(false);
+        },
+      }) as HTMLInputElement;
+
+      body = el(
+        "div",
+        { class: "set-slot" },
+        el(
+          "span",
+          {
+            class: "set-val",
+            title: "double-click to type a number",
+            onDblClick: () => setTyping(true),
+          },
+          txt(() => num(v(), 2)),
+        ),
+        el("div", { class: "set-edit" }, range),
+        numInput,
+      );
+    } else if (control === "int") {
+      const [v, setV] = createSignal(raw);
+      body = el(
+        "div",
+        { class: "set-slot" },
+        el("span", { class: "set-val" }, txt(() => v())),
+        el("input", {
+          class: "inplace num",
+          type: "number",
+          value: raw,
+          onInput: (ev: Event) => {
+            const t = (ev.currentTarget as HTMLInputElement).value;
+            setV(t);
+            save(t);
+          },
+        }),
+      );
+    } else if (control === "bool") {
+      const initial = raw === "true" || raw === "1";
+      const [v, setV] = createSignal(initial);
+      body = el(
+        "div",
+        { class: "set-slot" },
+        el("span", { class: "set-val" }, txt(() => (v() ? "on" : "off"))),
+        el("input", {
+          class: "inplace check",
+          type: "checkbox",
+          checked: initial,
+          onChange: (ev: Event) => {
+            const on = (ev.currentTarget as HTMLInputElement).checked;
+            setV(on);
+            save(String(on));
+          },
+        }),
+      );
+    } else {
+      // text, colour lists, and anything the colour field could not read
+      const [v, setV] = createSignal(raw);
+      body = el(
+        "div",
+        { class: "set-slot" },
+        el("span", { class: "set-val" }, txt(() => {
+          const t = v();
+          return t.length ? t : "—";
+        })),
+        el("input", {
+          class: "inplace text",
+          type: "text",
+          spellcheck: "false",
+          value: raw,
+          onInput: (ev: Event) => {
+            const t = (ev.currentTarget as HTMLInputElement).value;
+            setV(t);
+            save(t);
+          },
+        }),
+      );
+    }
+
+    const help = row.help ?? "";
+    return el(
+      "div",
+      {
+        class: () => {
+          let cls = "set-row";
+          if (swap) cls += " swap";
+          if (pin()) cls += " pin";
+          if (typing()) cls += " typing";
+          return cls;
+        },
+        "data-key": row.key,
+      },
+      el(
+        "div",
+        { class: "set-main" },
+        el(
+          "span",
+          {
+            class: "set-name",
+            title: "click to keep the editor open",
+            onClick: togglePin,
+          },
+          row.name,
+        ),
+        body,
+      ),
+      help ? el("div", { class: "set-help" }, help) : null,
+    );
+  }
+
+  function sectionView(group: string, rs: SettingRow[]): HTMLElement {
+    return el(
+      "section",
+      { class: "set-sec" },
+      el(
+        "h3",
+        null,
+        group,
+        el(
+          "button",
+          {
+            class: "set-reset",
+            title: "reset this section to config.kdl",
+            onClick: () => post("/setting_reset", { group }),
+          },
+          "\u21ba",
+        ),
+      ),
+      rs.map(rowView),
+    );
+  }
+
+  const holder = el("span", { style: "display:contents" });
+  const sections = createMemo(() => groupRows(rows()));
+  createEffect(() => {
+    into(
+      holder,
+      sections().map(([group, rs]) => sectionView(group, rs)),
+    );
+  });
+
+  const wrap = el(
+    "div",
+    { class: "set-wrap" },
+    show(
+      () => err() !== "",
+      () => el("div", { class: "hk-err" }, txt(() => err())),
+    ),
+    holder,
+    el(
+      "div",
+      { class: "set-foot" },
+      "Saved as you change them. A key that decides a launch — proxy, search URL, guests, port — is not here: it lives in config.kdl, where the machine's owner writes it.",
+    ),
+  );
+
+  schedulePull();
+
+  return {
+    el: wrap,
+    destroy() {
+      alive = false;
+      if (timer != null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}

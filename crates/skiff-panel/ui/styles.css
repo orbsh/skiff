@@ -1,7 +1,7 @@
-/* mudra console panel (wasm edition) — full port of frontend/ui/src/styles.css.
+/* skiff console — full port of mudra's frontend/ui/src/styles.css.
    The class grammar is the shared contract with crates/tag-forest (capsule /
-   chip / rank) and the views in crates/skiff-panel/src (lib.rs = the page tree
-   + shell, events.rs / hooks.rs = the two operator surfaces); keep both sides
+   chip / rank) and the views in crates/skiff-panel/ui/src (page.ts = the page tree
+   + shell, event.ts / hook.ts = the operator surfaces); keep both sides
    in sync. */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 /* gruvbox light: bg0 = the light-yellow page, bg1 = card, fg1 = body text.
@@ -673,3 +673,31 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .about-v { color: var(--fg); font-family: var(--mono, ui-monospace, monospace); font-size: 12px; user-select: text; overflow-wrap: anywhere; }
 .about-subject { font-family: inherit; }
 .about-note { color: var(--muted); font-size: 11px; }
+
+/* ---- keys: the keyboard shortcut map ---- */
+.keys-wrap { overflow-y: auto; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.keys-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px 0; }
+.keys-title { font-size: 12px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); }
+.keys-reset {
+  font: inherit; font-size: 11px; color: var(--fg); background: var(--chip);
+  border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer;
+}
+.keys-reset:hover { background: var(--panel); }
+.keys-sec { padding: 0 14px; }
+.keys-sec h3 {
+  margin: 8px 0 4px; padding-bottom: 3px; border-bottom: 1px solid var(--line);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.keys-row { display: grid; grid-template-columns: 132px 150px 1fr; gap: 10px; align-items: baseline; padding: 3px 2px; }
+.keys-row.changed .keys-key { border-color: oklch(0.68 0.14 78); color: oklch(0.48 0.12 60); }
+.keys-key {
+  font: inherit; font-size: 11.5px; font-family: var(--mono, ui-monospace, monospace);
+  text-align: left; color: var(--fg); background: var(--chip);
+  border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.keys-key:hover, .keys-key:focus { background: var(--panel); outline: none; }
+.keys-key.arming { border-color: oklch(0.68 0.14 78); background: var(--panel); }
+.keys-label { color: var(--fg); }
+.keys-help { color: var(--muted); font-size: 11px; }
+.keys-foot { color: var(--muted); font-size: 11px; padding: 4px 14px 14px; }

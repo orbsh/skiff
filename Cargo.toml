@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/skiff-store", "crates/tag-forest", "crates/skiff-panel", "crates/skiffd", "crates/skiff-window"]
+members = ["crates/skiff-keys", "crates/skiff-store", "crates/tag-forest", "crates/skiffd", "crates/skiff-window"]
 
 [workspace.package]
 edition = "2024"
@@ -24,22 +24,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 kdl = { version = "6", features = ["v1-fallback"] }
-
-# ---- panel wasm ----
-# Exact pin: trunk invokes the NixOS-packaged wasm-bindgen-cli (0.2.127); a crate/binary mismatch
-# makes trunk's glue step fail.
-wasm-bindgen = "=0.2.127"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
-  "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "Storage",
-  "Window", "Element", "DomRect", "HtmlElement", "HtmlSelectElement",
-  "Event",
-  "Document", "HtmlCanvasElement", "CanvasRenderingContext2d", "TextMetrics",
-] }
-serde = { version = "1", features = ["derive"] }
-leptos = { version = "0.8", default-features = false, features = ["csr"] }
-web-time = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

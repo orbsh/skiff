@@ -2,9 +2,10 @@
 //!
 //! The panel used to be a directory that mudrad served over HTTP on :9299 while the console talked to
 //! it over a WebSocket on :9300. Two ports, one process, and a page whose origin had nothing to do with
-//! skiff. Here the assets are compiled into `skiffd` (they are static bytes after `trunk build`) and
-//! served through CEF's own scheme machinery, so the console's origin *is* skiff, it loads with the
-//! browser process already running, and there is nothing to start, watch or find a free port for.
+//! skiff. Here the assets are compiled into `skiffd` (they are the static output of
+//! `crates/skiff-panel/ui/build.sh`) and served through CEF's own scheme machinery, so the console's
+//! origin *is* skiff, it loads with the browser process already running, and there is nothing to
+//! start, watch or find a free port for.
 //!
 //! A custom scheme only reaches a handler if the app registered it as a scheme before `initialize`
 //! (`on_register_custom_schemes` in `app.rs`); the handler comes after, once the context exists.
@@ -30,8 +31,7 @@ fn mime(path: &str) -> (&'static str, bool) {
         Some("png") => ("image/png", false),
         Some("ico") => ("image/x-icon", false),
         Some("woff2") => ("font/woff2", false),
-        // Trunk fingerprints nothing (`filehash = false`), so this is the last resort, not the norm:
-        // an unknown file is served as bytes rather than guessed at.
+        // Unknown suffix: serve bytes rather than guess at a MIME type.
         _ => ("application/octet-stream", false),
     }
 }

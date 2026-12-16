@@ -37,18 +37,9 @@
           })
       })()
     </script>
-  <link rel="modulepreload" href="/skiff-panel.js" crossorigin="anonymous"><link rel="preload" href="/skiff-panel_bg.wasm" crossorigin="anonymous" as="fetch" type="application/wasm"></head>
+  </head>
   <body>
-<script type="module">
-import init, * as bindings from '/skiff-panel.js';
-
-const wasm = await init({ module_or_path: '/skiff-panel_bg.wasm' });
-
-
-window.wasmBindings = bindings;
-
-
-dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
-
-</script></body>
+    <script src="/solid.js"></script>
+    <script type="module" src="/console/app.js"></script>
+  </body>
 </html>

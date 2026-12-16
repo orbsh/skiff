@@ -83,7 +83,7 @@ outside is the console's own boundary, its inside is what the console is made of
 surface, lowercase, because those words have always been lowercase. A click sets the surface: the rail is
 injected into the console's own page, so the click is a call in that page, not a message.
 
-The `about` surface is static build metadata: the crate version always, and when the panel was built inside a git checkout, the short commit sha and its subject (with `-dirty` when the work tree was not clean). `crates/skiff-panel/build.rs` runs git and publishes the values as `SKIFF_GIT_*` compile-time env constants; a build without `.git` shows only the version. A proc macro could run git at expansion too, but it would not make cargo rerun on a new commit; `build.rs` with `cargo:rerun-if-changed` on `.git/HEAD`, the branch ref and `packed-refs` is the mechanism that tracks the repository.
+The `about` surface is static build metadata: the version always, and when the console was built inside a git checkout, the short commit sha and its subject (with `-dirty` when the work tree was not clean). `crates/skiff-panel/ui/build.sh` runs git and writes `ui/src/about.generated.ts` before invoking `tsc`; a build without `.git` shows only the version.
 
 The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
 from, so it has to be legible. It is, one sub-band per surface, and the group height gets N times a

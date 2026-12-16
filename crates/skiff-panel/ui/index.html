@@ -7,7 +7,7 @@
          (the backend role is the primary source, this is the safety net). -->
     <meta name="skiff-console" content="1"/>
     <title>console</title>
-    <link data-trunk rel="css" href="styles.css"/>
+    <link rel="stylesheet" href="/styles.css"/>
     <!-- The console's channel to skiffd. `__skiff_invoke` is installed by the renderer (skiff-window's
          ipc module) as a V8 function; a call cannot answer itself, so each request parks a promise here
          and the native side settles it by id through `__skiff_resolve`. -->
@@ -38,5 +38,8 @@
       })()
     </script>
   </head>
-  <body></body>
+  <body>
+    <script src="/solid.js"></script>
+    <script type="module" src="/console/app.js"></script>
+  </body>
 </html>

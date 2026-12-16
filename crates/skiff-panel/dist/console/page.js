@@ -1,0 +1,622 @@
+// The page surface: the index tree with its header, rows, rank fuses, tag capsules and pickers.
+// This is the console's main view (a solid-port of lib.rs's page tree on the same DOM helper
+// contract as the other surfaces).
+import { el, svg, clear, timeAgo, createEffect, createRoot } from "./dom.js";
+import { activePage } from "./api.js";
+import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker } from "./components.js";
+const PAGE_BATCH = 30;
+const STORE_KEY = "skiff.console.ui";
+function stamp(ms) {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function isBrief(url) {
+    return typeof url === "string" && url.startsWith("skiff://") && url.includes("brief");
+}
+export function mount(scope) {
+    const saved = (() => {
+        try {
+            return JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+        }
+        catch {
+            return {};
+        }
+    })();
+    let pages = [];
+    let roots = [];
+    let hidden = null;
+    let byId = new Map();
+    let filters = new Set(Array.isArray(saved.filters) ? saved.filters : []);
+    let collapsed = new Set(Array.isArray(saved.collapsed) ? saved.collapsed : []);
+    let sortBy = saved.sortBy || "recent";
+    let sortDesc = saved.sortDesc !== false;
+    let thrImp = Number(saved.thrImp) || 0;
+    let thrUrg = Number(saved.thrUrg) || 0;
+    let rowPad = Number(saved.rowPad) || 2;
+    let qtext = "";
+    let qrun = "";
+    let limit = PAGE_BATCH;
+    let activeId = activePage[0]();
+    let thumbnails = false;
+    let chipLeaf = true;
+    let rowLeaf = true;
+    let indent = 1.4;
+    let lastListShape = "";
+    let filterPicker = null;
+    let pagePicker = null;
+    let hoverTimer = 0;
+    let shotEl = null;
+    let logEl = null;
+    let treeLimitTimer = 0;
+    let disposals = [];
+    const saveUi = () => {
+        try {
+            localStorage.setItem(STORE_KEY, JSON.stringify({
+                filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, rowPad,
+            }));
+        }
+        catch { /* cache */ }
+    };
+    // ---- header ----
+    const qInput = el("input", {
+        class: "q", type: "text", placeholder: "filter — Enter searches the store",
+        onInput: (e) => { qtext = e.target.value; renderTree(); },
+        onKeydown: (e) => {
+            if (e.key === "Enter") {
+                qrun = qInput.value;
+                void loadPages();
+            }
+            else if (e.key === "Escape") {
+                qtext = "";
+                qrun = "";
+                qInput.value = "";
+                void loadPages();
+            }
+        },
+    });
+    const filts = el("div", { class: "filts only" });
+    const filtAdd = el("button", { class: "b add", title: "filter by tags — every tag you pick has to match" }, plusSvg());
+    filts.appendChild(filtAdd);
+    const rankCtl = el("span", { class: "rankctl" });
+    const thrImpW = rankFuse({
+        kind: "imp", label: "importance", chipClass: "thr", axisClass: "", tint: "var(--on)",
+        horizontal: false, quick: true, value: () => thrImp,
+        onSet: (v) => { thrImp = v ?? 0; saveUi(); updateHeader(); renderTree(); },
+    });
+    const thrUrgW = rankFuse({
+        kind: "urg", label: "urgency", chipClass: "thr", axisClass: "", tint: "oklch(0.546 0.203 28.7)",
+        horizontal: false, quick: true, value: () => thrUrg,
+        onSet: (v) => { thrUrg = v ?? 0; saveUi(); updateHeader(); renderTree(); },
+    });
+    const rowpadBtn = el("button", { class: "rowpad", title: "row spacing: normal — click to change", onClick: () => {
+            rowPad = rowPad === 1 ? 2 : rowPad === 2 ? 5 : 1;
+            saveUi();
+            updateHeader();
+            renderTree();
+        } }, "≡");
+    const sortBtns = ([
+        { key: "recent", label: "time", tint: "var(--sel)" },
+        { key: "importance", label: "importance", tint: "var(--on)" },
+        { key: "urgency", label: "urgency", tint: "oklch(0.546 0.203 28.7)" },
+    ]).map((s) => ({ ...s, glyph: sortSvg(s.key) }));
+    const sortGroup = el("span", { class: "sortgrp", title: "what the tree is ordered by; the arrow is the direction" });
+    const sortEls = sortBtns.map((s) => {
+        const b = el("button", {
+            class: "sortb", title: `sort: ${s.label}`, style: `--tint: ${s.tint}`,
+            onClick: () => { sortBy = s.key; saveUi(); updateHeader(); renderTree(); },
+        }, s.glyph);
+        sortGroup.appendChild(b);
+        return b;
+    });
+    const dirBtn = el("button", {
+        class: "sortb dir", title: "descending — click for ascending",
+        onClick: () => { sortDesc = !sortDesc; saveUi(); updateHeader(); renderTree(); },
+    }, "↓");
+    sortGroup.appendChild(dirBtn);
+    const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
+    rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
+    const hdrRow = el("div", { class: "hdr-row filters" }, qInput, filts, rankCtl);
+    const header = el("header", { class: "hdr" }, hdrRow);
+    const tree = el("main", {
+        class: "tree",
+        onScroll: () => {
+            if (tree.scrollTop + tree.clientHeight + 240 >= tree.scrollHeight) {
+                const total = flattenCount();
+                if (limit < total) {
+                    limit += PAGE_BATCH;
+                    renderTree();
+                }
+            }
+        },
+    });
+    const col = el("div", { class: "col" }, header, tree);
+    col.style.setProperty("--indent", `${indent}em`);
+    col.style.setProperty("--rowpad", `${rowPad}px`);
+    tree.style.setProperty("--rowpad", `${rowPad}px`);
+    // ---- pickers ----
+    const openFilterPicker = (anchor) => {
+        if (filterPicker) {
+            filterPicker.keep();
+            return;
+        }
+        filterPicker = openTagPicker(anchor, {
+            rows: pickerRows(roots), chosen: filters,
+            onToggle: (id) => {
+                if (filters.has(id))
+                    filters.delete(id);
+                else
+                    filters.add(id);
+                filterPicker?.setChosen(new Set(filters));
+                saveUi();
+                updateHeader();
+                renderTree();
+            },
+            onClose: () => { filterPicker = null; },
+        });
+    };
+    const openPagePicker = (anchor, page) => {
+        if (pagePicker) {
+            pagePicker.keep();
+            return;
+        }
+        const chosen = new Set((page.tag_ids || []).filter((id) => {
+            const t = byId.get(id);
+            return t && !t.root && t.rank == null && t.rank_axis == null;
+        }));
+        const pick = (id) => {
+            const next = new Set(chosen);
+            if (next.has(id))
+                next.delete(id);
+            else
+                next.add(id);
+            chosen.clear();
+            for (const x of next)
+                chosen.add(x);
+            pagePicker?.setChosen(new Set(chosen));
+            void setTags(page.id, [...next]).catch(console.warn);
+        };
+        pagePicker = openTagPicker(anchor, {
+            rows: pickerRows(roots), chosen, onToggle: pick,
+            onClose: () => { pagePicker = null; },
+        });
+    };
+    filtAdd.addEventListener("mouseenter", () => openFilterPicker(filtAdd));
+    filtAdd.addEventListener("mouseleave", () => filterPicker?.leave());
+    filtAdd.addEventListener("click", (e) => { e.stopPropagation(); openFilterPicker(filtAdd); });
+    // ---- state fetches ----
+    const indexForest = (rs) => {
+        byId = new Map();
+        const walk = (nodes) => {
+            for (const n of nodes || []) {
+                byId.set(n.id, n);
+                walk(n.children || []);
+            }
+        };
+        walk(rs);
+    };
+    const loadForest = async () => {
+        try {
+            const r = await scope.request("/forest", {});
+            roots = Array.isArray(r?.forest) ? r.forest : [];
+            indexForest(roots);
+            updateHeader();
+            renderTree();
+        }
+        catch (e) {
+            console.warn(e);
+        }
+    };
+    const loadPages = async () => {
+        try {
+            const r = await scope.request("/ctx_pages", { q: qrun });
+            pages = Array.isArray(r?.pages) ? r.pages : [];
+            hidden = r?.hidden ?? null;
+            updateHeader();
+            renderTree();
+        }
+        catch (e) {
+            console.warn(e);
+        }
+    };
+    const patchPages = (rows, gone) => {
+        const filtered = !!qrun;
+        for (const row of rows || []) {
+            const i = pages.findIndex((p) => p.id === row.id);
+            if (i >= 0)
+                pages[i] = row;
+            else if (!filtered)
+                pages.push(row);
+        }
+        if (gone?.length)
+            pages = pages.filter((p) => !gone.includes(p.id));
+    };
+    const patchRoots = (delta, gone) => {
+        if (gone?.length)
+            roots = roots.filter((r) => !gone.includes(r.id));
+        for (const root of delta || []) {
+            const i = roots.findIndex((r) => r.id === root.id);
+            if (i >= 0)
+                roots[i] = root;
+            else
+                roots.push(root);
+        }
+        roots.sort((a, b) => a.id - b.id);
+        indexForest(roots);
+    };
+    // ---- page tree ----
+    const shownAt = (p) => p.last_open || p.opened_at || 0;
+    const hit = (p) => {
+        if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id)))
+            return false;
+        if ((p.importance || 0) < thrImp || (p.urgency || 0) < thrUrg)
+            return false;
+        const text = qtext.trim().toLowerCase();
+        if (text && !`${p.title || ""} ${p.url || ""} ${p.ctx || ""}`.toLowerCase().includes(text))
+            return false;
+        return true;
+    };
+    const orderValue = (p) => sortBy === "importance" ? (p.importance || 0) : sortBy === "urgency" ? (p.urgency || 0) : shownAt(p);
+    const buildTree = () => {
+        const visible = new Set(pages.filter(hit).map((p) => p.id));
+        const byParent = new Map();
+        for (const p of pages) {
+            if (!visible.has(p.id))
+                continue;
+            let parent = p.parent_id || 0;
+            if (!visible.has(parent))
+                parent = 0;
+            if (!byParent.has(parent))
+                byParent.set(parent, []);
+            byParent.get(parent).push(p);
+        }
+        const sortRows = (arr) => {
+            arr.sort((a, b) => {
+                let c = orderValue(a) - orderValue(b);
+                if (!c)
+                    c = shownAt(a) - shownAt(b);
+                return sortDesc ? -c : c;
+            });
+        };
+        const build = (pid, depth) => {
+            const rows = byParent.get(pid) || [];
+            sortRows(rows);
+            return rows.map((p) => {
+                let kids = [];
+                const open = !collapsed.has(p.id);
+                if (open)
+                    kids = build(p.id, depth + 1);
+                if (isBrief(p.url))
+                    kids.sort((a, b) => (a.p.position || 0) - (b.p.position || 0));
+                return { p, kids, open, depth };
+            });
+        };
+        return build(0, 0);
+    };
+    const flatten = (nodes, lim = Infinity) => {
+        const out = [];
+        const walk = (arr) => {
+            for (const n of arr) {
+                if (out.length >= lim)
+                    return;
+                out.push(n);
+                if (n.open && n.kids.length)
+                    walk(n.kids);
+            }
+        };
+        walk(nodes);
+        return out;
+    };
+    let lastTree = [];
+    const flattenCount = () => flatten(lastTree, Infinity).length;
+    const readableTitle = (p) => p.title || p.url || `page ${p.id}`;
+    const svgIcon = (tag, attrs, children = []) => svg(tag, attrs, ...children);
+    const showLog = (elMeta, p) => {
+        hideLog();
+        const events = [];
+        for (const ts of p.opens_at || [])
+            events.push({ ts, fin: false });
+        if (p.read && p.done_at)
+            events.push({ ts: p.done_at, fin: true });
+        events.sort((a, b) => b.ts - a.ts);
+        const lines = events.slice(0, 12).map(({ ts, fin }) => {
+            if (fin)
+                return el("li", { class: "fin" }, svg("svg", { class: "mm", viewBox: "0 0 16 16", "aria-hidden": "true" }, svg("circle", { cx: "8", cy: "8", r: "3.6", fill: "currentColor" })), stamp(ts));
+            return el("li", {}, stamp(ts));
+        });
+        if (events.length > 12)
+            lines.push(el("li", { class: "more" }, `+${events.length - 12} earlier`));
+        if (!events.length)
+            lines.push(el("li", { class: "more" }, "no opens recorded"));
+        const r = elMeta.getBoundingClientRect();
+        const tall = 18 * Math.min(events.length, 12) + 30;
+        const top = r.bottom + 4 + tall > innerHeight ? Math.max(4, r.top - tall - 4) : r.bottom + 4;
+        const box = el("span", { class: "times", style: `display:block;left:${r.left}px;top:${top}px` }, el("ol", {}, lines));
+        document.documentElement.appendChild(box);
+        logEl = box;
+    };
+    const hideLog = () => { logEl?.remove(); logEl = null; };
+    const hideShot = () => {
+        hideShotTimer();
+        shotEl?.remove();
+        shotEl = null;
+    };
+    const hideShotTimer = () => { if (hoverTimer) {
+        clearTimeout(hoverTimer);
+        hoverTimer = 0;
+    } };
+    const hoverShot = (p, e) => {
+        if (!thumbnails)
+            return;
+        hideShotTimer();
+        const x = e.clientX, y = e.clientY;
+        hoverTimer = window.setTimeout(async () => {
+            hoverTimer = 0;
+            try {
+                const r = await scope.request("/shot", { page_id: p.id });
+                const data = r?.data;
+                if (!data)
+                    return;
+                shotEl?.remove();
+                shotEl = el("div", { class: "shot", style: `left:${Math.min(x + 16, innerWidth - 340)}px;top:${Math.min(y + 16, innerHeight - 220)}px` }, el("img", { src: data, alt: "" }));
+                document.documentElement.appendChild(shotEl);
+            }
+            catch { /* no shot */ }
+        }, 250);
+    };
+    const setTags = async (pageId, ids) => { await scope.verb("/set_tags", { page_id: pageId, tag_ids: ids }); };
+    const setRank = async (pageId, axis, value) => { await scope.verb("/set_rank", { page_id: pageId, axis, value }); };
+    const setState = async (pageId, state) => { await scope.verb("/set_state", { page_id: pageId, state }); };
+    const briefDone = async (pageId) => { await scope.verb("/brief_done", { page_id: pageId }); };
+    const openPage = async (p) => {
+        try {
+            await scope.verb(p.closed ? "/reopen" : "/focus_page", { page_id: p.id });
+        }
+        catch (e) {
+            console.warn(e);
+        }
+    };
+    const plainTagsOf = (p) => (p.tag_ids || []).map((id) => byId.get(id))
+        .filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
+    const readGlyph = (p) => {
+        if (p.pinned)
+            return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, [
+                svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }),
+                svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }),
+            ]);
+        if (p.read)
+            return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [
+                svg("path", { d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+            ]);
+        return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" })]);
+    };
+    const renderRow = (nd) => {
+        const p = nd.p;
+        const node = el("div", {
+            class: "node" + (p.closed ? " closed" : "") + (activeId === p.id ? " on" : ""),
+            style: `--depth: ${nd.depth}`,
+            "data-page-id": String(p.id),
+        });
+        const ncard = el("div", { class: "ncard" });
+        const row1 = el("div", { class: "row1" });
+        // twisty
+        if (nd.kids.length) {
+            const tw = el("button", { class: "tw", onClick: (e) => {
+                    e.stopPropagation();
+                    if (collapsed.has(p.id))
+                        collapsed.delete(p.id);
+                    else
+                        collapsed.add(p.id);
+                    saveUi();
+                    renderTree();
+                } }, nd.open ? "▾" : "▸");
+            row1.appendChild(tw);
+        }
+        else {
+            row1.appendChild(el("button", { class: "tw", style: "visibility:hidden" }, ""));
+        }
+        // read mark
+        const rd = el("button", {
+            class: "rd" + (p.read && !p.pinned ? " done" : "") + (p.pinned ? " pin" : ""),
+            title: p.pinned ? `pinned — click to mark ${p.read ? "unread" : "read"}; unpin in the page status bar`
+                : p.read ? "read — click to mark unread" : "unread — click to mark read",
+            onClick: (e) => {
+                e.stopPropagation();
+                if (isBrief(p.url))
+                    void briefDone(p.id).catch(console.warn);
+                else
+                    void setState(p.id, p.read ? "unread" : "read").catch(console.warn);
+            },
+        }, readGlyph(p));
+        row1.appendChild(rd);
+        // state slot: hollow square closes live window; X deletes a closed row
+        const statePath = p.closed ? "/delete" : "/close";
+        const stateHint = p.pinned ? "pinned — unpin to delete" : p.closed ? "Delete from the list" : "Close window";
+        const stateBtn = el("button", {
+            class: "act", title: stateHint, disabled: !!p.pinned,
+            onClick: (e) => { e.stopPropagation(); void scope.verb(statePath, { page_id: p.id }).catch(console.warn); },
+        });
+        if (p.closed && !p.pinned) {
+            stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round" }, [
+                svg("path", { d: "M7 7l10 10M17 7L7 17" }),
+            ]));
+        }
+        else {
+            stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round" }, [
+                svg("path", { d: "M5.5 5.5h13v13h-13z" }),
+                ...(p.pinned ? [svg("rect", { x: "10", y: "10", width: "4", height: "4", fill: "currentColor", stroke: "none" })] : []),
+            ]));
+        }
+        row1.appendChild(stateBtn);
+        // title link
+        const link = el("a", {
+            class: "link", href: p.url || "#", title: p.title || p.url || "",
+            onClick: (e) => { e.preventDefault(); e.stopPropagation(); void openPage(p); },
+            onMousemove: (e) => hoverShot(p, e),
+            onMouseleave: () => hideShot(),
+        }, readableTitle(p));
+        row1.appendChild(link);
+        // meta time + hover log
+        const when = shownAt(p);
+        const meta = el("span", { class: "meta", onMouseenter: () => showLog(meta, p), onMouseleave: hideLog }, el("i", {}, timeAgo(when)));
+        row1.appendChild(meta);
+        // rank fuses
+        for (const [axis, cls, label, val, tint] of [
+            ["importance", "imp", "importance", p.importance || 0, "var(--on)"],
+            ["urgency", "urg", "urgency", p.urgency || 0, "oklch(0.546 0.203 28.7)"],
+        ]) {
+            row1.appendChild(rankFuse({
+                kind: cls, label, chipClass: "rk", axisClass: cls, tint, horizontal: true, quick: false,
+                value: () => val, onSet: (v) => { void setRank(p.id, axis, v ?? 0).catch(console.warn); },
+            }));
+        }
+        // tags pill
+        const plain = plainTagsOf(p);
+        const tags = el("div", { class: "tags" + (plain.length ? "" : " only") });
+        for (const t of plain) {
+            const path = t.path || t.name;
+            tags.appendChild(capsule(path, rowLeaf, () => {
+                const next = (p.tag_ids || []).filter((id) => id !== t.id);
+                void setTags(p.id, next).catch(console.warn);
+            }));
+        }
+        const add = el("button", { class: "b add", title: "tags — hover to open the list, click to keep it" }, plusSvg());
+        add.addEventListener("mouseenter", () => openPagePicker(add, p));
+        add.addEventListener("mouseleave", () => pagePicker?.leave());
+        add.addEventListener("click", (e) => { e.stopPropagation(); openPagePicker(add, p); });
+        tags.appendChild(add);
+        row1.appendChild(tags);
+        ncard.appendChild(row1);
+        ncard.addEventListener("click", (e) => {
+            const target = e.target;
+            if (target?.closest("button, .tags, .axis, .menu, .rk, .fuse, .link"))
+                return;
+            void openPage(p);
+        });
+        node.appendChild(ncard);
+        return node;
+    };
+    const renderTree = () => {
+        const keepScroll = tree.scrollTop;
+        lastTree = buildTree();
+        const rows = flatten(lastTree, limit);
+        for (const d of disposals)
+            d();
+        disposals = [];
+        clear(tree);
+        for (const nd of rows) {
+            const dispose = createRoot((d) => { tree.appendChild(renderRow(nd)); return d; });
+            disposals.push(dispose);
+        }
+        tree.scrollTop = keepScroll;
+        updateHeader();
+        // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
+        const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
+        if (shape !== lastListShape) {
+            lastListShape = shape;
+            limit = PAGE_BATCH;
+        }
+        if (tree.clientHeight > 0 && tree.scrollHeight <= tree.clientHeight + 240) {
+            const total = flattenCount();
+            if (limit < total) {
+                if (treeLimitTimer)
+                    clearTimeout(treeLimitTimer);
+                treeLimitTimer = window.setTimeout(() => { limit += PAGE_BATCH; renderTree(); }, 16);
+            }
+        }
+    };
+    const updateHeader = () => {
+        for (const [key, elSort] of sortBtns.map((s, i) => [s.key, sortEls[i]])) {
+            elSort.className = "sortb" + (sortBy === key ? " on" : "");
+        }
+        dirBtn.textContent = sortDesc ? "↓" : "↑";
+        dirBtn.title = sortDesc ? "descending — click for ascending" : "ascending — click for descending";
+        rowpadBtn.title = `row spacing: ${rowPad === 1 ? "tight" : rowPad === 5 ? "loose" : "normal"} — click to change`;
+        col.style.setProperty("--indent", `${indent}em`);
+        col.style.setProperty("--rowpad", `${rowPad}px`);
+        tree.style.setProperty("--rowpad", `${rowPad}px`);
+        countEl.textContent = hidden != null && hidden > 0 ? `${pages.length}+${hidden}` : `${pages.length}`;
+        countEl.title = hidden == null ? "live pages the daemon listed" : hidden === 0 ? "every live page in the store is in the tree"
+            : `${hidden} live pages are excluded from the tree: built-ins (chrome://, about:, extension pages) and pages.exclude`;
+        // filter chips
+        clear(filts);
+        const chosen = [...filters].map((id) => byId.get(id)).filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
+        for (const t of chosen) {
+            const path = t.path || t.name;
+            filts.appendChild(el("span", { class: "fcap", title: path }, capsule(path, chipLeaf, () => {
+                filters.delete(t.id);
+                saveUi();
+                updateHeader();
+                renderTree();
+            })));
+        }
+        filts.appendChild(filtAdd);
+        filts.className = "filts" + (filters.size ? "" : " only");
+    };
+    // ---- subscriptions ----
+    scope.onConfig((patch) => applyCfg(patch));
+    // Page rows travel in `/delta` frames (patched by id). A resync tick only wakes the non-tree
+    // views; re-pulling `/forest` and `/ctx_pages` here would turn every write into a full scan.
+    scope.onDelta((d) => {
+        if (d.pages?.length || d.gone?.length) {
+            patchPages(d.pages || [], d.gone || []);
+        }
+        if (d.roots?.length || d.roots_gone?.length) {
+            patchRoots(d.roots || [], d.roots_gone || []);
+        }
+        updateHeader();
+        renderTree();
+    });
+    const applyCfg = (cfg) => {
+        if (cfg.thumbnails != null)
+            thumbnails = !!cfg.thumbnails;
+        if (cfg.indent != null)
+            indent = Number(cfg.indent) || 1.4;
+        if ("consoleTagPath" in cfg)
+            chipLeaf = !fullPath(cfg.consoleTagPath);
+        if ("consoleRowTagPath" in cfg)
+            rowLeaf = !fullPath(cfg.consoleRowTagPath);
+        updateHeader();
+        renderTree();
+    };
+    const fullPath = (v) => v === true || (typeof v === "string" && v.toLowerCase() === "full");
+    createEffect(() => {
+        const id = activePage[0]();
+        activeId = id || null;
+        for (const node of tree.querySelectorAll(".node")) {
+            const rowId = Number(node.dataset.pageId || 0);
+            node.classList.toggle("on", activeId === rowId);
+        }
+    });
+    applyCfg(scope.config());
+    void loadForest();
+    void loadPages();
+    updateHeader();
+    return {
+        el: col,
+        full: true,
+        destroy() {
+            hideLog();
+            hideShot();
+            if (treeLimitTimer)
+                clearTimeout(treeLimitTimer);
+            for (const d of disposals)
+                d();
+            disposals = [];
+            filterPicker?.close();
+            pagePicker?.close();
+        },
+    };
+}
+function sortSvg(kind) {
+    if (kind === "recent") {
+        return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" }, [
+            svg("circle", { cx: "12", cy: "13", r: "8" }),
+            svg("path", { d: "M12 9v4l2.5 2.5M9 2h6" }),
+        ]);
+    }
+    if (kind === "importance") {
+        return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z", fill: "currentColor" }));
+    }
+    return svg("svg", { viewBox: "-6.5 -19 288 288", "aria-hidden": "true" }, svg("path", { d: "M128 239C76 239 39 205 39 158c0-38 23-64 48-91 17-19 27-39 29-56 27 22 42 48 44 76 16-11 27-25 34-43 25 29 42 64 42 106 0 53-40 89-108 89Z", fill: "currentColor" }));
+}

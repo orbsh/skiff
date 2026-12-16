@@ -7,8 +7,8 @@
 //! can NOT import the panel's wasm module. Instead this crate renders
 //! capsule HTML strings, mudrad returns them on /ctx_status, content.js
 //! drops them into the bar, and click events delegate back through the
-//! existing SW bridge. Two render entries, one component source:
-//! mudrad SSR here, and the R2 leptos panel binding the same types.
+//! existing SW bridge. The console's interactive widgets live in the Solid +
+//! TypeScript component layer (`crates/skiff-panel/ui`), not here.
 //!
 //! Shapes ported from frontend/shared/tags.js (Capsule/Chip/RankAxis) and
 //! the bar's read-only renderer in lib.js. The bar capsule is read-only
@@ -21,13 +21,11 @@
 // denied (a panicking test is a failing test). `cfg(test)` is on only for this
 // crate's own test build; `tests/` crates set the same line at their own root.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn))]
-#[cfg(feature = "leptos")]
-pub mod leptos;
 
 /// Root tag name → rank-axis glyph (port of ui.py `ROOT_AXIS`). The
 /// axis lives here, not in any host: the SSR bar, the mudrad `/forest`
-/// payload, and the leptos panel all read the same table — adding a
-/// rank root means adding one line in this crate, single source.
+/// payload, and the skiffd `/forest` answer all read the same table —
+/// adding a rank root means adding one line in this crate, single source.
 pub fn root_axis(name: &str) -> Option<&'static str> {
     match name {
         "importance" => Some("★"),

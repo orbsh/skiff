@@ -10,11 +10,12 @@ description = "CEF's app, handlers and browsers — the window layer (ADR-0001, 
 # distribution, downloaded once into CEF_PATH by the sys crate. Nothing is compiled: on Linux the sys
 # crate only copies the distribution and links `-lcef`. CEF itself is never built.
 cef = "158.1.0"
-# The console's assets, compiled in: `trunk build --release` writes crates/skiff-panel/dist, and
-# `src/panel.rs` serves it over skiff:// — no static server, no port.
+# The console's assets, compiled in: `crates/skiff-panel/ui/build.sh` stages crates/skiff-panel/dist,
+# and `src/panel.rs` serves it over skiff:// — no static server, no port.
 rust-embed = { version = "8", features = ["include-exclude"] }
 # Answers are JSON on the wire (and string literals in the injected script).
 serde_json.workspace = true
+skiff-keys = { path = "../skiff-keys" }
 # Thumbnails: the collector's frames are RGBA. WebP is what the store keeps — a thumbnail's job is
 # bytes-per-look, and a lossy WebP is a fifth of the PNG. `libwebp-sys2` vendors the C sources, so the
 # dev shell needs a C compiler (it has clang) and not a system libwebp.

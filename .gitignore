@@ -2,3 +2,4 @@ target/
 *.wasm
 result
 result-*
+crates/skiff-panel/ui/src/about.generated.ts

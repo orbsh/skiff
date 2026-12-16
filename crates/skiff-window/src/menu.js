@@ -1,6 +1,6 @@
 // The console's surfaces as a list (`Alt+q`), drawn over the console itself.
 //
-// The list is the console's own — `__skiff_sections`, which the panel publishes (`skiff-panel/src/lib.rs`)
+// The list is the console's own — `__skiff_sections`, which the console publishes (`crates/skiff-panel/ui/src/app.ts`)
 // — and switching is the console's own `__skiff_set_view`, the call the rail's sub-chips already make. A
 // second list kept in Rust would be a second list to keep in step, so there is not one.
 //

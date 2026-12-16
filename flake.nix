@@ -40,8 +40,9 @@
         default = skiff;
       };
       devShells.${system}.default = pkgs.mkShell {
-        # lld is the wasm linker the console's trunk build needs; rustc ships no rust-lld here.
-        packages = with pkgs; [ cargo rustc cmake ninja clang lld pkg-config rustfmt clippy ];
+        # TypeScript is the console's UI language (crates/skiff-panel/ui/build.sh -> tsc);
+        # node is the launcher runtime tsc needs.
+        packages = with pkgs; [ cargo rustc cmake ninja clang pkg-config rustfmt clippy nodejs typescript ];
         buildInputs = cefRuntime;
         shellHook = ''
           export CEF_PATH="$HOME/.local/share/cef"

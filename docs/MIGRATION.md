@@ -7,7 +7,7 @@ browser is copied, not rewritten; data is copied, not converted.
 
     mudra/crates/mudra-store    → skiff-store     store schema, verbs, tests
     mudra/crates/tag-forest     → tag-forest      tree, capsules, rank axes
-    mudra/crates/mudra-panel    → skiff-panel     the leptos console (wasm + css)
+    mudra/crates/mudra-panel    → skiff-panel     the console (now Solid + TypeScript in ui/)
     mudrad/src/control.rs       → skiffd/control  the verb surface
     mudrad/src/config.rs        → skiffd/config   KDL config, keys, aliases
     mudrad/src/os.rs            → skiffd/os       process/lock/path/signal seams

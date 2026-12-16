@@ -49,10 +49,10 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 
 ## Build
 
-Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime library path) and `cargo build -p skiffd --features window` / `trunk build --release` for the console. A precompiled release package is built with `nix/build-prebuilt.sh` (release binary + CEF distribution published to the local mirror, `nix/prebuilt.json` rewritten) followed by `nix build .#skiff`: the package lays out CEF beside the binary and wraps `skiffd` with `CEF_PATH` and the runtime libraries, compiling nothing in nix.
+Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime library path and carries `nodejs` + `typescript`). Run `crates/skiff-panel/ui/build.sh` to compile the console (Solid + TypeScript; writes `crates/skiff-panel/dist`), then `cargo build -p skiffd --features window`. A precompiled release package is built with `nix/build-prebuilt.sh` (release binary + CEF distribution published to the local mirror, `nix/prebuilt.json` rewritten) followed by `nix build .#skiff`: the package lays out CEF beside the binary and wraps `skiffd` with `CEF_PATH` and the runtime libraries, compiling nothing in nix.
 
 ## Status
 
-Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is wasm served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.
+Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.
 
 Not there yet: a tab split into panes (the geometry is blocked, ADR-0009, so `t` is unbound rather than opening pages nobody can see); the background forms of the hint destinations; a picture on the rail's hover (a chip names its page, and a thumbnail needs pixels a native window does not give us — ADR-0007's off-screen render is the path); and the window-manager half of swarm mode, where `wm.rs` can identify niri and place a column but nothing in the window path asks it yet. Data is copied from mudra, not migrated.
