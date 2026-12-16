@@ -108,7 +108,9 @@ where
     if !alive(socket) {
         start(socket)?;
     }
-    let answer = request(socket, &json!({ "verb": "/window_open", "url": url }))?;
+    // External opens join the current window as a tab; cold start has no strip, so the browser
+    // process makes the first window. `Alt+s`/`Alt+o` still call `/window_open` without `tab`.
+    let answer = request(socket, &json!({ "verb": "/window_open", "url": url, "tab": true }))?;
     if answer.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(answer)
     } else {
@@ -296,7 +298,8 @@ fn answer(request: &Value) -> Value {
                 .filter(|u| !u.is_empty())
                 .unwrap_or("about:blank");
             let page_id = request.get("page_id").and_then(Value::as_u64);
-            crate::app::open_on_ui(url, page_id)
+            let tab = request.get("tab").and_then(Value::as_bool).unwrap_or(false);
+            crate::app::open_on_ui(url, page_id, tab)
         }
         // Off-screen capture inside the one browser process: the hidden windowless browser shares
         // this process's profile and RequestContext, so cookies/logins from the windows apply. A

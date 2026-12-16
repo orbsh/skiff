@@ -103,8 +103,11 @@ pub const CHANNEL: &str = r#"
 ///
 /// The flag cannot be a process-static set by the browser process -- page scripts run in a *renderer*
 /// child, which never sees that static. It rides on the browser's `extra_info` instead and is read in
-/// `on_browser_created`, which is the renderer's own first callback.
-static BARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `on_browser_created`, which is the renderer's own first callback. Keyed by browser id: a renderer
+/// process can be reused across browsers (the collector and a visible tab may share one), and a bare
+/// collector must not strip the chrome from the next visible page in that process.
+static BARE: std::sync::Mutex<Option<std::collections::HashMap<i32, bool>>> =
+    std::sync::Mutex::new(None);
 
 /// The key a browser's `extra_info` carries when it wants a page with no chrome.
 pub const BARE_KEY: &str = "bare";
@@ -148,7 +151,16 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             let url = value.get("url")?.as_str()?;
             let foreground =
                 value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
-            crate::app::open_tab_at(browser, url, foreground);
+            let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
+            if browser.is_some() {
+                crate::app::open_tab_at(browser, url, foreground);
+            } else if let Some(window) = value.get("window").and_then(serde_json::Value::as_str) {
+                // A daemon frame names the window the console lives in: an index click opens a tab
+                // there rather than a new swarm window.
+                crate::app::open_tab_in_window(window, url, page_id, foreground);
+            } else {
+                crate::app::open_tab_at(browser, url, foreground);
+            }
             Some(r#"{"ok":true}"#.to_string())
         }
         // The rail: a page in its own column, asking what to draw and telling what was clicked.
@@ -328,22 +340,32 @@ wrap_render_process_handler! {
     impl RenderProcessHandler {
         fn on_browser_created(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             extra_info: Option<&mut DictionaryValue>,
         ) {
-            let Some(info) = extra_info else { return };
-            let key = CefString::from(BARE_KEY);
-            if info.has_key(Some(&key)) == 1 && info.int(Some(&key)) == 1 {
-                BARE.store(true, std::sync::atomic::Ordering::Relaxed);
+            let id = browser.map(|b| b.identifier()).unwrap_or(0);
+            let bare = extra_info
+                .map(|info| {
+                    let key = CefString::from(BARE_KEY);
+                    info.has_key(Some(&key)) == 1 && info.int(Some(&key)) == 1
+                })
+                .unwrap_or(false);
+            if let Ok(mut map) = BARE.lock() {
+                map.get_or_insert_with(std::collections::HashMap::new)
+                    .insert(id, bare);
             }
         }
 
         fn on_context_created(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             context: Option<&mut V8Context>,
         ) {
+            let bare = browser
+                .map(|b| b.identifier())
+                .and_then(|id| BARE.lock().ok().and_then(|map| map.as_ref().and_then(|m| m.get(&id).copied())))
+                .unwrap_or(false);
             let (Some(frame), Some(context)) = (frame, context) else { return };
             FRAME.with(|slot| *slot.borrow_mut() = Some(retain_frame(frame)));
 
@@ -354,7 +376,7 @@ wrap_render_process_handler! {
                     return;
             };
             global.set_value_bykey(Some(&name), Some(&mut function), cef::sys::cef_v8_propertyattribute_t::V8_PROPERTY_ATTRIBUTE_NONE.into());
-            if BARE.load(std::sync::atomic::Ordering::Relaxed) {
+            if bare {
                 return;
             }
             // The channel's delivery half, installed before any page script runs. It is a registry

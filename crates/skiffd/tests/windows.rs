@@ -125,7 +125,7 @@ impl Window {
 
     /// The next frame the daemon pushed to this window, skipping the delta frames every write
     /// broadcasts to a console window. Tests that are about the click frames (`/focus_page`,
-    /// `/window_open`) ask for *that* frame; the delta stream has its own test.
+    /// `/tab_open`) ask for *that* frame; the delta stream has its own test.
     fn frame(&mut self) -> Value {
         loop {
             let frame = read(&mut self.reader);
@@ -239,7 +239,8 @@ fn a_closed_row_is_reopened_in_a_window() {
     assert_eq!(answer["url"], json!("https://example.org/three"));
 
     let frame = window.frame();
-    assert_eq!(frame["verb"], json!("/window_open"));
+    assert_eq!(frame["verb"], json!("/tab_open"));
+    assert_eq!(frame["window"], json!(window.id));
     assert_eq!(frame["page_id"], json!(page));
     assert_eq!(frame["url"], json!("https://example.org/three"));
 }

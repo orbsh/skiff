@@ -1248,13 +1248,20 @@ impl Verbs {
                     "target_id": target_id,
                 }))
             }
-            // A live row with no window is the row's target being gone (a window that died, or a
-            // daemon that outlived one). Saying so beats a silent no-op: `/reopen` is the verb that
-            // opens it again.
-            Decision::Open { .. } => Err(format!(
-                "page {page_id} is held by no window (target {:?}): `/reopen` opens it",
-                row.target_id
-            )),
+            // A live row no window holds (its target died, or the daemon outlived the window) is
+            // opened as a tab in the console's window, the same click an index row means.
+            Decision::Open { window, url } => {
+                let frame = json!({ "verb": "/tab_open", "window": window, "page_id": page_id, "url": url });
+                inventory
+                    .deliver(&window, &frame.to_string())
+                    .map_err(|e| format!("window {window}: {e}"))?;
+                Ok(json!({
+                    "page_id": page_id,
+                    "action": "open",
+                    "window": window,
+                    "url": url,
+                }))
+            }
             Decision::Detached => Err("no window is registered".to_string()),
         }
     }
@@ -1287,7 +1294,7 @@ impl Verbs {
                 }))
             }
             Decision::Open { window, url } => {
-                let frame = json!({ "verb": "/window_open", "page_id": page_id, "url": url });
+                let frame = json!({ "verb": "/tab_open", "window": window, "page_id": page_id, "url": url });
                 inventory
                     .deliver(&window, &frame.to_string())
                     .map_err(|e| format!("window {window}: {e}"))?;

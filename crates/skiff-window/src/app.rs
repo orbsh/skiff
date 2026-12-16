@@ -1236,14 +1236,19 @@ wrap_task! {
     struct Open {
         url: String,
         page_id: Option<u64>,
+        tab: bool,
         reply: std::sync::mpsc::Sender<Value>,
     }
 
     impl Task {
         fn execute(&self) {
-            let made = open_window_for(&self.url, self.page_id);
+            let made = if self.tab {
+                open_tab_or_window(&self.url, self.page_id)
+            } else {
+                open_window_for(&self.url, self.page_id)
+            };
             let answer = if made {
-                json!({ "ok": true, "url": self.url, "windows": live_windows() })
+                json!({ "ok": true, "url": self.url, "windows": live_windows(), "tab": self.tab })
             } else {
                 json!({ "ok": false, "err": format!("CEF made no window for {:?}", self.url) })
             };
@@ -1258,9 +1263,9 @@ wrap_task! {
 
 /// Open a window for a request from the control socket, from any thread: post to the UI thread and wait
 /// for its answer. Blocks the *calling* thread only, which is one connection's.
-pub fn open_on_ui(url: &str, page_id: Option<u64>) -> Value {
+pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
     let (reply, answer) = std::sync::mpsc::channel();
-    let mut task = Open::new(url.to_string(), page_id, reply);
+    let mut task = Open::new(url.to_string(), page_id, tab, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     match answer.recv_timeout(OPEN_TIMEOUT) {
         Ok(answer) => answer,
@@ -1284,6 +1289,73 @@ pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool) {
             open_window(url);
         }
     }
+}
+
+/// The strip a frame names by its daemon registration id (`w1`, `w2`, …).
+fn strip_by_registration(id: &str) -> Option<Rc<Strip>> {
+    STRIPS.with(|strips| {
+        strips
+            .borrow()
+            .iter()
+            .find(|strip| strip.registration.borrow().as_deref() == Some(id))
+            .cloned()
+    })
+}
+
+/// Open a tab in the window registered as `window_id`; a frame from `/reopen` or `/focus_page` names
+/// the console's window so an index click becomes a new tab there. A missing strip (a stale
+/// registration) falls back to a new window so the row still opens rather than doing nothing.
+pub fn open_tab_in_window(window_id: &str, url: &str, page_id: Option<u64>, foreground: bool) -> bool {
+    if let Some(page_id) = page_id {
+        remember_revive(url, page_id);
+    }
+    if let Some(strip) = strip_by_registration(window_id) {
+        let made = strip.open(url, foreground).is_some();
+        if made {
+            strip.publish();
+        }
+        return made;
+    }
+    open_window(url)
+}
+
+/// The window an external open should join: the focused one, else the one holding the console, else
+/// the first. An external tool has no browser of its own to ask.
+fn current_strip() -> Option<Rc<Strip>> {
+    STRIPS.with(|strips| {
+        let strips = strips.borrow();
+        strips
+            .iter()
+            .find(|strip| strip.focused.get())
+            .or_else(|| {
+                strips.iter().find(|strip| {
+                    strip
+                        .tabs
+                        .borrow()
+                        .iter()
+                        .any(|tab| tab.url().starts_with(CONSOLE))
+                })
+            })
+            .or_else(|| strips.first())
+            .cloned()
+    })
+}
+
+/// Open a url as a new tab in the current window, or make a window when none exists. This is what an
+/// external open (`skiffd window <url>`, `ensure_window`) asks for; an explicit `Alt+s`/`Alt+o` still
+/// calls `/window_open` and gets a swarm window.
+pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
+    if let Some(strip) = current_strip() {
+        if let Some(page_id) = page_id {
+            remember_revive(url, page_id);
+        }
+        let made = strip.open(url, true).is_some();
+        if made {
+            strip.publish();
+        }
+        return made;
+    }
+    open_window_for(url, page_id)
 }
 
 /// The page shown when a load fails, as a `data:` URL so it needs no scheme handler yet.
