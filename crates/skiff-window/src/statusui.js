@@ -188,12 +188,12 @@
 .skiff-ui .fuse-card > .thr.on { color: var(--tint); background: transparent; }
 /* In the bottom bar the ladder grows upward while the head still lands on the chip: reverse the
    card so the head is its bottom row, and give the bottom corners the chip's rounding. The
-   options form a wide row above the head; no gap separates the head from the row. */
+   options are a vertical column above the head; no gap separates the head from the first pick. */
 .skiff-ui .fuse-card.up { flex-direction: column-reverse; padding: 3px 0 0; }
 .skiff-ui .fuse-card.up > .thr { border-radius: 0 0 6px 6px; }
-.skiff-ui .fuse-card.up > .fuse-list { flex-direction: row; padding: 0 5px; margin-bottom: -1.5px; }
-.skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: row; align-items: flex-start;
-  padding: 0; }
+.skiff-ui .fuse-card.up > .fuse-list { flex-direction: column-reverse; padding: 0 0 0 5px; margin-bottom: -1.5px; }
+.skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start;
+  padding: 0 0 0 5px; }
 /* no padding and no gap: the marks touch, so the lit run reads as one bar of ink */
 .skiff-ui .fuse-pick { position: relative; background: none; border: none; padding: 0; cursor: pointer;
   color: var(--m-muted); display: flex; justify-content: center; }
