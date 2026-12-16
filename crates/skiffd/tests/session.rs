@@ -125,13 +125,12 @@ fn the_hold_is_the_spine_and_open_rows_it_does_not_name_follow() {
 }
 
 #[test]
-fn a_page_closed_by_z_stays_unread() {
+fn a_page_closed_by_the_browser_stays_unread() {
     let (_d, mut verbs) = verbs();
     let (one, _two) = open_two(&mut verbs);
-    let closed = call(
-        &mut verbs,
-        json!({ "verb": "/page_close", "page_id": one, "mark_read": false }),
-    );
+    // z/q, a compositor window close and a browser process going away all report the same
+    // /page_close: closing a tab leaves the read mark as it was.
+    let closed = call(&mut verbs, json!({ "verb": "/page_close", "page_id": one }));
     assert_eq!(closed.get("closed").and_then(Value::as_bool), Some(true));
     let answer = call(&mut verbs, json!({ "verb": "/page_get", "page_id": one }));
     let row = answer.get("page").expect("page");
