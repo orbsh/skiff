@@ -177,6 +177,9 @@ struct Pane {
     /// until the report lands). It is what the daemon names a page by, so the window must know it in
     /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
     page_id: Cell<u64>,
+    /// This browser is being closed by capital `Z`: its `/page_close` reports `mark_read:false`.
+    /// Lowercase `z`/`:q`/the index square leave it false, so their close marks the row read.
+    close_unread: Cell<bool>,
     /// CEF's name for this pane's browser, written the moment that browser exists.
     ///
     /// A strip finds its tabs by browser id, and `on_before_close` is the one moment the lookup must work
@@ -198,6 +201,7 @@ impl Pane {
             title: RefCell::new(String::new()),
             failed_url: RefCell::new(None),
             page_id: Cell::new(page_id),
+            close_unread: Cell::new(false),
             id,
         }
     }
@@ -821,6 +825,7 @@ wrap_keyboard_handler! {
                 return 0;
             }
             let alt = event.modifiers & ALT_DOWN != 0;
+            let shift = event.modifiers & SHIFT_DOWN != 0;
             // Ctrl and Meta stay the page's (and the compositor's); Alt is ours because the strip needs
             // keys that no page can claim.
             if event.modifiers & !(ALT_DOWN | SHIFT_DOWN) != 0 {
@@ -831,7 +836,14 @@ wrap_keyboard_handler! {
             // choosing a link), and a caret in a text field (where `d` is a letter).
             let claimed = SESSION_OPEN.load(Ordering::Relaxed);
             let typing = EDITABLE.load(Ordering::Relaxed);
-            let key = event.character as u8;
+            let mut key = event.character as u8;
+            // CEF's Linux pre-key event carries the unshifted character for RAWKEYDOWN while still
+            // reporting SHIFT_DOWN (`Shift+z` arrived as char 122, mods=2, winvk=90). Restore the
+            // shifted glyph so the uppercase bindings (`Z`, `S`, `O`, `D`, `E`, `G`, …) mean what
+            // the keymap says.
+            if shift && key.is_ascii_lowercase() {
+                key = key.to_ascii_uppercase();
+            }
             // A `y` waiting for its second key takes this one — and only if it is one of the two. Any
             // other key acts as if the sequence had never started: a swallowed keystroke reads as a
             // broken keyboard, and the wait has expired by then, so nothing stays pending for ever.
@@ -851,6 +863,7 @@ wrap_keyboard_handler! {
                 Action::StepTab(by) => step_tab(browser, by),
                 Action::Session(call) => session(browser, call),
                 Action::Close => close(browser),
+                Action::CloseUnread => close_without_reading(browser),
                 Action::Scroll(mv) => scroll(browser, mv),
                 Action::History(by) => history(browser, by),
                 Action::Reload => reload(browser),
@@ -875,6 +888,8 @@ pub enum Action {
     StepTab(isize),
     Session(session::Session),
     Close,
+    /// Capital `Z`: close the tab without marking the page read.
+    CloseUnread,
     Scroll(Move),
     /// History, by `-1` (back) or `+1` (forward).
     History(i32),
@@ -998,6 +1013,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'm', false) => Action::Export,
         (b'y', false) => Action::Yank,
         (b'z', false) => Action::Close,
+        (b'Z', false) => Action::CloseUnread,
         // `?` is Shift+/ on a US layout; `event.character` carries the shifted glyph already.
         (b'?', false) => Action::Help,
         _ => return None,
@@ -1062,6 +1078,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "exportMd" => Action::Export,
         "yank" => Action::Yank,
         "close" => Action::Close,
+        "closeUnread" => Action::CloseUnread,
         _ => return None,
     })
 }
@@ -1754,11 +1771,17 @@ window.__skiff_message && window.__skiff_message('copied {label}: ' + {value}) }
 /// the session there; a page that went down with its window was open until the end.
 fn close(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    close_browser(&browser)
+    close_browser(&browser, true)
 }
 
-/// Close the page this browser shows — shared by `z` and the omnibar's `:q` command.
-fn close_browser(browser: &Browser) -> bool {
+/// Capital `Z`: close the tab and report the close as not-a-read.
+fn close_without_reading(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    close_browser(&browser, false)
+}
+
+/// Close the page this browser shows — `z`/`:q` mark it read (`mark_read`), capital `Z` does not.
+fn close_browser(browser: &Browser, mark_read: bool) -> bool {
     let Some(strip) = strip_of(browser) else {
         return false;
     };
@@ -1770,6 +1793,14 @@ fn close_browser(browser: &Browser) -> bool {
         return false;
     }
     let id = browser.identifier();
+    // CEF runs do_close asynchronously, so the intent has to live on the pane until then.
+    strip
+        .tabs
+        .borrow()
+        .iter()
+        .flat_map(|tab| tab.panes.iter())
+        .find(|pane| pane.has(id))
+        .map(|pane| pane.close_unread.set(!mark_read));
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
     // when the tab actually did, or `z` would take a window and leave the page it could not close.
     // Our Alloy `do_close` detaches the browser and removes its tab synchronously; `closed` is the
@@ -1778,9 +1809,9 @@ fn close_browser(browser: &Browser) -> bool {
     !strip.tabs.borrow().iter().any(|tab| tab.holds(id))
 }
 
-/// `/close_self`: the omnibar's `q` command (same act as `z`).
+/// `/close_self`: the omnibar's `q` command (same act as `z`: close and mark read).
 pub fn close_self(browser: Option<&Browser>) -> String {
-    let ok = browser.is_some_and(close_browser);
+    let ok = browser.is_some_and(|b| close_browser(b, true));
     json!({ "ok": ok, "closed": ok }).to_string()
 }
 
@@ -1807,7 +1838,7 @@ pub fn close_page_by_id(page_id: u64) -> String {
         return json!({ "ok": false, "page_id": page_id, "err": "no window holds this page" })
             .to_string();
     };
-    let ok = close_browser(&browser);
+    let ok = close_browser(&browser, true);
     json!({ "ok": ok, "page_id": page_id, "closed": ok }).to_string()
 }
 
@@ -2132,6 +2163,13 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 let id = browser.identifier();
                 if let Some(strip) = strip_of(browser) {
+                    let unread = strip
+                        .tabs
+                        .borrow()
+                        .iter()
+                        .flat_map(|tab| tab.panes.iter())
+                        .find(|pane| pane.has(id))
+                        .is_some_and(|pane| pane.close_unread.get());
                     let view = strip
                         .tabs
                         .borrow()
@@ -2174,6 +2212,8 @@ wrap_life_span_handler! {
                         report(browser, "/page_close", |body| {
                             if page_id != 0 {
                                 body.insert("page_id".into(), json!(page_id));
+                                // Lowercase z/:q and the index square mark read; capital Z does not.
+                                body.insert("mark_read".into(), json!(!unread));
                             }
                         });
                     }
@@ -2193,6 +2233,9 @@ wrap_life_span_handler! {
                 }
             }
             report(&browser, "/page_close", |body| {
+                // A window/process going away is not the reader finishing the page: keep the read
+                // mark (lowercase z/q and the index square report from do_close instead).
+                body.insert("mark_read".into(), json!(false));
                 if page_id != 0 {
                     body.insert("page_id".into(), json!(page_id));
                 }

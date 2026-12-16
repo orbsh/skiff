@@ -153,8 +153,9 @@ fn y_starts_a_two_key_sequence() {
 }
 
 #[test]
-fn z_closes_and_mudras_other_page_keys_are_named() {
+fn z_closes_and_shift_z_closes_without_marking_read() {
     assert_eq!(shortcut(b'z', false), Some(Action::Close));
+    assert_eq!(shortcut(b'Z', false), Some(Action::CloseUnread));
     // Each of these named something skiff does not have, or has somewhere else. A key bound to nothing is
     // worse than a free one, so they are named here rather than forgotten:
     //   `t` tag this page      — tags are the console's, and `q` is the way there
