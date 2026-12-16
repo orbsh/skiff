@@ -62,7 +62,7 @@
 - [x] **批量导出落地** — 2026-12-14：`skiffd md <url>…` / `--from-store [--limit N]`；一页一个**无窗口**浏览器（`browser_host_create_browser` + 空 `WindowInfo`），按序排队，**导出落到 verbs 的那一刻就关**（不是定时关），加载超 30s / 导出超 10s 记错误并跳过。规则由浏览器侧 `/extract_for` 算好推进页面（`__skiff_rules`），再 `__skiff_export_now()` 一条消息完成——页面侧那版在两条消息之间 await，在队列里就是会挂（实测三页全部无导出）。实测三页：`{"errors":[],"ok":3,"requested":3}`，三个文件内容正确
 - [x] **保存链接（外部打开流程）** — 2026-12-14，ADR-0010（2026-12-16 更新异步采集）：`skiffd save <url> [--title] [--no-thumb] [--ctx]` 与动词 `/collect`。先快速落**行**（`collect_page`：closed 行、无 target、列表末尾，带 `no_thumb` 语义）并立即返回（`thumb:""`）；若请求没要 `no_thumb`，`/collect` 起后台 `kick_capture`（有 browser 进程时走共享 profile 的 `/osr_capture`，离线才回落 `skiffd collect` 子进程）写 `<data>/thumbs/<id>.webp` + `<id>.json`；调用方给了 title 就保留，没给则由采集结果的 title 经 `/page_title` 回填（2026-12-16 起用 `TITLE_JS` 从 og:title/#activity-name/h1 取真标题）。子进程不碰 store；实测 `/collect` 8ms 返回，后台完成后标题/缩略图落库。
 - [ ] 复用后台采集的渲染/缓存（方案记录，后续再考虑）— 当前已经复用的是：① 同进程同 profile/RequestContext 的 HTTP 磁盘缓存、Cookie、连接/DNS（隐藏 windowless browser 与可见 tab 共享 `<data>/cef-cache/profile`；按各页 HTTP cache 头生效）；② `<data>/thumbs/<id>.webp` 与 `<id>.json` 的缩略图/调色板缓存（重开走 `kick_capture` 时两文件都在就跳过，rail `/thumb`、`/page_palette` 直接读）。不能直接复用的是隐藏 windowless Browser 的 DOM/JS/渲染状态：CEF 没有把 windowless browser 变成窗口 `BrowserView` 的接口，且采集后已 close，常驻一个隐藏 browser 会额外占一个渲染进程的内存，页面状态也可能过期。将来若做，优先验证/改进 HTTP cache 命中与缓存上限/清理策略，不常驻隐藏 browser、不落整页 DOM 快照；约束是额外内存尽量接近 0（很少可以接受）、硬盘占用不要大。
-- [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
+- [x] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税 — 2026-12-16 核对落地：导航/`/page_open` 不触发采集；采集只在 `/collect`（保存链接后台）、`/focus_page`/`/reopen` 的 `kick_capture`（已有 thumb+palette 即跳过）、`/shot` 缺图 kick，以及 `skiffd md` 的独立批量作业；没有 per-navigation capture 路径。
 
 ## P3 — 窗口模式与 hint 四态
 
