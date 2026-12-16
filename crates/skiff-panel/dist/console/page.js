@@ -42,6 +42,7 @@ export function mount(scope) {
     let qrun = "";
     let limit = PAGE_BATCH;
     let activeId = activePage[0]();
+    let prevActiveId = activeId;
     let swarmPages = new Set();
     let windowTimer = 0;
     let thumbnails = false;
@@ -448,6 +449,24 @@ export function mount(scope) {
     };
     const plainTagsOf = (p) => (p.tag_ids || []).map((id) => byId.get(id))
         .filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
+    // What the console's bottom-right bar shows while a row is hovered: the page's state, never its
+    // raw link (a browser-native title tooltip used to leak the URL instead).
+    const stateSummary = (p) => {
+        const parts = [];
+        if (p.closed)
+            parts.push("closed");
+        parts.push(p.read ? "read" : "unread");
+        if (p.pinned)
+            parts.push("pinned");
+        parts.push(`importance ${p.importance || 0}`);
+        parts.push(`urgency ${p.urgency || 0}`);
+        if (swarmPages.has(p.id))
+            parts.push("swarm");
+        const tags = plainTagsOf(p).map((t) => t.path || t.name);
+        if (tags.length)
+            parts.push(tags.join(" › "));
+        return parts.join(" · ");
+    };
     const readGlyph = (p) => {
         if (p.pinned)
             return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, [
@@ -466,6 +485,7 @@ export function mount(scope) {
             class: "node" + (p.closed ? " closed" : "") + (activeId === p.id ? " on" : ""),
             style: `--depth: ${nd.depth}`,
             "data-page-id": String(p.id),
+            "data-hint": stateSummary(p),
         });
         const ncard = el("div", { class: "ncard" });
         const row1 = el("div", { class: "row1" });
@@ -530,7 +550,7 @@ export function mount(scope) {
         row1.appendChild(stateBtn);
         // title link
         const link = el("a", {
-            class: "link", href: p.url || "#", title: p.title || p.url || "",
+            class: "link", href: p.url || "#", title: p.title || "",
             onClick: (e) => { e.preventDefault(); e.stopPropagation(); void openPage(p); },
             onMousemove: (e) => hoverShot(p, e),
             onMouseleave: () => hideShot(),
@@ -695,6 +715,10 @@ export function mount(scope) {
             if (Date.now() - userScrollAt > 200)
                 restoreScroll(rememberedScroll || 0);
             ensureActiveVisible();
+            void scope.request("/active_page", {}).then((r) => {
+                const id = Number(r?.page_id) || 0;
+                activePage[1](id ? id : null);
+            }).catch(() => { });
         }, 0);
     };
     const onVisibility = () => {
@@ -744,6 +768,16 @@ export function mount(scope) {
         if (d.roots?.length || d.roots_gone?.length) {
             patchRoots(d.roots || [], d.roots_gone || []);
         }
+        // A closed page cannot stay the active row: closing it marks the row read/closed in the same
+        // delta, and the browser's clear push can be missed while the console tab is hidden.
+        if (activeId != null) {
+            const row = pages.find((p) => p.id === activeId);
+            if (!row || row.closed) {
+                activeId = null;
+                prevActiveId = null;
+                activePage[1](null);
+            }
+        }
         updateHeader();
         renderTree();
         scheduleWindows();
@@ -762,7 +796,6 @@ export function mount(scope) {
         renderTree();
     };
     const fullPath = (v) => v === true || (typeof v === "string" && v.toLowerCase() === "full");
-    let prevActiveId = activeId;
     createEffect(() => {
         const id = activePage[0]();
         const next = id || null;

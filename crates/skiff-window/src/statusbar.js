@@ -50,6 +50,7 @@
   let consoleBar = null
   let consoleMsgEl = null
   let consoleScrollEl = null
+  let consoleHint = ''
   let insertMode = window.__skiff_editable === true
   let message = ''
   let messageT = 0
@@ -371,11 +372,12 @@
       }
     }
     if (consoleScrollEl) consoleScrollEl.textContent = pos
+    const text = message || consoleHint || ''
     if (consoleMsgEl) {
-      consoleMsgEl.textContent = message || ''
-      consoleMsgEl.style.display = message ? '' : 'none'
+      consoleMsgEl.textContent = text
+      consoleMsgEl.style.display = text ? '' : 'none'
     }
-    consoleBar.style.display = message || pos ? 'inline-flex' : 'none'
+    consoleBar.style.display = text || pos ? 'inline-flex' : 'none'
   }
 
   function mountConsole() {
@@ -402,6 +404,19 @@
     consoleBar = b
     consoleMsgEl = msg
     consoleScrollEl = scroll
+    const hoverHint = (event) => {
+      const target = event.target && event.target.closest ? event.target.closest('[data-hint]') : null
+      const h = (target && target.dataset.hint) || ''
+      if (h === consoleHint) return
+      consoleHint = h
+      paintConsole()
+    }
+    document.addEventListener('mouseover', hoverHint)
+    document.addEventListener('mouseout', (event) => {
+      if (event.relatedTarget || !consoleHint) return
+      consoleHint = ''
+      paintConsole()
+    })
     document.addEventListener('scroll', scheduleScroll, { passive: true, capture: true })
     window.addEventListener('resize', scheduleScroll, { passive: true })
     setInterval(scheduleScroll, 500)
