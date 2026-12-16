@@ -25,6 +25,8 @@ const BUILTIN_EXCLUSIONS: &[&str] = &[
     "devtools://",
     "about:",
     "skiff://",
+    // Our transient load-error pages are `data:text/html` documents, never archive rows.
+    "data:",
 ];
 
 /// The dispatcher. It holds the store and the merged config, both read on CEF's UI thread — the thread

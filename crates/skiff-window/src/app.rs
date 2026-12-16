@@ -1623,8 +1623,52 @@ fn reload(browser: Option<&mut Browser>) -> bool {
         frame.load_url(Some(&target));
         return true;
     }
+    // An error page restored from an old stored `data:` row has no failed_url; recover the address
+    // printed in the error document so `f` still retries the page instead of reloading the error.
+    if let Some(frame) = browser.main_frame() {
+        let current = crate::ipc::userfree_to_string(&frame.url());
+        if let Some(url) = error_page_failed_url(&current) {
+            let target = CefString::from(url.as_str());
+            frame.load_url(Some(&target));
+            return true;
+        }
+    }
     browser.reload();
     true
+}
+
+/// Pull the failed address back out of one of our `data:text/html` error documents. The page
+/// escapes it and the data URL percent-encodes the whole document; the row marked `.75` is the URL.
+fn error_page_failed_url(url: &str) -> Option<String> {
+    let payload = url.strip_prefix("data:text/html;charset=utf-8,")?;
+    let raw = payload.as_bytes();
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(byte) = u8::from_str_radix(&payload[i + 1..i + 3], 16) {
+                decoded.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(raw[i]);
+        i += 1;
+    }
+    let html = String::from_utf8_lossy(&decoded);
+    let marker = "word-break:break-all\">";
+    let start = html.find(marker)? + marker.len();
+    let end = html[start..].find('<')? + start;
+    let failed = html[start..end]
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"");
+    if failed.starts_with("http://") || failed.starts_with("https://") {
+        Some(failed)
+    } else {
+        None
+    }
 }
 
 /// Run a script in the page. For the calls that are one page function and nothing else — `i` and `m` —
@@ -1739,6 +1783,15 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             let Some(title) = title else { return };
+            // The title of our `data:text/html` error document is the error code, not the page's
+            // title: ignore it so the row keeps its real title.
+            if let Some(browser) = browser.as_ref() {
+                if let Some(frame) = browser.main_frame() {
+                    if crate::ipc::userfree_to_string(&frame.url()).starts_with("data:text/html") {
+                        return;
+                    }
+                }
+            }
             // The window's title is the visible tab's title. A background tab announcing one must not
             // rename the window its neighbour is showing.
             if let Some(browser) = browser.as_ref() {
@@ -1806,8 +1859,11 @@ wrap_load_handler! {
                 clear_failed_url(&browser);
             }
             // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
-            // went to, and writing them into the store would put our own chrome in the archive.
-            if url.starts_with("skiff://") {
+            // went to, and writing them into the store would put our own chrome in the archive. Our
+            // `data:text/html` error document is the same kind of transient: reporting it as
+            // `/page_open` minted a fake "ERR_…" page row and moved the pane's page_id onto it, so a
+            // later `f` had no failed URL to retry and only reloaded the error document itself.
+            if url.starts_with("skiff://") || url.starts_with("data:text/html") {
                 return;
             }
             // A load this process was told to make for a row (`/reopen`): the report names that page, so
@@ -1876,10 +1932,21 @@ wrap_load_handler! {
             error_text: Option<&CefString>,
             failed_url: Option<&CefString>,
         ) {
+            // A subframe (an embedded card, an image) failing is not the page failing: replacing it
+            // with our error document put the error page inside the reader's article, and recording
+            // its URL in `failed_url` made `f` navigate the whole tab to the subframe. Only the main
+            // frame owns the error page and the retry address.
+            let Some(frame) = frame else { return };
+            if frame.is_main() != 1 {
+                return;
+            }
+            // A cancelled navigation (redirect race, tab teardown) is not a failed page.
+            if error_code == Errorcode::ABORTED {
+                return;
+            }
             // mudra showed chromium's error page, which has no keyboard of its own. Here the error is
             // data, drawn in this window: the keyboard handler belongs to the window, not the page, so
             // `z`/`f` keep working on a page that failed to load.
-            let Some(frame) = frame else { return };
             let text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed = failed_url.map(CefString::to_string).unwrap_or_default();
             println!("load error {error_code:?} {text} — {failed}");
@@ -3019,5 +3086,14 @@ mod tests {
         assert!(!html.contains("f reloads this page"), "{html}");
         assert!(!html.contains("z closes this page"), "{html}");
         set_keybindings(&json!({}));
+    }
+
+    #[test]
+    fn error_page_round_trips_the_failed_url() {
+        let url = "https://mp.weixin.qq.com/s/ScXyvJxZ7ZoaTYToj4H5DA?a=1&b=2";
+        let page = error_page(url, "ERR_CONNECTION_CLOSED", Errorcode::CONNECTION_CLOSED);
+        assert_eq!(error_page_failed_url(&page).as_deref(), Some(url));
+        assert_eq!(error_page_failed_url("https://example.com/"), None);
+        assert_eq!(error_page_failed_url("data:text/html;charset=utf-8,%3Chtml%3E"), None);
     }
 }
