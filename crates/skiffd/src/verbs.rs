@@ -1868,11 +1868,18 @@ impl Verbs {
         let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
             return Ok(json!({ "skipped": "no page id" }));
         };
-        let closed = self
-            .store
-            .close_page(&PageKey { id: page_id }, now_ms())
-            .map_err(err)?
-            .is_some();
+        let mark_read = req.get("mark_read").and_then(Value::as_bool).unwrap_or(true);
+        let closed = if mark_read {
+            self.store
+                .close_page(&PageKey { id: page_id }, now_ms())
+                .map_err(err)?
+                .is_some()
+        } else {
+            self.store
+                .close_page_unread(&PageKey { id: page_id }, now_ms())
+                .map_err(err)?
+                .is_some()
+        };
         Ok(json!({ "page_id": page_id, "closed": closed }))
     }
 }

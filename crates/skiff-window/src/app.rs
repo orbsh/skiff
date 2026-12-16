@@ -177,6 +177,10 @@ struct Pane {
     /// until the report lands). It is what the daemon names a page by, so the window must know it in
     /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
     page_id: Cell<u64>,
+    /// This browser is being closed by `z`/`:q` (or the index square, whose row is already marked):
+    /// its `/page_close` must not turn the row read. A window closed by the compositor leaves
+    /// `close_unread` false, so that path keeps its old close semantics.
+    close_unread: Cell<bool>,
     /// CEF's name for this pane's browser, written the moment that browser exists.
     ///
     /// A strip finds its tabs by browser id, and `on_before_close` is the one moment the lookup must work
@@ -198,6 +202,7 @@ impl Pane {
             title: RefCell::new(String::new()),
             failed_url: RefCell::new(None),
             page_id: Cell::new(page_id),
+            close_unread: Cell::new(false),
             id,
         }
     }
@@ -1770,6 +1775,16 @@ fn close_browser(browser: &Browser) -> bool {
         return false;
     }
     let id = browser.identifier();
+    // `z`/`:q` (and the index square, whose `/close` already marked the row) exits the page without
+    // marking it read. Carry the intent on the pane itself: CEF runs `do_close` asynchronously, so a
+    // flag local to this call would be gone by then.
+    strip
+        .tabs
+        .borrow()
+        .iter()
+        .flat_map(|tab| tab.panes.iter())
+        .find(|pane| pane.has(id))
+        .map(|pane| pane.close_unread.set(true));
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
     // when the tab actually did, or `z` would take a window and leave the page it could not close.
     // Our Alloy `do_close` detaches the browser and removes its tab synchronously; `closed` is the
@@ -2132,6 +2147,13 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 let id = browser.identifier();
                 if let Some(strip) = strip_of(browser) {
+                    let unread = strip
+                        .tabs
+                        .borrow()
+                        .iter()
+                        .flat_map(|tab| tab.panes.iter())
+                        .find(|pane| pane.has(id))
+                        .is_some_and(|pane| pane.close_unread.get());
                     let view = strip
                         .tabs
                         .borrow()
@@ -2174,6 +2196,9 @@ wrap_life_span_handler! {
                         report(browser, "/page_close", |body| {
                             if page_id != 0 {
                                 body.insert("page_id".into(), json!(page_id));
+                            }
+                            if unread {
+                                body.insert("mark_read".into(), json!(false));
                             }
                         });
                     }

@@ -266,7 +266,15 @@ export function mount(scope: Scope): View {
   };
 
   // ---- page tree ----
-  const shownAt = (p: Page) => p.last_open || p.opened_at || 0;
+  // The instant the row shows (ported from mudra's `shown_at`): pin time for a kept page, finish
+  // time for a read page, otherwise the first open. Never the last open — that moves under the
+  // reader's hand and would reshuffle the index while they are still reading.
+  const shownAt = (p: Page) => {
+    if (p.pinned && p.pin_at) return p.pin_at;
+    if (p.read && p.done_at) return p.done_at;
+    if (p.opened_at) return p.opened_at;
+    return p.last_open || 0;
+  };
   const hit = (p: Page) => {
     // The current page is never filtered out of the index: it is the one row the reader may need to
     // scroll back to (and the rule that keeps it in the list outranks a transient filter).

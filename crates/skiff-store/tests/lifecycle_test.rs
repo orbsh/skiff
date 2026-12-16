@@ -901,6 +901,23 @@ fn close_pages_of_instance_retires_the_rows_a_dead_browser_left_open() {
     assert_eq!(s.page_by_target("T9").unwrap().unwrap().1.closed_at, 0);
 }
 
+#[test]
+fn a_page_closed_without_a_read_mark_stays_unread() {
+    let (_d, mut s) = open_tmp();
+    let batch = vec![info("T1", "https://a.test", "A", "")];
+    s.sync_targets(7, &batch, 1000, true).unwrap();
+    let pk = s.pages_of_instance(7, false).unwrap().remove(0).0;
+    s.take_touched();
+
+    s.close_page_unread(&pk, 3000).unwrap();
+    assert!(s.take_touched().pages.contains(&pk.id), "unread close touches");
+    let row = s.pages.get_row(&pk).unwrap().unwrap();
+    assert_eq!(row.closed_at, 3000);
+    let state = s.page_state(pk.id).unwrap();
+    assert_eq!(state.done, 0, "z closes the tab, it does not finish the page");
+    assert!(!state.read(), "the read mark is the reader's to set");
+}
+
 // ================= the touched journal (the delta push's input) =================
 
 #[test]

@@ -125,6 +125,22 @@ fn the_hold_is_the_spine_and_open_rows_it_does_not_name_follow() {
 }
 
 #[test]
+fn a_page_closed_by_z_stays_unread() {
+    let (_d, mut verbs) = verbs();
+    let (one, _two) = open_two(&mut verbs);
+    let closed = call(
+        &mut verbs,
+        json!({ "verb": "/page_close", "page_id": one, "mark_read": false }),
+    );
+    assert_eq!(closed.get("closed").and_then(Value::as_bool), Some(true));
+    let answer = call(&mut verbs, json!({ "verb": "/page_get", "page_id": one }));
+    let row = answer.get("page").expect("page");
+    assert_eq!(row.get("closed").and_then(Value::as_bool), Some(true));
+    assert_eq!(row.get("read").and_then(Value::as_bool), Some(false));
+    assert_eq!(row.get("done_at").and_then(Value::as_u64), Some(0));
+}
+
+#[test]
 fn a_page_closed_by_name_leaves_the_session() {
     let (_d, mut verbs) = verbs();
     let (one, two) = open_two(&mut verbs);
