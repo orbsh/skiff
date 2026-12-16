@@ -220,6 +220,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // The page the reader is looking at, across every window: the console asks once when its
         // panel loads, and gets later moves pushed through `__skiff_set_active`.
         "/active_page" => Some(crate::app::active_page()),
+        // Every open page across all windows, with its window mode; the omnibar's `p` list reads it.
+        "/active_pages" => Some(crate::app::active_pages()),
         // Which store row this pane is showing; the page's status bar reads itself by this id.
         "/page_self" => Some(crate::app::page_self(browser)),
         // The rows a write burst moved, pushed down the window lease by the daemon.

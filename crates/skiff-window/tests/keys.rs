@@ -186,6 +186,13 @@ fn the_console_is_never_closed() {
 }
 
 #[test]
+fn p_lists_active_pages_in_the_omnibar() {
+    assert_eq!(shortcut(b'p', false), Some(Action::Session(session::PAGES)));
+    assert_eq!(shortcut(b'p', true), None);
+    assert_eq!(session::PAGES.beside(), session::PAGES);
+}
+
+#[test]
 fn a_session_beside_the_console_lands_in_a_tab_and_alt_still_makes_a_window() {
     // The console never navigates, so an in-place destination is not available there: `s` and `S` both
     // open a tab beside it, and `Alt+s` keeps its meaning.

@@ -160,6 +160,34 @@
 
   // ---- the panel ----
 
+  /** The window-mode marker: a hollow square for a nest window, its four corners for a swarm window
+   * (the same distinction the index's active-row mark draws). Laid out in a 2ch slot so the
+   * monospace columns stay aligned. */
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  function modeMarker(mode) {
+    const slot = document.createElement('span')
+    slot.style.cssText = 'display:inline-block;width:2ch;vertical-align:-1px'
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.style.cssText = 'width:10px;height:10px;display:inline-block;vertical-align:middle'
+    const path = document.createElementNS(SVG_NS, 'path')
+    if (mode === 'swarm') {
+      svg.setAttribute('stroke-width', '1.4')
+      svg.setAttribute('stroke-linecap', 'square')
+      path.setAttribute('d', 'M5.5 9.5V5.5h4M14.5 5.5h4v4M18.5 14.5v4h-4M9.5 18.5h-4v-4')
+    } else {
+      svg.setAttribute('stroke-width', '1.2')
+      svg.setAttribute('stroke-linejoin', 'round')
+      path.setAttribute('d', 'M5.5 5.5h13v13h-13z')
+    }
+    svg.appendChild(path)
+    slot.appendChild(svg)
+    return slot
+  }
+
   /** A colour token at an alpha: `oklch(…)` takes ` / a`, hex and `rgb()` become `rgba()`. */
   function tint(css, alpha) {
     const text = String(css || '').trim()
@@ -181,12 +209,15 @@
     list.textContent = ''
     // Two columns when any row carries a description: the name pads to the widest one (monospace), so
     // a url never blurs into its title.
-    const width = items.some((it) => it.desc) ? Math.max(...items.map((it) => (it.label || '').length)) : 0
+    const markerLen = (it) => (it.mark ? 2 : 0)
+    const width = items.some((it) => it.desc) ? Math.max(...items.map((it) => (it.label || '').length + markerLen(it))) : 0
     items.forEach((item, i) => {
       const row = document.createElement('div')
       const name = document.createElement('span')
-      const pad = width ? ' '.repeat(2 + Math.max(0, width - (item.label || '').length)) : ' '
-      name.textContent = (i === open.sel ? '» ' : '  ') + (item.label || '') + pad
+      const pad = width ? ' '.repeat(2 + Math.max(0, width - (item.label || '').length - markerLen(item))) : ' '
+      name.textContent = i === open.sel ? '» ' : '  '
+      if (item.mark) name.appendChild(modeMarker(item.mark))
+      name.appendChild(document.createTextNode((item.label || '') + pad))
       row.appendChild(name)
       if (width) {
         const desc = document.createElement('span')
@@ -334,13 +365,62 @@
     },
   })
 
+  // Open pages across every window, in strip order. The marker on each row is the window mode:
+  // square for a nest window, four corners for a swarm window (same as the index's active mark).
+  let activePagesCache = null
+
+  function activePagesRows(arg) {
+    if (!activePagesCache) return null
+    const q = String(arg || '').trim().toLowerCase()
+    return activePagesCache
+      .filter((p) => !q || `${p.title || ''} ${p.url || ''}`.toLowerCase().includes(q))
+      .map((p) => ({
+        label: p.title || p.url || `page ${p.page_id}`,
+        desc: p.url || '',
+        value: String(p.page_id),
+        page_id: p.page_id,
+        kind: 'page',
+        mark: p.mode === 'swarm' ? 'swarm' : 'nest',
+      }))
+  }
+
+  commands.define({
+    name: 'pages',
+    desc: 'switch to an open page',
+    placeholder: () => 'open pages across windows',
+    preview: (arg) => activePagesRows(arg),
+    complete: async (arg) => {
+      const [answer, stored] = await Promise.all([ask('/active_pages'), ask('/ctx_pages', {})])
+      if (!answer || answer.ok === false) {
+        if (activePagesCache) return activePagesRows(arg) || []
+        return [{ label: `! ${(answer && answer.err) || 'no answer'}`, kind: 'error' }]
+      }
+      const details = new Map()
+      for (const row of (stored && stored.pages) || []) details.set(Number(row.id), row)
+      activePagesCache = (Array.isArray(answer.pages) ? answer.pages : []).map((p) => {
+        const row = details.get(Number(p.page_id))
+        return {
+          ...p,
+          title: (row && row.title) || p.title || '',
+          url: (row && row.url) || p.url || '',
+        }
+      })
+      return activePagesRows(arg) || []
+    },
+    delay: 30,
+    run: (_arg, item) => {
+      const id = item && item.kind === 'page' ? Number(item.page_id) : 0
+      if (id) tell('/focus_page', { page_id: id })
+    },
+  })
+
   // User commands from `commands { name { url "…"; desc "…"; placeholder "…"; destination "tab" } }`.
   // They ride the same registry: a URL template is the whole command for now; `{q}` takes the
   // argument (URL-encoded), and without `{q}` the URL is opened as it stands.
   function defineCustomCommands(defs) {
     for (const name of customNames) commands.undefine(name)
     customNames = []
-    const builtin = new Set(['open', 'new', 'console', 'q'])
+    const builtin = new Set(['open', 'new', 'console', 'q', 'pages'])
     for (const [rawName, def] of Object.entries(defs || {})) {
       if (!def || typeof def !== 'object') continue
       const name = String(rawName || '').trim()
@@ -466,6 +546,7 @@
       window: { destination: 'window', prefill: 'new ' },
       command: { destination: 'here', prefill: '' },
       console: { destination: 'here', prefill: 'console ' },
+      pages: { destination: 'here', prefill: 'pages ' },
     }
     const invocation = invocations[mode] || invocations.command
     const frost =

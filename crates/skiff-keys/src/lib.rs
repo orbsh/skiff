@@ -19,6 +19,7 @@ pub struct Binding {
 pub const DEFAULTS: &[Binding] = &[
     Binding { action: "index", group: "Modes", label: "index", help: "toggle the index tab", keys: &["a"] },
     Binding { action: "indexSurfaces", group: "Modes", label: "index surfaces", help: "pick a console surface from the omnibar", keys: &["Alt+a"] },
+    Binding { action: "pages", group: "Modes", label: "active pages", help: "show all open pages in the omnibar", keys: &["p"] },
     Binding { action: "command", group: "Modes", label: "command line", help: "open the omnibar command line", keys: &[":"] },
     Binding { action: "hint", group: "Modes", label: "hint here", help: "follow a link in this page", keys: &["s"] },
     Binding { action: "hintTab", group: "Modes", label: "hint in tab", help: "follow a link in a new tab", keys: &["S"] },

@@ -955,7 +955,7 @@ impl Move {
 /// - `m` exports the page as markdown, `yy`/`yt` copy its address or title.
 ///
 /// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `q` is the way
-/// there), `P` (its page list — the strip is that list), `b` (Bitwarden fill — no page-side fill exists
+/// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `b` (Bitwarden fill — no page-side fill exists
 /// yet), `M` (back to a markdown document's source — `markdown.js` does not keep it), `:` and `?` (a
 /// command line is the omnibar's job; a keymap panel is a surface nobody has drawn), and the digit
 /// prefix (`30g`), which needs a count that outlives one keypress. `t` for tiling is not mudra's `t` and
@@ -984,6 +984,8 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'q', false) => Action::Session(session::OMNIBAR),
         (b'O', false) => Action::Session(session::OMNIBAR_TAB),
         (b'Q', false) => Action::Session(session::OMNIBAR_TAB),
+        // The open pages across every window, as an omnibar list with the window-mode marker.
+        (b'p', false) => Action::Session(session::PAGES),
         // Moving in the page.
         (b'e', false) => Action::Scroll(Move::Half(-1)),
         (b'E', false) => Action::Scroll(Move::Page(-1)),
@@ -1047,6 +1049,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "omnibar" => Action::Session(session::OMNIBAR),
         "omnibarTab" => Action::Session(session::OMNIBAR_TAB),
         "omnibarWindow" => Action::Session(session::OMNIBAR_WINDOW),
+        "pages" => Action::Session(session::PAGES),
         "insert" => Action::Focus,
         "help" => Action::Help,
         "nextTab" => Action::StepTab(1),
@@ -1124,6 +1127,7 @@ pub mod session {
         OmnibarTab,
         OmnibarWindow,
         Command,
+        Pages,
     }
 
     impl Session {
@@ -1137,6 +1141,7 @@ pub mod session {
                 Session::OmnibarTab => "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")",
                 Session::OmnibarWindow => "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")",
                 Session::Command => "window.__skiff_omnibar && window.__skiff_omnibar(\"command\")",
+                Session::Pages => "window.__skiff_omnibar && window.__skiff_omnibar(\"pages\")",
             }
         }
 
@@ -1160,6 +1165,7 @@ pub mod session {
     pub const OMNIBAR_TAB: Session = Session::OmnibarTab;
     pub const OMNIBAR_WINDOW: Session = Session::OmnibarWindow;
     pub const COMMAND: Session = Session::Command;
+    pub const PAGES: Session = Session::Pages;
 
     /// `m`: the page as markdown. `markdown.js` walks the DOM and the daemon writes the file — the page
     /// half is here, and it is not a key session: nothing about the page's keys changes while it runs.
@@ -2709,6 +2715,42 @@ pub fn page_self(browser: Option<&Browser>) -> String {
 /// `/active_page`: the page the reader is looking at (`0` = none yet), as this process knows it.
 pub fn active_page() -> String {
     json!({ "ok": true, "page_id": ACTIVE_PAGE.with(|active| active.get()) }).to_string()
+}
+
+/// `/active_pages`: every open page in every window, in strip order, with the window mode it lives
+/// in (`nest` = a window holding the console, `swarm` = a page-only window). The omnibar's `p` list
+/// draws the square/corners marker from this mode, the same distinction the index's active-row mark
+/// makes.
+pub fn active_pages() -> String {
+    let pages: Vec<Value> = STRIPS.with(|strips| {
+        let mut out = Vec::new();
+        for strip in strips.borrow().iter() {
+            let tabs = strip.tabs.borrow();
+            let mode = if tabs.iter().any(|tab| tab.url().starts_with(CONSOLE)) {
+                "nest"
+            } else {
+                "swarm"
+            };
+            let active_tab = strip.active.get();
+            for (ti, tab) in tabs.iter().enumerate() {
+                for (pi, pane) in tab.panes.iter().enumerate() {
+                    let id = pane.page_id.get();
+                    if id == 0 {
+                        continue;
+                    }
+                    out.push(json!({
+                        "page_id": id,
+                        "title": pane.title.borrow().clone(),
+                        "url": pane.url.clone(),
+                        "mode": mode,
+                        "active": ti == active_tab && pi == tab.focused.get(),
+                    }));
+                }
+            }
+        }
+        out
+    });
+    json!({ "ok": true, "pages": pages }).to_string()
 }
 
 /// What the rail should draw: one entry per tab, in strip order, plus the geometry the config asks for.

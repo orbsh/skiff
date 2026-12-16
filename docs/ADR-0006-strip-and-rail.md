@@ -197,8 +197,9 @@ The omnibar is a command line, not an address box with extra keys. Its engine is
 `__skiff_commands.define(...)`, and the config's top-level `commands { name { url "…{q}…"; desc "…";
 placeholder "…"; destination "tab" } }` adds URL-template commands through the same call.
 
-Every way in is the same line with a different prefill: `o`/`a` → `open `, `O`/`A` → `new `,
-`Alt+o` → `new ` (new window), `Alt+q` → `console `, `:` → blank command line. `:q` closes the
+Every way in is the same line with a different prefill: `o`/`q` → `open `, `O`/`Q` → `new `,
+`Alt+o` → `new ` (new window), `p` → `pages ` (every open page across all windows), `Alt+a` →
+`console `, `:` → blank command line. `:q` closes the
 page that asked (the same act as `z`, refused on the console). `open ` and `new `
 share the address completer (typed address/search row, live pages, ranked history), with placeholder
 and destination derived from the command and invocation; `console ` lists the console's published
@@ -216,11 +217,11 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | key | meaning |
 | --- | --- |
 | `s` / `S` / `Alt+s` | hints: the three destinations below |
-| `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three |
-| `a` / `A` | the omnibar's other two names — mudra's pair, same prefills |
-| `:` | the blank omnibar command line (commands `open`, `new`, `console`, and user-defined ones) |
-| `q` | toggle the index: from a page → the console tab switched to its `page` surface; from the index → the active/selected page that was showing (hints update it) |
-| `Alt+q` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
+| `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three (`q`/`Q` are `o`/`O`'s second names) |
+| `p` | the open pages across all windows in the omnibar prefilled `pages `; the row marker is a square for a nest window and four corners for a swarm window |
+| `a` | toggle the index tab |
+| `:` | the blank omnibar command line (commands `open`, `new`, `console`, `pages`, `q`, and user-defined ones) |
+| `Alt+a` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
 | `x` / `c` | the same walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
 | `z` | close this page; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
@@ -257,7 +258,7 @@ Seven keys name nothing skiff has, and each is unbound for a reason rather than 
 | key | why not |
 | --- | --- |
 | `t` | mudra's tag prompt: tags are the console's, and `q` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
-| `P` | mudra's page list: the strip is that list |
+| `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
 | `?` | the keymap panel: a surface nobody has drawn |
