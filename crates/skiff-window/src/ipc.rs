@@ -208,6 +208,12 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         }
         // The omnibar's `q` command: close the page that asked (the same act as `z`).
         "/close_self" => Some(crate::app::close_self(browser)),
+        // The index square: close the tab showing `page_id` (the console's `/close` row write also
+        // sends this frame so the browser tab and its active mark go with the row).
+        "/close_page" => {
+            let page_id = value.get("page_id").and_then(serde_json::Value::as_u64)?;
+            Some(crate::app::close_page_by_id(page_id))
+        }
         // The omnibar's `console ` command: read the console's published surfaces and switch its view.
         "/console_sections" => Some(crate::app::console_sections(browser)),
         "/console_view" => {

@@ -1218,6 +1218,23 @@ impl Verbs {
         // Closing by name is closing the page: it leaves the session too, or the next start would bring
         // back the very row the reader just closed.
         self.forget_held(page_id)?;
+        // A row is not a tab: ask the window holding this page to close its browser too. The tab's
+        // `do_close` updates the strip and clears the active mark; without this frame the page stayed
+        // on screen (and `/active_page` kept naming the closed row).
+        if let Ok(inventory) = self.windows() {
+            let inventory = inventory.clone();
+            let holder = inventory.windows().into_iter().find_map(|w| {
+                w.pages
+                    .iter()
+                    .find(|h| h.page_id == page_id)
+                    .map(|h| (w.id, h.target_id.clone()))
+            });
+            if let Some((window, target_id)) = holder {
+                let frame =
+                    json!({ "verb": "/close_page", "page_id": page_id, "target_id": target_id });
+                let _ = inventory.deliver(&window, &frame.to_string());
+            }
+        }
         Ok(json!({ "page_id": page_id, "target_id": target }))
     }
 

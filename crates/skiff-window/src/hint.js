@@ -298,6 +298,15 @@
     }
     const anchor = el.closest('a')
     const href = anchor && anchor.href
+    // A page row in the index names a store row: take it by page_id instead of opening its raw url in
+    // a second tab (which minted a duplicate row the index then showed twice).
+    const rowId = anchor && anchor.getAttribute && Number(anchor.getAttribute('data-skiff-page-id') || 0)
+    if (rowId) {
+      done()
+      ring(el)
+      tell('/focus_page', { page_id: rowId })
+      return
+    }
     // A same-page anchor is a jump, not a page: no tab, no window, whatever the session's verb.
     const jump =
       href && anchor.hash && anchor.pathname === location.pathname && anchor.search === location.search

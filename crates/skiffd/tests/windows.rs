@@ -124,12 +124,15 @@ impl Window {
     }
 
     /// The next frame the daemon pushed to this window, skipping the delta frames every write
-    /// broadcasts to a console window. Tests that are about the click frames (`/focus_page`,
-    /// `/tab_open`) ask for *that* frame; the delta stream has its own test.
+    /// broadcasts to a console window and transient `/message` notices. Tests that are about the
+    /// click frames (`/focus_page`, `/tab_open`) ask for *that* frame; those streams have their own
+    /// tests.
     fn frame(&mut self) -> Value {
         loop {
             let frame = read(&mut self.reader);
-            if frame.get("verb") != Some(&json!("/delta")) {
+            if frame.get("verb") != Some(&json!("/delta"))
+                && frame.get("verb") != Some(&json!("/message"))
+            {
                 return frame;
             }
         }

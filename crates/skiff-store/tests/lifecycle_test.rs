@@ -140,6 +140,32 @@ fn reopen_with_new_target_revives_the_closed_row() {
 }
 
 #[test]
+fn a_known_page_navigating_in_place_stays_the_same_row() {
+    // The pane names its row by id on every load. A same-target navigation must refresh that row
+    // instead of falling through to target/url lookup and minting a second row.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("T1", "https://a.test", "A", "")], 1000, true)
+        .unwrap();
+    let k = s.pages_of_instance(7, false).unwrap().remove(0).0;
+    let (k2, mode) = s
+        .upsert_target(
+            7,
+            &info("T1", "https://a.test/next", "Next", ""),
+            2000,
+            true,
+            Some(k.id),
+        )
+        .unwrap();
+    assert_eq!(mode, UpsertMode::Refresh);
+    assert_eq!(k2, k);
+    let row = s.pages.get_row(&k).unwrap().unwrap();
+    assert_eq!(row.url, "https://a.test/next");
+    assert_eq!(row.title, "Next");
+    assert_eq!(row.opened_at, 1000, "navigation is not a reopen");
+    assert_eq!(s.pages_of_instance(7, false).unwrap().len(), 1);
+}
+
+#[test]
 fn the_clicked_row_wins_over_a_same_url_duplicate() {
     // Contract: `/reopen` is a click on a ROW, not on a url. With a child and a
     // flat duplicate sharing one url (both closed at the same instant, so the

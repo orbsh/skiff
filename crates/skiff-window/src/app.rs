@@ -191,13 +191,13 @@ struct Pane {
 }
 
 impl Pane {
-    fn new(view: BrowserView, url: &str, id: PaneId) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64) -> Self {
         Pane {
             view,
             url: url.to_string(),
             title: RefCell::new(String::new()),
             failed_url: RefCell::new(None),
-            page_id: Cell::new(0),
+            page_id: Cell::new(page_id),
             id,
         }
     }
@@ -225,9 +225,9 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(view: BrowserView, url: &str, id: PaneId) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64) -> Self {
         Tab {
-            panes: vec![Pane::new(view, url, id)],
+            panes: vec![Pane::new(view, url, id, page_id)],
             focused: Cell::new(0),
         }
     }
@@ -410,7 +410,7 @@ impl Strip {
         }
         let mut tabs = self.tabs.borrow_mut();
         let tab = tabs.get_mut(index)?;
-        tab.panes.push(Pane::new(view, url, id));
+        tab.panes.push(Pane::new(view, url, id, 0));
         let added = tab.panes.len() - 1;
         tab.focused.set(added);
         drop(tabs);
@@ -439,7 +439,11 @@ impl Strip {
     }
 
     /// A new tab, added to the window if the window exists yet. Returns its index.
-    fn open(&self, url: &str, foreground: bool) -> Option<usize> {
+    ///
+    /// `page_id` is the store row this tab is opening for (`/reopen`, session restore, `/focus_page`
+    /// on an unheld row), named at pane creation so the first `/page_open` carries it — the URL is
+    /// not the identity and there is no URL-keyed revive table to race with.
+    fn open(&self, url: &str, foreground: bool, page_id: u64) -> Option<usize> {
         let (view, id) = make_view(&self.window, url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
@@ -447,7 +451,7 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab::new(view, url, id));
+        tabs.push(Tab::new(view, url, id, page_id));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -477,7 +481,7 @@ impl Strip {
             }
             self.show(index);
         } else {
-            self.open(CONSOLE, true);
+            self.open(CONSOLE, true, 0);
         }
     }
 
@@ -721,25 +725,6 @@ pub fn focus_target(target_id: &str) -> String {
     }
     strip.publish();
     json!({ "ok": true, "tab": index, "pane": pane }).to_string()
-}
-
-thread_local! {
-    /// Pages this process was told to open for a row (`/reopen`): `(url, page_id)`. The load that
-    /// follows reports `/page_open` with this id, and the store revives that row instead of minting a
-    /// second one for the same url.
-    static REVIVALS: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
-}
-
-fn remember_revive(url: &str, page_id: u64) {
-    REVIVALS.with(|slot| slot.borrow_mut().push((url.to_string(), page_id)));
-}
-
-fn take_revive(url: &str) -> Option<u64> {
-    REVIVALS.with(|slot| {
-        let mut list = slot.borrow_mut();
-        let at = list.iter().position(|(u, _)| u == url)?;
-        Some(list.remove(at).1)
-    })
 }
 
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
@@ -1316,15 +1301,12 @@ pub fn open_window_at(url: &str) {
     open_window(url);
 }
 
-/// A window opened *because a row was clicked* (`/reopen`): the url is the row's, and the row must be
-/// the one that lights up when it loads. See [`REVIVALS`].
+/// A window opened *because a row was clicked* (`/reopen`): the url is the row's, and the new pane
+/// carries `page_id` from birth so the first load revives that row by id, not by url.
 ///
 /// Returns whether CEF made the window, which is what `/window_open` over the control socket answers.
 pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
-    if let Some(page_id) = page_id {
-        remember_revive(url, page_id);
-    }
-    open_window(url)
+    open_window_with(&[(url.to_string(), page_id)], false)
 }
 
 /// How long a control request may wait for CEF's UI thread before the answer is "no window, and here is
@@ -1387,7 +1369,7 @@ pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
 pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool) {
     match browser.and_then(strip_of) {
         Some(strip) => {
-            strip.open(url, foreground);
+            strip.open(url, foreground, 0);
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
@@ -1412,17 +1394,14 @@ fn strip_by_registration(id: &str) -> Option<Rc<Strip>> {
 /// the console's window so an index click becomes a new tab there. A missing strip (a stale
 /// registration) falls back to a new window so the row still opens rather than doing nothing.
 pub fn open_tab_in_window(window_id: &str, url: &str, page_id: Option<u64>, foreground: bool) -> bool {
-    if let Some(page_id) = page_id {
-        remember_revive(url, page_id);
-    }
     if let Some(strip) = strip_by_registration(window_id) {
-        let made = strip.open(url, foreground).is_some();
+        let made = strip.open(url, foreground, page_id.unwrap_or(0)).is_some();
         if made {
             strip.publish();
         }
         return made;
     }
-    open_window(url)
+    open_window_for(url, page_id)
 }
 
 /// The window an external open should join: the focused one, else the one holding the console, else
@@ -1452,10 +1431,7 @@ fn current_strip() -> Option<Rc<Strip>> {
 /// calls `/window_open` and gets a swarm window.
 pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
     if let Some(strip) = current_strip() {
-        if let Some(page_id) = page_id {
-            remember_revive(url, page_id);
-        }
-        let made = strip.open(url, true).is_some();
+        let made = strip.open(url, true, page_id.unwrap_or(0)).is_some();
         if made {
             strip.publish();
         }
@@ -1758,6 +1734,33 @@ pub fn close_self(browser: Option<&Browser>) -> String {
     json!({ "ok": ok, "closed": ok }).to_string()
 }
 
+/// `/close_page`: close the browser showing `page_id` from the index square. A store row is not a
+/// tab: closing the row alone left the tab (and its active mark) alive. This is the browser half of
+/// the console's `/close`; the tab's own `do_close` reports `/page_close` and updates the strip.
+pub fn close_page_by_id(page_id: u64) -> String {
+    let hit = STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            let tabs = strip.tabs.borrow();
+            for tab in tabs.iter() {
+                for pane in &tab.panes {
+                    if pane.page_id.get() == page_id {
+                        if let Some(browser) = pane.browser() {
+                            return Some(browser);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    });
+    let Some(browser) = hit else {
+        return json!({ "ok": false, "page_id": page_id, "err": "no window holds this page" })
+            .to_string();
+    };
+    let ok = close_browser(&browser);
+    json!({ "ok": ok, "page_id": page_id, "closed": ok }).to_string()
+}
+
 /// Whether closing a tab takes its window with it: only when the strip has no tabs left.
 ///
 /// `remaining` is the count after the close. A nest always keeps its console (which cannot be closed),
@@ -1866,13 +1869,24 @@ wrap_load_handler! {
             if url.starts_with("skiff://") || url.starts_with("data:text/html") {
                 return;
             }
-            // A load this process was told to make for a row (`/reopen`): the report names that page, so
-            // the arriving target revives the row the click came from instead of minting a second one.
-            let revive = take_revive(&url);
+            // A load this process was told to make for a row (`/reopen`, restore, or a navigation of a
+            // pane that already has a row): name the row by id so the store updates that row rather
+            // than looking a page up by url/target and minting a duplicate. A genuinely new tab has
+            // page_id 0 and the answer supplies the new id.
+            let known_page = strip_of(&browser)
+                .and_then(|strip| {
+                    let id = browser.identifier();
+                    let tabs = strip.tabs.borrow();
+                    tabs.iter()
+                        .flat_map(|tab| tab.panes.iter())
+                        .find(|pane| pane.has(id))
+                        .map(|pane| pane.page_id.get())
+                })
+                .unwrap_or(0);
             let answer = report(&browser, "/page_open", |body| {
                 body.insert("url".into(), json!(url));
-                if let Some(page_id) = revive {
-                    body.insert("page_id".into(), json!(page_id));
+                if known_page != 0 {
+                    body.insert("page_id".into(), json!(known_page));
                 }
             });
             // What this browser is showing, remembered where the inventory report reads it: the daemon
@@ -1976,8 +1990,11 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
         let on_active_tab = index == strip.active.get();
         drop(tabs);
         drop(removed);
-        if on_active_tab && active_page_is(gone) {
-            set_active_page(now);
+        if active_page_is(gone) {
+            // The mark can belong to a tab that is not `strip.active`: the reader can be on the
+            // console while the page they came from is the active page. Closing that page must clear
+            // the mark wherever the console is.
+            set_active_page(if on_active_tab { now } else { 0 });
         }
         strip.layout();
         strip.notify();
@@ -1996,7 +2013,7 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     // Dropping the Tab drops its BrowserView; CEF may call back into the strip synchronously, so
     // the RefCell borrow must be gone first.
     drop(removed);
-    if index == active && active_page_is(gone) {
+    if active_page_is(gone) {
         set_active_page(0);
     }
     if remaining > 0 && window {
@@ -2390,19 +2407,15 @@ fn open_window_with(targets: &[(String, Option<u64>)], console: bool) -> bool {
     });
     STRIPS.with(|strips| strips.borrow_mut().push(strip.clone()));
     if console {
-        strip.open(CONSOLE, targets.is_empty());
+        strip.open(CONSOLE, targets.is_empty(), 0);
     }
     for (index, (url, page_id)) in targets.iter().enumerate() {
-        // A restored tab names the row it was opened for, so the load revives that row instead of
-        // archiving the same url a second time (`/reopen`'s mechanism, which is the same fact: a page
-        // that comes back is the page that left).
-        if let Some(page_id) = page_id {
-            remember_revive(url, *page_id);
-        }
-        strip.open(url, index == 0);
+        // A restored tab or a reopened row names the row it was opened for, so the pane carries the
+        // id from its first load; the store revives that row instead of archiving the same url again.
+        strip.open(url, index == 0, page_id.unwrap_or(0));
     }
     if targets.is_empty() && !console {
-        strip.open(CONSOLE, true);
+        strip.open(CONSOLE, true, 0);
     }
     let mut window_delegate = SkiffWindow::new(Rc::clone(&strip), Cell::new(false));
     window_create_top_level(Some(&mut window_delegate));
@@ -2935,7 +2948,7 @@ pub fn console_view(browser: Option<&Browser>, view: &str) -> String {
         .iter()
         .position(|tab| tab.url().starts_with(CONSOLE));
     let Some(index) = found else {
-        strip.open(CONSOLE, true);
+        strip.open(CONSOLE, true, 0);
         return json!({ "ok": true, "opened": true, "view": "page" }).to_string();
     };
     strip.show(index);

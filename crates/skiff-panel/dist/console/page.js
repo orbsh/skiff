@@ -482,7 +482,7 @@ export function mount(scope) {
     const renderRow = (nd) => {
         const p = nd.p;
         const node = el("div", {
-            class: "node" + (p.closed ? " closed" : "") + (activeId === p.id ? " on" : ""),
+            class: "node" + (p.closed ? " closed" : "") + (activeId === p.id && !p.closed ? " on" : ""),
             style: `--depth: ${nd.depth}`,
             "data-page-id": String(p.id),
             "data-hint": stateSummary(p),
@@ -551,6 +551,7 @@ export function mount(scope) {
         // title link
         const link = el("a", {
             class: "link", href: p.url || "#", title: p.title || "",
+            "data-skiff-page-id": String(p.id),
             onClick: (e) => { e.preventDefault(); e.stopPropagation(); void openPage(p); },
             onMousemove: (e) => hoverShot(p, e),
             onMouseleave: () => hideShot(),
@@ -717,7 +718,10 @@ export function mount(scope) {
             ensureActiveVisible();
             void scope.request("/active_page", {}).then((r) => {
                 const id = Number(r?.page_id) || 0;
-                activePage[1](id ? id : null);
+                // A closed row cannot be the active page; a stale browser mark must not relight it.
+                const row = id ? pages.find((p) => p.id === id) : undefined;
+                const allowed = id && (!pages.length || (row && !row.closed));
+                activePage[1](allowed ? id : null);
             }).catch(() => { });
         }, 0);
     };
@@ -798,7 +802,12 @@ export function mount(scope) {
     const fullPath = (v) => v === true || (typeof v === "string" && v.toLowerCase() === "full");
     createEffect(() => {
         const id = activePage[0]();
-        const next = id || null;
+        let next = id || null;
+        if (next != null) {
+            const row = pages.find((p) => p.id === next);
+            if (row && row.closed)
+                next = null;
+        }
         const changed = next !== prevActiveId;
         prevActiveId = next;
         activeId = next;
