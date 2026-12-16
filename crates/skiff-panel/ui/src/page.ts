@@ -47,6 +47,8 @@ export function mount(scope: Scope): View {
   let qrun = "";
   let limit = PAGE_BATCH;
   let activeId: number | null = activePage[0]();
+  let swarmPages = new Set<number>();
+  let windowTimer = 0;
   let thumbnails = false;
   let chipLeaf = true;
   let rowLeaf = true;
@@ -194,6 +196,24 @@ export function mount(scope: Scope): View {
       hidden = r?.hidden ?? null;
       updateHeader(); renderTree();
     } catch (e) { console.warn(e); }
+  };
+  const loadWindows = async () => {
+    try {
+      const r = await scope.request("/windows", {});
+      const next = new Set<number>();
+      for (const w of r?.windows || []) {
+        if (w.console) continue;
+        for (const held of w.pages || []) {
+          if (held.page_id) next.add(Number(held.page_id));
+        }
+      }
+      const changed = next.size !== swarmPages.size || [...next].some((id) => !swarmPages.has(id));
+      if (changed) { swarmPages = next; renderTree(); }
+    } catch { /* no window layer: keep the main-window square */ }
+  };
+  const scheduleWindows = () => {
+    if (windowTimer) clearTimeout(windowTimer);
+    windowTimer = window.setTimeout(() => { windowTimer = 0; void loadWindows(); }, 200);
   };
   const patchPages = (rows: Page[], gone: number[]) => {
     const filtered = !!qrun;
@@ -372,16 +392,25 @@ export function mount(scope: Scope): View {
       },
     }, readGlyph(p));
     row1.appendChild(rd);
-    // state slot: hollow square closes live window; X deletes a closed row
+    // state slot: the active live row wears the hollow square (four corners when the page lives in
+    // a swarm window); pressing it closes the page and the now-closed row wears X to delete it.
     const statePath = p.closed ? "/delete" : "/close";
-    const stateHint = p.pinned ? "pinned — unpin to delete" : p.closed ? "Delete from the list" : "Close window";
+    const swarm = swarmPages.has(p.id);
+    const stateHint = p.pinned ? "pinned — unpin to delete"
+      : p.closed ? "Delete from the list"
+      : swarm ? "Close swarm window" : "Close window";
     const stateBtn = el("button", {
-      class: "act", title: stateHint, disabled: !!p.pinned,
+      class: "act" + (p.closed ? "" : " live") + (!p.closed && swarm ? " swarm" : ""),
+      title: stateHint, disabled: !!p.pinned,
       onClick: (e: MouseEvent) => { e.stopPropagation(); void scope.verb(statePath, { page_id: p.id }).catch(console.warn); },
     });
     if (p.closed && !p.pinned) {
       stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round" }, [
         svg("path", { d: "M7 7l10 10M17 7L7 17" }),
+      ]));
+    } else if (swarm) {
+      stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "square" }, [
+        svg("path", { d: "M5.5 9.5V5.5h4M14.5 5.5h4v4M18.5 14.5v4h-4M9.5 18.5h-4v-4" }),
       ]));
     } else {
       stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round" }, [
@@ -498,7 +527,9 @@ export function mount(scope: Scope): View {
     if (d.pages?.length || d.gone?.length) { patchPages(d.pages || [], d.gone || []); }
     if (d.roots?.length || d.roots_gone?.length) { patchRoots(d.roots || [], d.roots_gone || []); }
     updateHeader(); renderTree();
+    scheduleWindows();
   });
+  scope.onResync(() => scheduleWindows());
 
   const applyCfg = (cfg: Record<string, any>) => {
     if (cfg.thumbnails != null) thumbnails = !!cfg.thumbnails;
@@ -521,6 +552,7 @@ export function mount(scope: Scope): View {
   applyCfg(scope.config());
   void loadForest();
   void loadPages();
+  void loadWindows();
   updateHeader();
 
   return {
@@ -529,6 +561,7 @@ export function mount(scope: Scope): View {
     destroy() {
       hideLog(); hideShot();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
+      if (windowTimer) clearTimeout(windowTimer);
       for (const d of disposals) d();
       disposals = [];
       filterPicker?.close();

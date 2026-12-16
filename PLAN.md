@@ -119,7 +119,7 @@
 - [x] `/rail_activate` 的鼠标点击 — 2026-12-15 只用 `Alt+q`/`Alt+k` 与页面 `/tab_open` 验过切换；2026-12-16 用探针页 `file:///tmp/skiffprobe/railclick_b.html` 实测：新标签打开后 page 脚本对 rail 第 0 个 `.__skiff_chip_hit` 派发 `mousedown`，浏览器侧 `/rail_activate {index:0}` 生效，`/host_tabs` 的 active 从 16（探针页）变 0（console），原窗口标签数保持 17；探针行已删、浏览器已重启清掉测试标签。
 - [ ] 独立固定 rail（不随页面重绘的单层 rail）— 早期设计要点（4–5px、1–2rem、悬停缩略图等）已被下方 2026-12-15 的 strip 配置/几何/触发区/副本同步取代；当前 rail 仍是每页注入并同步的副本（CEF Views 无 paint hook），真正独立于页面的单层 rail 需要自绘/OSR 表面，尚未做。
 - [x] 每页主色 + 悬停缩略图 — 2026-12-15：native-window 模式拿不到页面像素（158.0.7 的公共头里没有截图/位图 API），live 页颜色走 `colour.js` 的 `meta[name=theme-color]` + 背景亮度灰黑回退；调色板/缩略图走 OSR 采集写 `<data>/thumbs/<id>.webp|json`（`palette` 4×4 块直方图/背景簇/中性色过滤），rail 悬停 `/thumb` 取图、缺失 `/shot` kick 后台采集并重试；`stripGradient` 时 `/page_palette` 读 sidecar 画渐变。
-- [ ] index 标签前的激活指示 — 2026-12-16（用户要求，先记，未实现）：index 中的标签激活时前面显示一个方框，点击后方框变成 x；若页面属于 swarm 窗口，方框改用另一种形状，暂定为只显示方框的四个角。
+- [x] index 标签前的激活指示 — 2026-12-16（用户要求）：console page 行的状态槽即激活指示：仅当前激活（`.node.on`）的活行显示空心方框（非激活行 CSS 隐藏），点击方框走 `/close` 关闭页面，关闭后的行变成 ×（走 `/delete`）；页面属于无 console 的 swarm 窗口时（console 读 `/windows` 按窗口 `console:false` 建 id 集合，delta/sync 后 200ms 刷新）方框画成只保留四个角。
 - [ ] `Alt+Shift` 的背景态四格（新标签/新窗口但不开在前台）
 - [x] swarm 模式：每页一窗 — `/window_open` / `open_window` 造独立 CEF 窗口（同一 browser 进程、同一 profile，页面一窗一块）；`Alt+s`/`Alt+o` 与外部 `skiffd window` 的默认行为按 2026-12-16 更新（外部打开现在优先进当前窗口新标签，只有 `Alt+s`/`Alt+o` 仍直接要 swarm）。CEF Views 自己造窗交给 niri 平铺，无需再绑 OS 句柄；`wm.rs` 的 WM 能力接口仍保留但当前未接线（workspace/列宽记账未做）。
 - [ ] 标签与 swarm 窗口互转：主窗口的标签可"弹"成 swarm 窗口，反之收回来（不是第三种模式）
