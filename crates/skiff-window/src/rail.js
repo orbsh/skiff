@@ -264,7 +264,10 @@
   const thumbImg = document.createElement('img')
   thumbImg.style.cssText = 'display:none;width:100%;height:auto;block-size:auto'
   const thumbCap = document.createElement('div')
-  thumbCap.style.cssText = 'padding:4px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+  // The title below the preview is the full title: wrap it, never truncate it. No native title
+  // tooltip is put on the rail rows/parts either — the preview is the one title card.
+  thumbCap.style.cssText =
+    'padding:4px 6px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;text-align:left'
   thumbHost.append(thumbImg, thumbCap)
   let thumbSeq = 0
   let thumbAnchor = null
@@ -308,7 +311,7 @@
     return p
   }
   function showThumb(pageId, title, anchor) {
-    if (!pageId) {
+    if (!pageId && !title) {
       hideThumb()
       return
     }
@@ -316,7 +319,7 @@
     const seq = ++thumbSeq
     thumbHost.style.display = 'block'
     thumbCap.textContent = title || ''
-    const cached = thumbCache.get(pageId)
+    const cached = pageId ? thumbCache.get(pageId) : undefined
     if (cached) {
       thumbImg.src = cached
       thumbImg.style.display = 'block'
@@ -325,7 +328,7 @@
       thumbImg.removeAttribute('src')
     }
     placeThumb()
-    if (cached === undefined) {
+    if (pageId && cached === undefined) {
       loadThumb(pageId).then((data) => {
         if (seq !== thumbSeq || !thumbAnchor) return
         if (data) {
@@ -354,7 +357,7 @@
     row.addEventListener('mouseenter', () => {
       el.style.opacity = '1'
       const cur = node.chip
-      if (cur && cur.page_id) showThumb(cur.page_id, cur.title, row)
+      if (cur) showThumb(cur.page_id, cur.title || '', row)
     })
     row.addEventListener('mouseleave', () => {
       el.style.opacity = node.chip && node.chip.active ? '1' : '0.5'
@@ -381,7 +384,7 @@
           sub.style.opacity = '1'
           const cur = node.chip
           const part = cur && (cur.parts || [])[j]
-          if (part && part.page_id) showThumb(part.page_id, part.title || part.name || '', sub)
+          if (part) showThumb(part.page_id, part.title || part.name || '', sub)
         })
         sub.addEventListener('mouseleave', () => {
           sub.style.opacity = String(node.strengths[j] ?? 1)
@@ -417,7 +420,7 @@
       ensurePalette(chip.page_id)
       ;(chip.parts || []).forEach((part) => ensurePalette(part.page_id))
     }
-    row.title = chip.title
+    row.removeAttribute('title')
     row.style.cssText =
       `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
       `padding-left:${css(cfg.inset)}px;display:flex;align-items:center;pointer-events:auto`
@@ -444,7 +447,7 @@
         paintColour(sub, part.colour || FALLBACK, part.page_id)
         sub.style.opacity = String(sub.matches(':hover') ? 1 : strength)
         sub.style.transition = 'opacity 120ms ease'
-        sub.title = chip.kind === 'panes' ? String(part.title || '') : String(part.name).toLowerCase()
+        sub.removeAttribute('title')
       })
     }
   }
