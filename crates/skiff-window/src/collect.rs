@@ -17,6 +17,7 @@
 //! or not, so markdown extraction does not pay for a second render.
 
 use std::cell::RefCell;
+use std::sync::mpsc::Sender;
 
 use cef::*;
 
@@ -36,6 +37,9 @@ struct Job {
     loaded: bool,
     /// Printed once, at the end.
     done: bool,
+    /// A browser-process capture: the answer goes back over this channel on close and the message
+    /// loop keeps running. A standalone `skiffd collect` has no reply and quits its loop instead.
+    reply: Option<Sender<Result<String, String>>>,
 }
 
 thread_local! {
@@ -62,6 +66,7 @@ pub fn run(
             frame: Vec::new(),
             loaded: false,
             done: false,
+            reply: None,
         });
     });
     crate::boot_windowless(cache_dir)?;
@@ -77,12 +82,70 @@ thread_local! {
 
 /// Called from `on_context_initialized` when a collector job is waiting: start the hidden browser.
 pub fn start() -> bool {
+    if JOB.with(|slot| slot.borrow().is_none()) {
+        return false;
+    }
+    begin();
+    true
+}
+
+/// A capture inside the running browser process — the profile/session is the one the windows use.
+///
+/// A separate `skiffd collect` process cannot share that profile (chromium's ProcessSingleton), so
+/// asking the browser process to run a hidden windowless browser is the only way a saved link or a
+/// hover thumbnail sees the cookies the reader already signed in with.
+pub fn embedded(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    answer
+        .recv_timeout(std::time::Duration::from_millis(WATCHDOG_MS as u64 + SETTLE_MS as u64 + 5_000))
+        .map_err(|_| "the browser process did not answer the capture request".to_string())?
+}
+
+wrap_task! {
+    struct StartEmbedded {
+        url: String,
+        out: std::path::PathBuf,
+        scripts: bool,
+        reply: Sender<Result<String, String>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let busy = JOB.with(|slot| slot.borrow().is_some());
+            if busy {
+                let _ = self.reply.send(Err("the collector is already capturing a page".into()));
+                return;
+            }
+            JOB.with(|slot| {
+                *slot.borrow_mut() = Some(Job {
+                    url: self.url.clone(),
+                    out: self.out.clone(),
+                    size: (1280, 900),
+                    scripts: self.scripts,
+                    browser: None,
+                    title: String::new(),
+                    frame: Vec::new(),
+                    loaded: false,
+                    done: false,
+                    reply: Some(self.reply.clone()),
+                });
+            });
+            RESULT.with(|slot| *slot.borrow_mut() = None);
+            begin();
+        }
+    }
+}
+
+/// Start the hidden windowless browser for the job in `JOB` (the UI thread owns both).
+fn begin() {
     let Some((url, scripts)) = JOB.with(|slot| {
         slot.borrow()
             .as_ref()
             .map(|job| (job.url.clone(), job.scripts))
     }) else {
-        return false;
+        return;
     };
 
     let mut window_info = WindowInfo::default();
@@ -116,16 +179,12 @@ pub fn start() -> bool {
         None,
     );
     if created == 0 {
-        RESULT.with(|slot| {
-            *slot.borrow_mut() = Some(Err("browser_host_create_browser failed".into()))
-        });
-        quit_message_loop();
+        finish(Err("browser_host_create_browser failed".into()));
     } else {
         // A page that never finishes loading must not hang the daemon.
         let mut watchdog = Watchdog::new();
         post_delayed_task(ThreadId::UI, Some(&mut watchdog), WATCHDOG_MS);
     }
-    true
 }
 
 /// How long a capture may take before the collector gives up on it.
@@ -408,7 +467,30 @@ fn end_now() {
                 host.close_browser(1);
             }
         }
-        None => quit_message_loop(),
+        None => {
+            if JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| job.reply.is_some())) {
+                close_embedded();
+            } else {
+                quit_message_loop();
+            }
+        }
+    }
+}
+
+/// Finish a browser-process capture: hand the answer to the waiting control request, clear the job,
+/// and leave the message loop alone.
+fn close_embedded() {
+    let reply = JOB.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|job| job.reply.take())
+    });
+    let answer = RESULT
+        .with(|slot| slot.borrow_mut().take())
+        .unwrap_or_else(|| Err("the collector never produced an answer".to_string()));
+    JOB.with(|slot| *slot.borrow_mut() = None);
+    if let Some(reply) = reply {
+        let _ = reply.send(answer);
     }
 }
 
@@ -541,8 +623,13 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            // The collector has nothing left to do once its only browser is gone.
-            quit_message_loop();
+            // The collector has nothing left to do once its only browser is gone. A standalone run
+            // ends its process here; an embedded capture answers its control request and stays alive.
+            if JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| job.reply.is_some())) {
+                close_embedded();
+            } else {
+                quit_message_loop();
+            }
         }
     }
 }

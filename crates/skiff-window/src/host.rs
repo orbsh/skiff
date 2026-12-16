@@ -61,14 +61,20 @@ pub fn alive(socket: &Path) -> bool {
 /// refusal is an `Ok` carrying `{"ok":false,…}`: it was delivered and it was answered, which is what
 /// [`ensure_window`] turns into a sentence for the user.
 pub fn request(socket: &Path, request: &Value) -> Result<Value, String> {
+    request_with_timeout(socket, request, REQUEST_TIMEOUT)
+}
+
+/// The same round trip with a caller-chosen wait: an OSR capture has its own 15 s watchdog and is
+/// allowed to take longer than opening a window.
+pub fn request_with_timeout(socket: &Path, request: &Value, timeout: Duration) -> Result<Value, String> {
     let mut stream = UnixStream::connect(socket).map_err(|e| {
         format!(
             "no browser process is listening on {} ({e})",
             socket.display()
         )
     })?;
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).ok();
-    stream.set_write_timeout(Some(REQUEST_TIMEOUT)).ok();
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
     write_line(&mut stream, &request.to_string()).map_err(|e| {
         format!(
             "the browser process on {} would not take the request: {e}",
@@ -291,6 +297,45 @@ fn answer(request: &Value) -> Value {
                 .unwrap_or("about:blank");
             let page_id = request.get("page_id").and_then(Value::as_u64);
             crate::app::open_on_ui(url, page_id)
+        }
+        // Off-screen capture inside the one browser process: the hidden windowless browser shares
+        // this process's profile and RequestContext, so cookies/logins from the windows apply. A
+        // separate `skiffd collect` process cannot share the profile (ProcessSingleton).
+        "/osr_capture" => {
+            let Some(url) = request.get("url").and_then(Value::as_str) else {
+                return json!({ "ok": false, "err": "url required" });
+            };
+            let Some(out) = request.get("out").and_then(Value::as_str) else {
+                return json!({ "ok": false, "err": "out required" });
+            };
+            let scripts = request.get("scripts").and_then(Value::as_bool).unwrap_or(false);
+            match crate::collect::embedded(url, Path::new(out), scripts) {
+                Ok(line) => serde_json::from_str(&line)
+                    .unwrap_or_else(|err| json!({ "ok": false, "err": format!("collector answered {line:?}: {err}") })),
+                Err(why) => json!({ "ok": false, "err": why }),
+            }
+        }
+        // Markdown export batch inside the one browser process: hidden browsers share the windows'
+        // profile/session and the daemon's verb channel, exactly like a visible tab's `m` export.
+        "/osr_batch" => {
+            let urls: Vec<String> = request
+                .get("urls")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if urls.is_empty() {
+                return json!({ "ok": false, "err": "urls required" });
+            }
+            match crate::batch::embedded(urls) {
+                Ok(line) => serde_json::from_str(&line)
+                    .unwrap_or_else(|err| json!({ "ok": false, "err": format!("batch answered {line:?}: {err}") })),
+                Err(why) => json!({ "ok": false, "err": why }),
+            }
         }
         // What "is a browser process running" means, and the pid `ps` should show: one process, however
         // many windows it is showing.

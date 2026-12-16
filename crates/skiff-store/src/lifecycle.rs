@@ -477,9 +477,11 @@ impl SkiffStore {
                 return Ok((k, UpsertMode::Revive));
             }
         }
-        // (a) same instance + same target: refresh url/title, reopen.
+        // (a) same instance + same target: refresh url/title, reopen. Never a deleted row: a
+        // browser's target id (`w10`) restarts with every browser process, so an old deleted row can
+        // wear the same id and would otherwise swallow a new window's page and keep it invisible.
         if let Some((k, mut row)) = self
-            .pages_of_instance(instance_id, true)?
+            .pages_of_instance(instance_id, false)?
             .into_iter()
             .find(|(_, p)| p.target_id == info.target_id)
         {

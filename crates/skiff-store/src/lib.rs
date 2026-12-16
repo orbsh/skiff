@@ -1633,16 +1633,23 @@ impl SkiffStore {
         Ok(())
     }
 
-    /// Set the mark outright — what the console's click does. The open log is
-    /// never touched here: the mark is what the reader says, the log is what
-    /// happened, and a pin freezes the second without erasing it.
+    /// Set the read mark (`unread` / `read`) without touching the pin, or set the pin outright.
+    ///
+    /// The two marks are orthogonal: the console row toggles read/unread and the page's status
+    /// bar toggles pin. `PageMark::Pinned` remains for the existing `/set_state` callers and sets
+    /// the pin while keeping `done`; unpinning is `set_pinned(page, false, ts)`. The open log is
+    /// never touched here: the mark is what the reader says, the log is what happened, and a pin
+    /// freezes the log without erasing it.
     pub fn set_mark(&mut self, page: u64, mark: PageMark, ts: u64) -> StoreResult<()> {
         let mut blob = self.page_state(page)?;
         let (pinned, done) = match mark {
-            PageMark::Unread => (0, 0),
+            PageMark::Unread => (blob.pinned, 0),
             // already finished keeps the first answer: finishing twice is not
             // two facts
-            PageMark::Read => (0, if blob.done != 0 { blob.done } else { ts.max(1) }),
+            PageMark::Read => (
+                blob.pinned,
+                if blob.done != 0 { blob.done } else { ts.max(1) },
+            ),
             PageMark::Pinned => (ts.max(1), blob.done),
         };
         if (blob.pinned, blob.done) == (pinned, done) {
@@ -1651,6 +1658,18 @@ impl SkiffStore {
         }
         blob.pinned = pinned;
         blob.done = done;
+        self.put_state(page, &blob)?;
+        Ok(())
+    }
+
+    /// Pin or unpin without changing whether the page is read.
+    pub fn set_pinned(&mut self, page: u64, pinned: bool, ts: u64) -> StoreResult<()> {
+        let mut blob = self.page_state(page)?;
+        let next = if pinned { ts.max(1) } else { 0 };
+        if blob.pinned == next {
+            return Ok(());
+        }
+        blob.pinned = next;
         self.put_state(page, &blob)?;
         Ok(())
     }

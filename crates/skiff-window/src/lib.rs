@@ -334,7 +334,9 @@ pub fn host(
     // Before `initialize`: the listener starts at `on_context_initialized`, the first moment a request
     // could make a browser.
     host::listen_at(control);
-    boot(cache_dir)
+    // The browser process may also run hidden windowless browsers for captures: one process means
+    // one profile, so background captures see the windows' session instead of a cold cookie jar.
+    boot_windowless(cache_dir)
 }
 
 /// How a request line reaches one window. The daemon's sink writes it down a socket; a window process

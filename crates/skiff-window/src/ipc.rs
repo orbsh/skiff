@@ -60,6 +60,12 @@ pub const RAIL: &str = include_str!("rail.js");
 /// The scrollbar's half of the gutter: same numbers as the rail, length proportional to the content.
 pub const SCROLL: &str = include_str!("scroll.js");
 
+/// The status bar's cluster of page controls: the same Mark/RankFuse/Capsule components the
+/// console uses, in plain DOM + a bundled Solid runtime (a page's CSP can refuse wasm).
+pub const SOLID: &str = include_str!("solid.js");
+pub const STATUSUI: &str = include_str!("statusui.js");
+pub const STATUSBAR: &str = include_str!("statusbar.js");
+
 /// The page as markdown: the DOM half of the export (ADR-0007 — text needs no rendering).
 pub const MARKDOWN: &str = include_str!("markdown.js");
 
@@ -197,6 +203,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // The page the reader is looking at, across every window: the console asks once when its
         // panel loads, and gets later moves pushed through `__skiff_set_active`.
         "/active_page" => Some(crate::app::active_page()),
+        // Which store row this pane is showing; the page's status bar reads itself by this id.
+        "/page_self" => Some(crate::app::page_self(browser)),
         // The rows a write burst moved, pushed down the window lease by the daemon.
         "/delta" => {
             let delta = value.get("delta")?.clone();
@@ -373,6 +381,12 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&rail), None, 0);
             let scroll = CefString::from(SCROLL);
             frame.execute_java_script(Some(&scroll), None, 0);
+            let solid = CefString::from(SOLID);
+            frame.execute_java_script(Some(&solid), None, 0);
+            let statusui = CefString::from(STATUSUI);
+            frame.execute_java_script(Some(&statusui), None, 0);
+            let statusbar = CefString::from(STATUSBAR);
+            frame.execute_java_script(Some(&statusbar), None, 0);
             let markdown = CefString::from(MARKDOWN);
             frame.execute_java_script(Some(&markdown), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is

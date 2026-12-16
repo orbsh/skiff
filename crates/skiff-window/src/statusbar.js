@@ -1,0 +1,489 @@
+// The page's status bar: a fixed strip at the bottom of every tracked page.
+//
+// Left-to-right: the page's title (or url), the hover/message slot, the tag pill, the action
+// cluster (read mark, pin, importance and urgency fuses), and the scroll position. The read mark is
+// unread/read only; pinning is its own control. Both write the same verbs the console rows use, so a
+// change made here lands in the console through the daemon's delta, and a change made there lands
+// here through `__skiff_page_delta`. A page the store does not track (the console, an extension
+// page) gets no bar: the strip is for a row, not chrome.
+//
+// The widget cluster is `statusui.js` (the same Mark/RankFuse/Capsule components the console uses,
+// ported in plain DOM + the bundled Solid runtime); this file only owns the bar, its config tokens,
+// the verbs, and the page state.
+(() => {
+  if (window.__skiff_statusbar) return
+
+  const DEFAULTS = {
+    statusFont: '12px monospace',
+    statusHeight: 16,
+    statusFg: 'oklch(0.51 0 0)',
+    statusBg: 'oklch(0 0 0 / 0.1)',
+    statusBlur: 12,
+    statusActions: true,
+    cmdBg: 'oklch(0.956 0.055 96.2)',
+    cmdFg: 'oklch(0.344 0.007 48.5)',
+    cmdOpacity: 0.62,
+  }
+
+  let cfg = { ...DEFAULTS }
+  let page = null
+  let tags = []
+  let pageId = 0
+  let el = null
+  let bar = null
+  let titleEl = null
+  let msgEl = null
+  let tagsEl = null
+  let leftEl = null
+  let scrollEl = null
+  let ui = null
+  let tagUi = null
+  let sig = ''
+  let hint = ''
+  let link = ''
+  let picker = null
+
+  // ---- colours -------------------------------------------------------------
+  // Same reasoning as mudra's bar: canvas gives the browser's own sRGB answer for oklch(), so a
+  // hand-written parser is not needed for the exotic syntaxes. "auto" is resolved here.
+  let _canvas = null
+  function parseColor(c) {
+    const s = String(c || '').trim().toLowerCase()
+    const hex = s.match(/^#([0-9a-f]{3,8})$/)
+    if (hex) {
+      let h = hex[1]
+      if (h.length === 3 || h.length === 4) h = h.split('').map((x) => x + x).join('')
+      if (h.length < 6) return null
+      return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))
+    }
+    const fn = s.match(/^rgba?\(([^)]+)\)$/)
+    if (fn) {
+      const parts = fn[1].split(/[,\s/]+/).filter(Boolean).map(parseFloat)
+      if (parts.length < 3 || parts.slice(0, 3).some(Number.isNaN)) return null
+      return parts.slice(0, 3)
+    }
+    if (!s || !window.CSS || !CSS.supports('color', s)) return null
+    const ctx = (_canvas ||= (() => {
+      const c = document.createElement('canvas')
+      c.width = 1
+      c.height = 1
+      return c.getContext('2d', { willReadFrequently: true })
+    })())
+    if (!ctx) return null
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#000000'
+    ctx.fillStyle = s
+    ctx.fillRect(0, 0, 1, 1)
+    const d = ctx.getImageData(0, 0, 1, 1).data
+    return d[3] === 0 ? null : [d[0], d[1], d[2]]
+  }
+  function readableFg(bg) {
+    const rgb = parseColor(bg)
+    if (!rgb) return 'oklch(1 0 0)'
+    const lin = rgb.map((v) => {
+      const x = v / 255
+      return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)
+    })
+    const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    return 1.05 / (L + 0.05) >= (L + 0.05) / 0.05 ? 'oklch(1 0 0)' : 'oklch(0 0 0)'
+  }
+  function fgFor(bg, fg) {
+    return !fg || fg === 'auto' ? readableFg(bg) : fg
+  }
+  function withAlpha(color, a) {
+    const rgb = parseColor(color)
+    const n = parseFloat(a)
+    if (!rgb || Number.isNaN(n)) return color
+    return `rgba(${rgb.join(',')},${Math.max(0, Math.min(1, n))})`
+  }
+
+  // ---- verbs ---------------------------------------------------------------
+  const waiting = new Map()
+  if (window.__skiff_on_answer) {
+    window.__skiff_on_answer((id, payload) => {
+      const answer = waiting.get(id)
+      if (!answer) return
+      waiting.delete(id)
+      answer(payload)
+    })
+  }
+  function ask(verb, body = {}, budget = 2000) {
+    return new Promise((resolve) => {
+      if (!window.__skiff_invoke) return resolve(null)
+      const id = window.__skiff_id()
+      waiting.set(id, resolve)
+      window.__skiff_invoke(id, JSON.stringify({ verb, ...body }))
+      setTimeout(() => {
+        if (waiting.delete(id)) resolve(null)
+      }, budget)
+    })
+  }
+
+  // ---- config tokens -------------------------------------------------------
+  function inject() {
+    let st = document.getElementById('skiff-status-style')
+    if (!st) {
+      st = document.createElement('style')
+      st.id = 'skiff-status-style'
+      ;(document.head || document.documentElement).appendChild(st)
+    }
+    st.textContent = [
+      ':root{',
+      `--skiff-bar-bg:${cfg.statusBg};--skiff-bar-fg:${fgFor(cfg.statusBg, cfg.statusFg)};`,
+      `--skiff-h:${cfg.statusHeight}px;--skiff-font:${cfg.statusFont};`,
+      `--skiff-blur:${cfg.statusBlur}px;`,
+      `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};`,
+      '}',
+      '#skiff-bar{background:var(--skiff-bar-bg);color:var(--skiff-bar-fg);',
+      'height:var(--skiff-h);font:var(--skiff-font);}',
+      '#skiff-bar[data-frost="on"]{backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);',
+      '-webkit-backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);}',
+    ].join('')
+  }
+
+  function applyConfig(c) {
+    if (!c) return
+    for (const k of Object.keys(DEFAULTS)) {
+      if (c[k] !== undefined && c[k] !== null) cfg[k] = c[k]
+    }
+    inject()
+  }
+  async function loadConfig() {
+    const r = await ask('/config')
+    if (r && r.config) applyConfig(r.config)
+  }
+
+  // ---- the bar -------------------------------------------------------------
+  function mount() {
+    if (el && el.isConnected) return
+    const root = document.createElement('div')
+    root.id = 'skiff-bar-root'
+    document.documentElement.appendChild(root)
+
+    const b = document.createElement('div')
+    b.id = 'skiff-bar'
+    const title = document.createElement('span')
+    title.id = 'skiff-bar-title'
+    title.style.cssText = 'flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto'
+    const msg = document.createElement('span')
+    msg.id = 'skiff-bar-msg'
+    msg.style.cssText = 'flex:1 1 auto;min-width:0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.9'
+    const tagsNode = document.createElement('span')
+    tagsNode.id = 'skiff-bar-tags'
+    tagsNode.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto;max-width:30%;overflow:hidden;pointer-events:auto;margin-left:auto'
+    const left = document.createElement('span')
+    left.id = 'skiff-bar-left'
+    left.style.cssText = 'display:flex;align-items:center;gap:9px;flex:0 0 auto;pointer-events:auto'
+    const scroll = document.createElement('span')
+    scroll.id = 'skiff-bar-scroll'
+    scroll.style.cssText = 'flex:0 0 auto;min-width:3.2em;text-align:right;opacity:0.8'
+    b.append(title, msg, tagsNode, left, scroll)
+    root.appendChild(b)
+
+    el = root
+    bar = b
+    titleEl = title
+    msgEl = msg
+    tagsEl = tagsNode
+    leftEl = left
+    scrollEl = scroll
+
+    b.addEventListener('mouseover', (e) => {
+      const t = e.target.closest ? e.target.closest('[data-hint]') : null
+      const h = (t && t.dataset.hint) || ''
+      if (h === hint) return
+      hint = h
+      paintMessage()
+    })
+    b.addEventListener('mouseleave', () => {
+      if (!hint) return
+      hint = ''
+      paintMessage()
+    })
+    const linkTarget = (e) => (e.target.closest ? e.target.closest('a[href]') : null)
+    document.addEventListener('mouseover', (e) => {
+      const a = linkTarget(e)
+      if (!a || !a.href || a.href.startsWith('javascript:')) return
+      if (e.target.closest && e.target.closest('[data-hint]')) return
+      if (a.href === link) return
+      link = a.href
+      paintMessage()
+    })
+    document.addEventListener('mouseout', (e) => {
+      if (!linkTarget(e) || !link) return
+      link = ''
+      paintMessage()
+    })
+    window.addEventListener('scroll', scheduleScroll, { passive: true })
+    window.addEventListener('resize', scheduleScroll, { passive: true })
+    buildControls()
+    paint()
+  }
+
+  function stateForUi() {
+    if (!page) return null
+    const plain = (page._plainTags || []).map((t) => t.path)
+    const ids = (page._plainTags || []).map((t) => t.id)
+    return {
+      read: !!page.read,
+      pinned: !!page.pinned,
+      importance: page.importance || 0,
+      urgency: page.urgency || 0,
+      tags: plain,
+      tagIds: ids,
+    }
+  }
+
+  function buildControls() {
+    if (!window.SkiffUI) {
+      setTimeout(buildControls, 0)
+      return
+    }
+    if (!ui) {
+      try {
+        ui = window.SkiffUI.mount(leftEl, {
+          state: stateForUi,
+          onToggleRead: toggleRead,
+          onTogglePin: togglePin,
+          onRank: (axis, value) => setRank(axis, value == null ? 0 : value),
+          onTags: (ids) => setTags(ids),
+          onAdd: (anchor) => openTagPicker(anchor),
+        }, window.SkiffUI.Controls)
+        tagUi = window.SkiffUI.mount(tagsEl, {
+          state: stateForUi,
+          onTags: (ids) => setTags(ids),
+          onAdd: (anchor) => openTagPicker(anchor),
+        }, window.SkiffUI.TagPill)
+      } catch (e) {
+        window.__skiff_status_error = String((e && e.stack) || e)
+        return
+      }
+    }
+    sig = ''
+    paintControls()
+  }
+
+  function paint() {
+    if (!bar) return
+    const on = !!cfg.statusActions && !!page
+    bar.dataset.frost = Number(cfg.statusBlur) > 0 ? 'on' : 'off'
+    bar.style.cssText = on
+      ? [
+          'position:fixed', 'left:0', 'right:0', 'bottom:0', 'z-index:2147483647',
+          'display:flex', 'align-items:center', 'gap:12px',
+          'padding:0 8px', 'box-sizing:border-box', 'user-select:none',
+          'pointer-events:none', 'white-space:nowrap', 'overflow:hidden',
+        ].join(';')
+      : [
+          'position:fixed', 'right:0', 'bottom:0', 'z-index:2147483647',
+          'max-width:70vw', 'border-radius:4px',
+          'display:flex', 'align-items:center',
+          'padding:0 8px', 'box-sizing:border-box', 'user-select:none',
+          'pointer-events:none', 'white-space:nowrap', 'overflow:hidden',
+        ].join(';')
+    leftEl.style.display = on ? 'flex' : 'none'
+    tagsEl.style.display = on ? 'flex' : 'none'
+    titleEl.style.maxWidth = on ? '40%' : '60%'
+    const title = (page && (page.title || page.url)) || document.title || location.href
+    titleEl.textContent = title
+    titleEl.dataset.hint = page && page.title && page.url ? page.url : ''
+    paintScroll()
+    paintMessage()
+    paintControls()
+  }
+
+  function paintMessage() {
+    if (!msgEl) return
+    msgEl.textContent = hint || link || ''
+  }
+
+  let scrollQueued = false
+  function scheduleScroll() {
+    if (scrollQueued) return
+    scrollQueued = true
+    requestAnimationFrame(() => {
+      scrollQueued = false
+      paintScroll()
+    })
+  }
+  function paintScroll() {
+    if (!scrollEl) return
+    const doc = document.documentElement
+    const room = doc.scrollHeight - window.innerHeight
+    if (room <= 0) {
+      scrollEl.textContent = ''
+      return
+    }
+    const pct = Math.max(0, Math.min(100, Math.round((window.scrollY / room) * 100)))
+    scrollEl.textContent = pct + '%'
+  }
+
+  function paintControls() {
+    if (!page) {
+      if (ui) ui.set(null)
+      if (tagUi) tagUi.set(null)
+      return
+    }
+    const st = stateForUi()
+    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.tagIds.join(',')].join('|')
+    if (nextSig === sig) return
+    sig = nextSig
+    if (ui) ui.set(st)
+    if (tagUi) tagUi.set(st)
+  }
+
+  // ---- page state ----------------------------------------------------------
+  function plainTags(raw) {
+    // Plain tags only: a root names a tree, a rank tag names an axis; neither is a page tag.
+    return (raw || []).filter((t) => t && !t.root && t.rank == null)
+  }
+
+  async function refreshPage() {
+    if (!pageId) return
+    const r = await ask('/page_get', { page_id: pageId })
+    if (!r || r.ok === false || !r.page) return
+    page = r.page
+    tags = plainTags(r.tags)
+    page._plainTags = tags
+    page.tag_ids = tags.map((t) => t.id)
+    paint()
+  }
+
+  let refreshT = 0
+  function scheduleRefresh() {
+    if (refreshT) return
+    refreshT = setTimeout(() => {
+      refreshT = 0
+      refreshPage()
+    }, 30)
+  }
+
+  window.__skiff_page_delta = (delta) => {
+    if (!pageId || !delta) return
+    if ((delta.gone || []).includes(pageId)) {
+      page = null
+      paint()
+      return
+    }
+    const row = (delta.pages || []).find((p) => p.id === pageId)
+    if (!row) return
+    const curIds = (page._plainTags || []).map((t) => t.id).join(',')
+    const rowIds = (row.tag_ids || []).join(',')
+    page = { ...page, ...row }
+    if (curIds !== rowIds) scheduleRefresh()
+    paint()
+  }
+
+  // ---- writes --------------------------------------------------------------
+  async function toggleRead() {
+    if (!page) return
+    const next = page.read ? 'unread' : 'read'
+    page.read = next === 'read'
+    paint()
+    const r = await ask('/set_state', { page_id: pageId, state: next })
+    if (!r || r.ok === false) {
+      page.read = !page.read
+      paint()
+    }
+  }
+
+  async function togglePin() {
+    if (!page) return
+    const next = !page.pinned
+    page.pinned = next
+    paint()
+    const r = await ask('/set_pin', { page_id: pageId, pinned: next })
+    if (!r || r.ok === false) {
+      page.pinned = !page.pinned
+      paint()
+    }
+  }
+
+  async function setRank(axis, value) {
+    if (!page) return
+    const old = page[axis] || 0
+    page[axis] = value
+    paint()
+    const r = await ask('/set_rank', { page_id: pageId, axis, value })
+    if (!r || r.ok === false) {
+      page[axis] = old
+      paint()
+    }
+  }
+
+  async function setTags(ids) {
+    if (!page) return
+    const r = await ask('/set_tags', { page_id: pageId, tag_ids: ids })
+    if (!r || r.ok === false) return
+    if (page && page._plainTags) {
+      page._plainTags = page._plainTags.filter((t) => ids.includes(t.id))
+      page.tag_ids = page._plainTags.map((t) => t.id)
+      tags = page._plainTags.map((t) => t.path)
+      paint()
+    }
+    scheduleRefresh()
+    if (picker) picker.setChosen(new Set(page._plainTags.map((t) => t.id)))
+  }
+
+  async function openTagPicker(anchor) {
+    if (picker) {
+      picker.close()
+      return
+    }
+    const forest = await ask('/forest')
+    if (!forest || forest.ok === false || !Array.isArray(forest.forest)) return
+    const rows = []
+    const walk = (nodes, prefix) => {
+      for (const n of nodes || []) {
+        const path = prefix ? `${prefix}::${n.name}` : n.name
+        rows.push({ id: n.id, name: n.name, path, pick: !n.root && n.rank == null && n.rank_axis == null })
+        if (n.children && n.children.length) walk(n.children, path)
+      }
+    }
+    walk(forest.forest, '')
+    const chosen = new Set((page && page._plainTags ? page._plainTags : []).map((t) => t.id))
+    picker = window.SkiffUI.openPicker(anchor, {
+      rows,
+      chosen,
+      onToggle: async (id) => {
+        if (!page) return
+        const cur = (page._plainTags || []).map((t) => t.id)
+        const ids = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+        await setTags(ids)
+        if (picker) picker.setChosen(new Set((page._plainTags || []).map((t) => t.id)))
+      },
+      onClose: () => { picker = null },
+    })
+  }
+
+  // ---- boot ----------------------------------------------------------------
+  window.__skiff_statusbar_poke = async () => {
+    await loadConfig()
+    if (page) await refreshPage()
+    else paint()
+  }
+
+  async function boot() {
+    if (location.protocol === 'skiff:') return
+    await loadConfig()
+    for (let i = 0; i < 25; i++) {
+      const self = await ask('/page_self')
+      if (self && self.ok && self.page_id) {
+        pageId = self.page_id
+        break
+      }
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    if (!pageId) return
+    const r = await ask('/page_get', { page_id: pageId })
+    if (!r || r.ok === false || !r.page) return
+    page = r.page
+    tags = plainTags(r.tags)
+    page._plainTags = tags
+    page.tag_ids = tags.map((t) => t.id)
+    mount()
+  }
+
+  window.__skiff_statusbar = true
+  boot()
+})()

@@ -14,6 +14,7 @@
 //! once is a hundred renderers and a machine that stops answering.
 
 use std::cell::RefCell;
+use std::sync::mpsc::Sender;
 
 use cef::*;
 
@@ -30,6 +31,9 @@ struct Queue {
     loading: bool,
     /// The page's export reached the verbs, so a file exists for it.
     exported: bool,
+    /// A capture inside the running browser process answers its control request and leaves the
+    /// message loop alone; an offline `skiffd md` has no reply and quits when the queue ends.
+    reply: Option<Sender<Result<String, String>>>,
 }
 
 thread_local! {
@@ -54,6 +58,7 @@ pub fn run(cache_dir: &std::path::Path, urls: Vec<String>) -> Result<String, Str
             errors: Vec::new(),
             loading: false,
             exported: false,
+            reply: None,
         });
     });
     crate::boot(cache_dir)?;
@@ -72,6 +77,50 @@ pub fn start() -> bool {
         advance();
     }
     queued
+}
+
+/// Run a markdown-export batch inside the running browser process: every hidden browser shares the
+/// windows' profile and RequestContext, so a logged-in page exports the way the reader sees it.
+pub fn embedded(urls: Vec<String>) -> Result<String, String> {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let per_page = (WATCHDOG_MS + SETTLE_MS) as u64;
+    let budget = (urls.len() as u64 * per_page).saturating_add(35_000).max(60_000);
+    let mut task = StartBatch::new(urls, reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    answer
+        .recv_timeout(std::time::Duration::from_millis(budget))
+        .map_err(|_| "the browser process did not answer the batch request".to_string())?
+}
+
+wrap_task! {
+    struct StartBatch {
+        urls: Vec<String>,
+        reply: Sender<Result<String, String>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let busy = QUEUE.with(|slot| slot.borrow().is_some());
+            if busy {
+                let _ = self.reply.send(Err("a batch export is already running".into()));
+                return;
+            }
+            QUEUE.with(|slot| {
+                *slot.borrow_mut() = Some(Queue {
+                    urls: self.urls.clone(),
+                    next: 0,
+                    browser: None,
+                    done: 0,
+                    errors: Vec::new(),
+                    loading: false,
+                    exported: false,
+                    reply: Some(self.reply.clone()),
+                });
+            });
+            RESULT.with(|slot| *slot.borrow_mut() = None);
+            advance();
+        }
+    }
 }
 
 /// Start the browser for the next url, or finish.
@@ -144,21 +193,27 @@ pub fn note_export() {
 }
 
 fn finish() {
-    let answer = QUEUE.with(|slot| {
+    let (answer, reply) = QUEUE.with(|slot| {
         let queue = slot.borrow_mut().take();
-        queue.map(|queue| {
+        let reply = queue.as_ref().and_then(|q| q.reply.clone());
+        let answer = queue.map(|queue| {
             serde_json::json!({
                 "ok": queue.done,
                 "requested": queue.urls.len(),
                 "errors": queue.errors,
             })
             .to_string()
-        })
+        });
+        (answer, reply)
     });
     let out = match answer {
         Some(line) => Ok(line),
         None => Err("no queue".to_string()),
     };
+    if let Some(reply) = reply {
+        let _ = reply.send(out);
+        return;
+    }
     RESULT.with(|slot| *slot.borrow_mut() = Some(out));
     // Leaving the loop from inside a browser callback is re-entrancy CEF traps on; a task is the way out.
     let mut end = EndQueue::new();

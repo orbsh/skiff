@@ -49,6 +49,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("insertFg", "insertFg"),
             ("insertBg", "insertBg"),
             ("blur", "statusBlur"),
+            ("actions", "statusActions"),
         ],
     ),
     (
@@ -192,6 +193,7 @@ const BOOL_KEYS: &[&str] = &[
     "thumbnails",
     "hintTextUpper",
     "stripCorner",
+    "statusActions",
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
     "consoleRowTagPath",

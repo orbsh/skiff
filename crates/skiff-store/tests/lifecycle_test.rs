@@ -408,9 +408,40 @@ fn a_pinned_page_cannot_be_deleted() {
     );
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 0);
 
-    s.set_mark(k.id, PageMark::Unread, 1400).unwrap();
+    s.set_pinned(k.id, false, 1400).unwrap();
     s.delete_page(&k, 1500).unwrap();
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 1500);
+}
+
+#[test]
+fn read_and_pin_are_orthogonal() {
+    // Contract: the console row toggles read/unread, the page's status bar toggles pin. Neither
+    // write clears the other; `PageMark::Pinned` remains a pin-only write that keeps `done`.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("R1", "https://r.test", "R", "")], 1000, true)
+        .unwrap();
+    let (k, _) = s.page_by_target("R1").unwrap().unwrap();
+
+    s.set_mark(k.id, PageMark::Read, 1100).unwrap();
+    let st = s.page_state(k.id).unwrap();
+    assert!(st.read() && !st.is_pinned());
+    let done = st.done;
+
+    s.set_pinned(k.id, true, 1200).unwrap();
+    let st = s.page_state(k.id).unwrap();
+    assert!(st.is_pinned() && st.read() && st.done == done);
+
+    s.set_mark(k.id, PageMark::Unread, 1300).unwrap();
+    let st = s.page_state(k.id).unwrap();
+    assert!(st.is_pinned() && !st.read() && st.done == 0);
+
+    s.set_mark(k.id, PageMark::Pinned, 1400).unwrap();
+    let st = s.page_state(k.id).unwrap();
+    assert!(st.is_pinned() && st.done == 0);
+
+    s.set_pinned(k.id, false, 1500).unwrap();
+    let st = s.page_state(k.id).unwrap();
+    assert!(!st.is_pinned() && !st.read());
 }
 
 // ================= instance lifecycle plumbing =================

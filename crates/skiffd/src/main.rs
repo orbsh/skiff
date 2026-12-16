@@ -161,7 +161,21 @@ fn cef() -> Result<(), String> {
 
 #[cfg(feature = "window")]
 fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
-    let cache = data_dir()?.join("cef-cache");
+    if let Ok(cfg) = load_config()
+        && let Ok(socket) = client::socket_path(&cfg, None)
+    {
+        let control = skiff_window::host::socket_path(&socket);
+        if skiff_window::host::alive(&control) {
+            let answer = skiff_window::host::request_with_timeout(
+                &control,
+                &json!({ "verb": "/osr_capture", "url": url, "out": out.to_string_lossy(), "scripts": scripts }),
+                std::time::Duration::from_secs(32),
+            )?;
+            println!("{answer}");
+            return Ok(());
+        }
+    }
+    let cache = profile_dir()?;
     let answer = skiff_window::collect(&cache, url, out, scripts)?;
     println!("{answer}");
     Ok(())
@@ -169,7 +183,7 @@ fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
 
 #[cfg(feature = "window")]
 fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), String> {
-    let cache = data_dir()?.join("cef-cache");
+    let cache = profile_dir()?;
     let mut list = urls;
     if from_store {
         let store = open_store()?;
@@ -185,6 +199,21 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
     }
     if list.is_empty() {
         return Err("nothing to export: pass urls or --from-store".into());
+    }
+    if let Ok(cfg) = load_config()
+        && let Ok(socket) = client::socket_path(&cfg, None)
+    {
+        let control = skiff_window::host::socket_path(&socket);
+        if skiff_window::host::alive(&control) {
+            let budget = std::time::Duration::from_secs((list.len() as u64 * 32).max(60));
+            let answer = skiff_window::host::request_with_timeout(
+                &control,
+                &json!({ "verb": "/osr_batch", "urls": list }),
+                budget,
+            )?;
+            println!("{answer}");
+            return Ok(());
+        }
     }
     let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
     let answer = skiff_window::batch(
@@ -281,8 +310,10 @@ fn browse() -> Result<(), String> {
 /// there is exactly one profile, and that is the point: two windows actually share cookies, logins and
 /// storage. Do not reintroduce a pid in this path.
 ///
-/// `collect` and `md` keep `cef-cache` itself as their root, so an off-screen render can boot its own
-/// (windowless) process while windows are open — a different `root_cache_path` is a different singleton.
+/// Off-screen collection and batch export use the same profile when no browser process is running
+/// (the cookie jar carries over into the next browser); when one is running, the daemon asks that
+/// process over its control socket (`/osr_capture`, `/osr_batch`) instead of starting a second CEF
+/// process — a different `root_cache_path` is a different singleton and a cold session.
 #[cfg(feature = "window")]
 fn profile_dir() -> Result<PathBuf, String> {
     let dir = data_dir()?.join("cef-cache").join("profile");
@@ -392,7 +423,14 @@ fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Re
         return Ok(());
     }
     let mut store = open_store()?;
-    let answer = skiffd::save::save(&mut store, &data_dir()?, url, title, no_thumb, ctx)?;
+    #[cfg(feature = "window")]
+    let control = load_config()
+        .ok()
+        .and_then(|cfg| client::socket_path(&cfg, None).ok())
+        .map(|s| skiff_window::host::socket_path(&s));
+    #[cfg(not(feature = "window"))]
+    let control: Option<PathBuf> = None;
+    let answer = skiffd::save::save(&mut store, &data_dir()?, url, title, no_thumb, ctx, control.as_deref())?;
     println!("{answer}");
     Ok(())
 }

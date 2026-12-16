@@ -2352,15 +2352,23 @@ fn page_node(nd: Node, cx: RowCtx, depth: usize) -> AnyView {
             }
         >{title}</a>
     };
-    // the mark, walked by one click per step: unread (a dot) → read (a check) →
-    // pinned (a pin) → unread. Pinned freezes the log below, so this button is
-    // the only place the third state is set by hand.
+    // The mark, walked by one click per step: unread (a dot) ↔ read (a check). The pin is a
+    // separate axis and lives in the page's own status bar; toggling read never clears it. The
+    // pinned ring still wins the display while it is set, as before.
     let read = p.read;
     let pinned = p.pinned;
     let (mark_state, next_state, hint) = if pinned {
-        ("pinned", "unread", "pinned — click to unpin")
+        (
+            "pinned",
+            if read { "unread" } else { "read" },
+            if read {
+                "pinned — click to mark unread; unpin in the page status bar"
+            } else {
+                "pinned — click to mark read; unpin in the page status bar"
+            },
+        )
     } else if read {
-        ("read", "pinned", "read — click to pin")
+        ("read", "unread", "read — click to mark unread")
     } else {
         ("unread", "read", "unread — click to mark read")
     };

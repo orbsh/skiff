@@ -67,7 +67,8 @@ const CHROME_POKE: &str =
     "window.__skiff_rail_poke && window.__skiff_rail_poke(); \
      window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
      window.__skiff_hint_poke && window.__skiff_hint_poke(); \
-     window.__skiff_omnibar_poke && window.__skiff_omnibar_poke()";
+     window.__skiff_omnibar_poke && window.__skiff_omnibar_poke(); \
+     window.__skiff_statusbar_poke && window.__skiff_statusbar_poke()";
 
 /// The console must not open with its filter box holding the keyboard: switching to a tab makes CEF
 /// restore focus to the control that had it, and a reader who pressed `q` meant "show the index",
@@ -2363,15 +2364,19 @@ fn all_panes(code: &str) {
     });
 }
 
-/// A delta frame from the daemon: hand the rows that moved to every console page.
+/// A delta frame from the daemon: hand the rows that moved to every page.
 ///
-/// The panel applies them by id (`on_delta`), so a write anywhere — this window's own report, the
-/// console, a CLI call — reaches the list as the rows it changed, not as a second full scan.
+/// The console applies them by id (`on_delta`), and an ordinary page's status bar only picks the
+/// row matching its own `page_id`. A write anywhere — this window's own report, the console, a CLI
+/// call — reaches each surface as the rows it changed, not as a second full scan.
 pub fn delta(delta: Value) {
     let payload = delta.to_string();
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
-    let script = format!("window.__skiff_delta && window.__skiff_delta(JSON.parse({quoted}))");
-    with_console_frame(&script);
+    let script = format!(
+        "window.__skiff_delta && window.__skiff_delta(JSON.parse({quoted})); \
+         window.__skiff_page_delta && window.__skiff_page_delta(JSON.parse({quoted}))"
+    );
+    all_panes(&script);
 }
 
 /// A config frame from the daemon: every console page applies the new values, and every page's
@@ -2388,6 +2393,25 @@ pub fn config_changed(config: Value) {
 /// Whether `id` is the page currently carrying the active mark (`0` never does).
 fn active_page_is(id: u64) -> bool {
     id != 0 && ACTIVE_PAGE.with(|active| active.get()) == id
+}
+
+/// `/page_self`: the row id of the pane this browser is showing (`0` for a page without a row, such
+/// as the console). The page-side status bar asks this instead of guessing from the URL.
+pub fn page_self(browser: Option<&Browser>) -> String {
+    let Some(browser) = browser else {
+        return r#"{"ok":false,"err":"no browser"}"#.to_string();
+    };
+    let id = browser.identifier();
+    let page_id = strip_of(browser)
+        .and_then(|strip| {
+            let tabs = strip.tabs.borrow();
+            tabs.iter()
+                .flat_map(|tab| tab.panes.iter())
+                .find(|pane| pane.has(id))
+                .map(|pane| pane.page_id.get())
+        })
+        .unwrap_or(0);
+    json!({ "ok": true, "page_id": page_id }).to_string()
 }
 
 /// `/active_page`: the page the reader is looking at (`0` = none yet), as this process knows it.

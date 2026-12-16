@@ -199,6 +199,10 @@ and destination derived from the command and invocation; `console ` lists the co
 surfaces in their fixed order, never ranked. Enter on a command-name row fills `name ` rather than
 closing the panel. `Alt+digit` takes the first ten rows directly (`0` is the tenth), in every mode.
 
+## The bottom status bar is page chrome
+
+The bottom strip belongs to a recorded page, not to every page: `statusbar.js` asks `/page_self` (the browser process answers its pane's store row id; the console is 0), and renders nothing when no row exists. It is injected alongside rail/scrollbar and uses the same page-side approach (CEF Views has no paint hook). The action cluster is `statusui.js`: Mark (unread ↔ read), Pin (orthogonal; pin is changed only here), two RankFuse controls (importance/urgency, five fixed candidates) and the tag pill + picker, built from the same Solid runtime (`solid.js`) ported from mudra. The bar's full-width form carries the title, hover/link message, the tag pill, the controls and the scroll percentage; `status { actions false }` falls back to a bottom-right single-line chip, while a page with no row gets no bar at all. Reads go to `/page_get` (row fields plus tag paths); writes use `/set_state`, `/set_pin`, `/set_rank`, `/set_tags`, each of which updates the row by id and comes back through `/delta` → `__skiff_page_delta` (the console keeps `__skiff_delta`; `app::delta` calls both names on every pane). Console rows therefore only toggle read/unread — the three-state `unread → read → pinned` click is retired (ADR-0006's earlier row description in mudra docs does not apply to skiff).
+
 ## Keys
 
 The table is mudra's whole set, not a subset of it: a reader who came from mudra should not have to learn a second keymap for something skiff still does. `app::shortcut(key, alt)` is that table — one pure function, `Option<Action>`, no match arms hidden in the key handler — and `tests/keys.rs` asserts every row of it without a display, which is the difference between "I bound it" and "it is bound".

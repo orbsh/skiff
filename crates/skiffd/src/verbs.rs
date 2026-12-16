@@ -178,7 +178,9 @@ impl Verbs {
             // inventory (`/focus_page`, `/reopen`), which is the only side that can reach a browser.
             "/set_tags" => self.set_tags(req),
             "/set_state" => self.set_state(req),
+            "/set_pin" => self.set_pin(req),
             "/set_rank" => self.set_rank(req),
+            "/page_get" => self.page_get(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
             "/delete" => self.delete_page(req),
@@ -1020,6 +1022,101 @@ impl Verbs {
             skiff_store::PageMark::parse(state).ok_or("state must be unread, read or pinned")?;
         self.store.set_mark(page_id, mark, now_ms()).map_err(err)?;
         Ok(json!({ "page_id": page_id, "state": state }))
+    }
+
+    /// The page's pin: `pinned: true|false`. Orthogonal to read/unread, so the console row and the
+    /// page's status bar can each own one axis without clearing the other.
+    fn set_pin(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let pinned = req
+            .get("pinned")
+            .and_then(Value::as_bool)
+            .ok_or("pinned (boolean) required")?;
+        self.store
+            .set_pinned(page_id, pinned, now_ms())
+            .map_err(err)?;
+        let st = self.store.page_state(page_id).map_err(err)?;
+        Ok(json!({
+            "page_id": page_id,
+            "pinned": st.is_pinned(),
+            "read": st.read(),
+        }))
+    }
+
+    /// One page row by id, for the page-side status bar (it knows itself by URL, the browser
+    /// gives it its row id). Carries the tags as paths so the bar does not re-walk the forest on
+    /// every page load; the ids stay the row's own business.
+    fn page_get(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let pk = PageKey { id: page_id };
+        let p = self
+            .store
+            .pages
+            .get_row(&pk)
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0)
+            .ok_or(format!("page {page_id} not found"))?;
+        let inst = self
+            .store
+            .instances
+            .get_row(&skiff_store::InstanceKey { id: p.instance_id })
+            .map_err(err)?
+            .ok_or(format!("no instance for page {page_id}"))?;
+        let tag_ids: Vec<u32> = self
+            .store
+            .tags_of_page(&pk)
+            .map_err(err)?
+            .into_iter()
+            .map(|k| k.id)
+            .collect();
+        let state = self.store.page_state(page_id).map_err(err)?;
+        let row = page_row(pk, &p, &inst, tag_ids.clone(), &state);
+        let (rows, by_parent) = forest_rows(&self.store)?;
+        let mut paths: std::collections::HashMap<u32, (String, bool, Option<i32>)> =
+            std::collections::HashMap::new();
+        fn walk(
+            rows: &ForestRows,
+            by_parent: &KidMap,
+            i: usize,
+            prefix: &str,
+            out: &mut std::collections::HashMap<u32, (String, bool, Option<i32>)>,
+        ) {
+            let (k, t) = &rows[i];
+            let path = if prefix.is_empty() {
+                t.name.clone()
+            } else {
+                format!("{prefix}::{}", t.name)
+            };
+            out.insert(
+                k.id,
+                (path.clone(), prefix.is_empty(), Some(t.rank as i32).filter(|r| *r != 0)),
+            );
+            if let Some(kids) = by_parent.get(&(k.id as i64)) {
+                for &c in kids {
+                    walk(rows, by_parent, c, &path, out);
+                }
+            }
+        }
+        for i in 0..rows.len() {
+            if rows[i].1.parent_id == -1 {
+                walk(&rows, &by_parent, i, "", &mut paths);
+            }
+        }
+        let tags: Vec<Value> = tag_ids
+            .iter()
+            .filter_map(|id| {
+                paths.get(id).map(|(path, root, rank)| {
+                    json!({ "id": id, "path": path, "root": root, "rank": rank })
+                })
+            })
+            .collect();
+        Ok(json!({ "page": row, "tags": tags }))
     }
 
     fn set_rank(&mut self, req: &Value) -> Result<Value, String> {
