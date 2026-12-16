@@ -97,12 +97,12 @@ export function mount(scope: Scope): View {
   const rankCtl = el("span", { class: "rankctl" });
   const thrImpW = rankFuse({
     kind: "imp", label: "importance", chipClass: "thr", axisClass: "", tint: "var(--on)",
-    horizontal: false, quick: true, value: () => thrImp,
+    horizontal: true, quick: true, value: () => thrImp,
     onSet: (v) => { thrImp = v ?? 0; saveUi(); updateHeader(); renderTree(); },
   });
   const thrUrgW = rankFuse({
     kind: "urg", label: "urgency", chipClass: "thr", axisClass: "", tint: "oklch(0.546 0.203 28.7)",
-    horizontal: false, quick: true, value: () => thrUrg,
+    horizontal: true, quick: true, value: () => thrUrg,
     onSet: (v) => { thrUrg = v ?? 0; saveUi(); updateHeader(); renderTree(); },
   });
   const rowpadBtn = el("button", { class: "rowpad", title: "row spacing: normal — click to change", onClick: () => {

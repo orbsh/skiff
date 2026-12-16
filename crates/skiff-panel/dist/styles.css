@@ -89,9 +89,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 }
 /* top-aligned, never centred: the head has to sit on the chip's own row of pixels, and centring it
    against a taller ladder moves it down by the difference (2px was enough to see) */
-.fuse-card.row { flex-direction: row; align-items: flex-start; padding: 0 3px 0 0; }
+.fuse-card.row { flex-direction: row; align-items: flex-start; padding: 0 3px 0 0; column-gap: 4px; }
 .fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: center; padding: 1px 0 0; }
-.fuse-card.row > .fuse-list { flex-direction: row; align-items: flex-start; padding: 0 0 0 1px; }
+.fuse-card.row > .fuse-list { flex-direction: row; align-items: flex-start; padding: 0; }
 /* No padding and no gap: the marks touch, so the lit run reads as one bar of ink rather than five
    separate stars. Nothing is written on them — how much is said by how many are lit. */
 .fuse-pick {
@@ -105,7 +105,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* the chip in the card is the same box as the chip in the line; only the edge belongs to the card,
    and the pointer resting on it must not light a ring inside it */
 .fuse-card > .thr { border-color: transparent; border-radius: 6px 6px 0 0; }
-.fuse-card.row > .thr { border-radius: 6px 0 0 6px; }
+.fuse-card.row > .thr { border-radius: 6px 0 0 6px; padding-right: 0; }
 .fuse-card > .thr:hover { border-color: transparent; color: var(--muted); }
 .fuse-card > .thr.on { color: var(--tint); border-color: var(--tint); background: transparent; }
 /* The sort control is one button group: three keys and the direction arrow inside a single frame,
