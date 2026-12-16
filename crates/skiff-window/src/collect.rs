@@ -640,6 +640,34 @@ wrap_render_handler! {
     }
 }
 
+/// Keep the hidden capture's title useful when the page leaves `document.title` generic.
+const TITLE_JS: &str = r#"
+(() => {
+  try {
+    const pick = (sel) => {
+      const el = document.querySelector(sel);
+      return el ? String(el.content || el.textContent || '').trim() : '';
+    };
+    const host = (location.hostname || '').toLowerCase();
+    const generic = (t) => {
+      const s = String(t || '').trim();
+      if (!s) return true;
+      const low = s.toLowerCase();
+      return low === host || low === 'mp.weixin.qq.com' || low === 'weixin official accounts platform';
+    };
+    const cands = [
+      pick('meta[property="og:title"]'),
+      pick('meta[name="twitter:title"]'),
+      pick('#activity-name'),
+      pick('h1'),
+      document.title || '',
+    ].map((s) => String(s || '').trim()).filter(Boolean);
+    const chosen = cands.find((t) => !generic(t)) || cands[0] || '';
+    if (chosen && document.title !== chosen) document.title = chosen;
+  } catch (_) {}
+})()
+"#;
+
 wrap_load_handler! {
     struct Loading;
 
@@ -650,9 +678,16 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _http_status_code: i32,
         ) {
-            if frame.map(|f| f.is_main()) != Some(1) {
+            let Some(frame) = frame else { return };
+            if frame.is_main() != 1 {
                 return;
             }
+            // Some sites (WeChat articles are the reported case) leave `document.title` as a generic
+            // platform/host string and put the real headline in OpenGraph metadata or the article
+            // heading. The hidden browser is no different from the visible one here; pick a
+            // meaningful candidate and write it back as the title so `on_title_change` reports it.
+            let code = CefString::from(TITLE_JS);
+            frame.execute_java_script(Some(&code), None, 0);
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
             // thumbnail 600ms late.
@@ -663,11 +698,18 @@ wrap_load_handler! {
         fn on_load_error(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             error_code: Errorcode,
             error_text: Option<&CefString>,
             failed_url: Option<&CefString>,
         ) {
+            // A failed iframe/ad resource is not a failed page: WeChat articles constantly reset a
+            // promotional subresource (`file.daihuo.qq.com/...`), and aborting the capture on that
+            // left whole articles with no thumbnail and no title. Only the main frame's error ends
+            // the job.
+            if frame.map(|f| f.is_main()) != Some(1) {
+                return;
+            }
             let text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed = failed_url.map(CefString::to_string).unwrap_or_default();
             finish(Err(format!("{error_code:?} {text} — {failed}")));
