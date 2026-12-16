@@ -250,8 +250,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .link { color: var(--sel); text-decoration: none; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link:hover { text-decoration: underline; }
 .act { background: none; border: none; cursor: pointer; font-size: 11px; padding: 0; width: 16px; flex-shrink: 0; color: var(--muted); text-align: center; display: inline-flex; align-items: center; justify-content: center; }
-/* the activation indicator: only the active live row wears the square (its corners in a swarm window) */
-.node:not(.on) .act.live { visibility: hidden; }
+/* the state slot: every live row wears the hollow square (its four corners in a swarm window) as its close control; closed rows wear X to delete */
 /* the two glyphs are one set now: the close is a 11px character, the torn sheet an inline SVG */
 .act svg { width: 16px; height: 16px; display: block; }
 /* a pinned row's slot is a state, not a verb: no pointer, because nothing happens */

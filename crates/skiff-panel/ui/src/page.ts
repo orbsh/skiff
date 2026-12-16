@@ -442,8 +442,8 @@ export function mount(scope: Scope): View {
       },
     }, readGlyph(p));
     row1.appendChild(rd);
-    // state slot: the active live row wears the hollow square (four corners when the page lives in
-    // a swarm window); pressing it closes the page and the now-closed row wears X to delete it.
+    // state slot: every live row wears the hollow square (four corners when the page lives in a
+    // swarm window); pressing it closes the page and the now-closed row wears X to delete it.
     const statePath = p.closed ? "/delete" : "/close";
     const swarm = swarmPages.has(p.id);
     const stateHint = p.pinned ? "pinned — unpin to delete"
