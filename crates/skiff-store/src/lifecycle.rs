@@ -455,23 +455,25 @@ impl SkiffStore {
                 && row.deleted_at == 0
             {
                 // The pane names this row: identity is the id, not target_id or url. Same target and
-                // open is an in-place navigation (refresh); a new target or a closed row is a revive.
-                let reopened = row.target_id != info.target_id || row.closed_at != 0;
+                // open is an in-place navigation (refresh); a closed row is a revive. A target change
+                // on a still-open row is a browser swap (e.g. moving it to a swarm window): keep the
+                // row's first-open time and only refresh the target.
+                let revived = row.closed_at != 0;
                 let navigated = row.url != info.url;
                 row.instance_id = instance_id;
                 row.target_id = info.target_id.clone();
                 row.url = info.url.clone();
                 row.title = info.title.clone();
                 row.closed_at = 0;
-                if reopened {
+                if revived {
                     row.opened_at = ts;
                 }
                 self.pages.put(&k, &row)?;
                 self.touch_page(k.id);
-                if reopened {
+                if revived {
                     self.note_open(k.id, ts)?;
                 }
-                if observe && (reopened || navigated) {
+                if observe && (revived || navigated) {
                     self.emit_page_event(
                         "mudra:page_open",
                         instance_id,
@@ -481,7 +483,7 @@ impl SkiffStore {
                         ts,
                     )?;
                 }
-                return Ok((k, if reopened { UpsertMode::Revive } else { UpsertMode::Refresh }));
+                return Ok((k, if revived { UpsertMode::Revive } else { UpsertMode::Refresh }));
             }
         }
         // (a) same instance + same target: refresh url/title, reopen. Never a deleted row: a

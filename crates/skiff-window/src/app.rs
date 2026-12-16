@@ -727,6 +727,13 @@ pub fn focus_target(target_id: &str) -> String {
     json!({ "ok": true, "tab": index, "pane": pane }).to_string()
 }
 
+thread_local! {
+    /// Page ids being moved from a nest tab to a swarm window, with the url to open the new window
+    /// on: their old browser closes asynchronously, and do_close opens the swarm window after the
+    /// tab is actually gone, so it is not a close of the page (no `/page_close`, no forget).
+    static MOVING: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
 pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
     let id = browser.identifier();
@@ -1307,6 +1314,49 @@ pub fn open_window_at(url: &str) {
 /// Returns whether CEF made the window, which is what `/window_open` over the control socket answers.
 pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
     open_window_with(&[(url.to_string(), page_id)], false)
+}
+
+/// A page that is currently in a tab and is being opened as a swarm window (Alt+s on an index row):
+/// close the old browser without reporting `/page_close` (the row stays live), then open the swarm
+/// window carrying the same page_id. A page already in a swarm window is only raised.
+pub fn open_or_move_window(url: &str, page_id: Option<u64>) -> bool {
+    if let Some(pid) = page_id {
+        if let Some((strip, index, has_console, browser)) = live_pane(pid) {
+            if !has_console {
+                strip.show(index);
+                if let Some(window) = strip.window.borrow().as_ref().map(retain) {
+                    window.bring_to_top();
+                    window.activate();
+                }
+                strip.publish();
+                return true;
+            }
+            MOVING.with(|m| m.borrow_mut().push((pid, url.to_string())));
+            let _ = browser.host().map(|h| h.try_close_browser());
+            return true;
+        }
+    }
+    open_window_for(url, page_id)
+}
+
+/// Find the live pane showing `page_id`, its tab index and whether that strip is a nest.
+fn live_pane(page_id: u64) -> Option<(Rc<Strip>, usize, bool, Browser)> {
+    STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            let tabs = strip.tabs.borrow();
+            for (index, tab) in tabs.iter().enumerate() {
+                for pane in &tab.panes {
+                    if pane.page_id.get() == page_id {
+                        if let Some(browser) = pane.browser() {
+                            let has_console = tabs.iter().any(|t| t.url().starts_with(CONSOLE));
+                            return Some((strip.clone(), index, has_console, browser));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    })
 }
 
 /// How long a control request may wait for CEF's UI thread before the answer is "no window, and here is
@@ -2023,6 +2073,21 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     Some(gone)
 }
 
+// Open the swarm window a page is being moved to, deferred because a window cannot be created from
+// inside the old browser's DoClose callback.
+wrap_task! {
+    struct OpenSwarm {
+        url: String,
+        page_id: u64,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            open_window_for(&self.url, Some(self.page_id));
+        }
+    }
+}
+
 // Close a window whose last tab has just been removed; deferred so CEF finishes the browser close
 // callback first (calling Window::close inside DoClose is ignored/canceled by CEF).
 wrap_task! {
@@ -2080,21 +2145,38 @@ wrap_life_span_handler! {
                         window.remove_child_view(Some(&mut view));
                     }
                     let page_id = remove_tab(&strip, id).unwrap_or(0);
-                    // A page the reader closed while the window stayed is a page the session no
-                    // longer holds: `z` says "done with this one". The last tab (a swarm window)
-                    // takes the window with it — close it on the next UI turn, after CEF has
-                    // finished this close callback, and keep the row in the session.
-                    if closes_window(strip.tabs.borrow().len()) {
-                        let mut task = CloseEmptyWindow::new(Rc::clone(&strip));
+                    // A page being moved to a swarm window is not a close: its row stays live and
+                    // the session keeps it; the old browser is just being replaced and do_close opens
+                    // the new window once the tab is gone.
+                    let moved_url = if page_id != 0 {
+                        MOVING.with(|m| {
+                            let mut list = m.borrow_mut();
+                            let at = list.iter().position(|(id, _)| *id == page_id)?;
+                            Some(list.remove(at).1)
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(url) = moved_url {
+                        let mut task = OpenSwarm::new(url, page_id);
                         post_delayed_task(ThreadId::UI, Some(&mut task), 0);
                     } else {
-                        forget_held(page_id);
-                    }
-                    report(browser, "/page_close", |body| {
-                        if page_id != 0 {
-                            body.insert("page_id".into(), json!(page_id));
+                        // A page the reader closed while the window stayed is a page the session no
+                        // longer holds: `z` says "done with this one". The last tab (a swarm window)
+                        // takes the window with it — close it on the next UI turn, after CEF has
+                        // finished this close callback, and keep the row in the session.
+                        if closes_window(strip.tabs.borrow().len()) {
+                            let mut task = CloseEmptyWindow::new(Rc::clone(&strip));
+                            post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+                        } else {
+                            forget_held(page_id);
                         }
-                    });
+                        report(browser, "/page_close", |body| {
+                            if page_id != 0 {
+                                body.insert("page_id".into(), json!(page_id));
+                            }
+                        });
+                    }
                 }
             }
             1

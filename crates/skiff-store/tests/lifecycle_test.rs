@@ -166,6 +166,31 @@ fn a_known_page_navigating_in_place_stays_the_same_row() {
 }
 
 #[test]
+fn a_live_row_rebound_to_a_new_target_keeps_its_first_open_time() {
+    // Moving a page between windows changes its browser target while the row stays open; that is
+    // not a reopen and must not overwrite the row's first-open timestamp.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("T-old", "https://a.test", "A", "")], 1000, true)
+        .unwrap();
+    let k = s.pages_of_instance(7, false).unwrap().remove(0).0;
+    let (k2, mode) = s
+        .upsert_target(
+            7,
+            &info("T-new", "https://a.test", "A", ""),
+            2000,
+            true,
+            Some(k.id),
+        )
+        .unwrap();
+    assert_eq!(mode, UpsertMode::Refresh);
+    assert_eq!(k2, k);
+    let row = s.pages.get_row(&k).unwrap().unwrap();
+    assert_eq!(row.target_id, "T-new");
+    assert_eq!(row.opened_at, 1000);
+    assert_eq!(s.pages_of_instance(7, false).unwrap().len(), 1);
+}
+
+#[test]
 fn the_clicked_row_wins_over_a_same_url_duplicate() {
     // Contract: `/reopen` is a click on a ROW, not on a url. With a child and a
     // flat duplicate sharing one url (both closed at the same instant, so the

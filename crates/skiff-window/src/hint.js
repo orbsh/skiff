@@ -299,12 +299,18 @@
     const anchor = el.closest('a')
     const href = anchor && anchor.href
     // A page row in the index names a store row: take it by page_id instead of opening its raw url in
-    // a second tab (which minted a duplicate row the index then showed twice).
+    // a second tab (which minted a duplicate row the index then showed twice). Alt+s asks for a
+    // swarm window, so it goes through /window_open with the id: browser side resolves that id to
+    // the live pane (moving it out of a nest tab) or opens a fresh swarm window for a closed row.
     const rowId = anchor && anchor.getAttribute && Number(anchor.getAttribute('data-skiff-page-id') || 0)
     if (rowId) {
       done()
       ring(el)
-      tell('/focus_page', { page_id: rowId })
+      if (mode === 'window' || mode === 'tile') {
+        tell('/window_open', { url: href || '', page_id: rowId })
+      } else {
+        tell('/focus_page', { page_id: rowId })
+      }
       return
     }
     // A same-page anchor is a jump, not a page: no tab, no window, whatever the session's verb.
