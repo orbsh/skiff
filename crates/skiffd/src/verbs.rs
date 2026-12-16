@@ -1556,11 +1556,6 @@ impl Verbs {
         Ok(json!({ "rules": rules }))
     }
 
-    /// Save a link: one row in the store, then a title and a picture from the collector child.
-    ///
-    /// This is mudra's `collect`, and it is the flow that makes a browser a place links live rather than a
-    /// place they get read. The row is written before anything is rendered, so a slow page still means a
-    /// saved link.
     /// Write the history table as the NDJSON interchange file.
     fn export_history(&mut self, request: &Value) -> Result<Value, String> {
         let arg = request.get("path").and_then(Value::as_str).unwrap_or_default();
@@ -1586,6 +1581,11 @@ impl Verbs {
         }))
     }
 
+    /// Save a link: one row in the store, then a title and a picture from the collector child.
+    ///
+    /// This is mudra's `collect`, and it is the flow that makes a browser a place links live rather than a
+    /// place they get read. The row is written before anything is rendered, so a slow page still means a
+    /// saved link.
     fn collect_link(&mut self, request: &Value) -> Result<Value, String> {
         let url = request.get("url").and_then(Value::as_str).unwrap_or("");
         let title = request.get("title").and_then(Value::as_str);
