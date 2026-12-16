@@ -327,6 +327,16 @@ pub fn host(
     dispatcher: Box<dyn Fn(&str) -> String>,
     registry: std::sync::Arc<dyn Registry>,
 ) -> Result<(), String> {
+    // An export reaches the verbs twice in a process lifetime: a visible tab pressing `m`, and a
+    // hidden browser in `/osr_batch`. The batch queue learns "this page is done" from the answer to
+    // `/export_md`, so the browser process's channel needs the same note as `batch()` installs.
+    let dispatcher = Box::new(move |request: &str| {
+        let answer = dispatcher(request);
+        if request.contains("\"/export_md\"") && answer.contains("\"ok\":true") {
+            batch::note_export();
+        }
+        answer
+    });
     ipc::set_invoke(dispatcher);
     // The inventory the windows register with. Installed before CEF starts, because the first window
     // registers the moment it is created.

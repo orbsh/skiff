@@ -30,7 +30,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 
 **Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With no url it is the browser as you left it: the last session restored into one window when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/window_open`) down that lease.
 
-`skiffd check`, `save`, `md` and `collect` never create a window. Why the windows live in one process of their own — and why a window per process was built and then given up — is `docs/ADR-0002-one-process.md`.
+`skiffd check`, `save`, `md` and `collect` never create a window. When a browser process is running, `collect`/`md` and background thumbnails are captured inside that process over its control socket (`/osr_capture`, `/osr_batch`) on the same profile, so a saved or exported page sees the session the windows already have; otherwise they use the same profile root as a fresh CEF process. Why the windows live in one process of their own — and why a window per process was built and then given up — is `docs/ADR-0002-one-process.md`; the off-screen half is `docs/ADR-0007-offscreen-collect.md`.
 
 ## Documents
 

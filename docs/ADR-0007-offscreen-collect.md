@@ -43,10 +43,30 @@ visible tab already holds.
 - a watchdog (15 s), because a page that never finishes loading must not hang the daemon.
 - `CloseBrowser(1)` when done; the loop ends with the last browser.
 
-**One process is the point.** The collector shares the running `RequestContext`, and therefore the
-session: a page behind a login is already logged in, cookies need no export, and there is no
-`SingletonLock` to fight. This retires the dance mudra needed for an external headless Chrome — copying
-the profile directory with reflinks before every collect.
+**One process is the point — and it has to be the browser process.** The collector shares the running
+`RequestContext`, and therefore the session: a page behind a login is already logged in, cookies need no
+export, and there is no `SingletonLock` to fight. This retires the dance mudra needed for an external
+headless Chrome — copying the profile directory with reflinks before every collect.
+
+An earlier build did not honour this: `collect`/`md` booted their own CEF process on the `cef-cache` root
+while the windows used `cef-cache/profile`, so background capture was a cold cookie jar. WeChat answered
+环境异常 in the background while the same URL worked in a window. The landed shape is:
+
+- `skiffd browse` boots with `windowless_rendering_enabled = 1` and answers `/osr_capture` and
+  `/osr_batch` on its control socket; the hidden browser is created inside that process, on the same
+  profile and `RequestContext` as the windows. The capture job carries a reply channel, closes its hidden
+  browser, answers the control request, and leaves the message loop running (a standalone `collect` has
+  no reply and quits as before).
+- `skiffd save`, activation captures, `/shot`, `skiffd collect` and `skiffd md` ask the running browser
+  process over that socket first. Only when no browser process is alive does an offline collector boot on
+  the same `cef-cache/profile` root, so its cookies carry into the next browser start.
+- Batch export inside the browser process needed the same `/export_md` wrapper as the offline batch:
+  `ipc::set_invoke` notes `batch::note_export()` when a page's export reaches the daemon.
+
+Measured: with the browser running, `/osr_capture https://mp.weixin.qq.com/s/QZUbvuubQrCJ6B6pZLwouA`
+wrote a 4608000-byte frame whose screenshot is the full article (title, author, code blocks), not the
+环境异常 page; the result title was still the platform's generic `Weixin Official Accounts Platform`
+at the 600 ms settle (the article content had loaded).
 
 ## Measured
 

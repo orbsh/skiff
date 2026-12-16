@@ -12,19 +12,21 @@ Status: **accepted** — implemented 2026-12-14.
    that was opened and shut, not a new kind of object. The link exists the moment you save it, before
    anything is rendered.
 2. `--title` fills the title at once, for a caller that already knows it (an agent writing a brief).
-3. Unless `--no-thumb`, a **child process** takes the picture: `skiffd collect <url> --out
-   <data>/thumbs/<page id>.webp`, the same off-screen renderer a thumbnail always comes from (ADR-0007).
-   Its JSON answer supplies the title when the row has none, and the dominant colour.
+3. Unless `--no-thumb`, the picture is taken off-screen: when a browser process is running, it captures
+   inside that process (`/osr_capture`) so the hidden browser shares the windows' profile/session;
+   otherwise a child `skiffd collect <url> --out <data>/thumbs/<page id>.webp` runs on the same profile
+   root. Its JSON answer supplies the title when the row has none, and the dominant colour.
 4. A capture that fails is not a failure to save. The row stands; the missing picture is a missing picture,
    and the reason goes to stderr.
 
-## Why a child process
+## Why the capture is off-process (or inside the browser process)
 
 An off-screen capture needs CEF initialised, and the daemon does not initialise CEF — it owns the store.
 The two cannot swap places inside one process (CEF is initialised once, and a window may not be built
-after that choice). A child solves both problems at once: it initialises CEF for its one capture and exits,
-and because it never opens the store there is no lock to argue about while the parent holds it. The row is
-written here, the picture is written there.
+after that choice). So the picture is taken either by the running browser process over `/osr_capture`
+(which shares the windows' profile and session) or, when no browser is up, by a child `skiffd collect`
+that initialises CEF for its one capture and exits. The child never opens the store, so there is no lock
+to argue about while the parent holds it. The row is written here, the picture is written there.
 
 ## What this makes possible
 

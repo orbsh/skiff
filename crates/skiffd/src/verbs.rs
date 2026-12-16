@@ -1300,6 +1300,20 @@ impl Verbs {
         }
     }
 
+    /// The browser process's control socket, for captures that must share its profile/session.
+    fn control_socket(&self) -> Option<std::path::PathBuf> {
+        #[cfg(feature = "window")]
+        {
+            crate::client::socket_path(&self.config, None)
+                .ok()
+                .map(|s| skiff_window::host::socket_path(&s))
+        }
+        #[cfg(not(feature = "window"))]
+        {
+            None
+        }
+    }
+
     /// Capture a page's thumbnail and palette once, off this thread, when they are absent.
     ///
     /// The picture is needed for the hover preview and its `<page id>.json` for the rail's colour;
@@ -1321,11 +1335,12 @@ impl Verbs {
         let capturing = Arc::clone(&self.capturing);
         let data_dir = self.data_dir.clone();
         let url = url.to_string();
+        let control = self.control_socket();
         std::thread::spawn(move || {
             let dir = data_dir.join("thumbs");
             let _ = std::fs::create_dir_all(&dir);
             let out = dir.join(format!("{page_id}.webp"));
-            if let Err(why) = crate::save::capture(&url, &out) {
+            if let Err(why) = crate::save::capture(&url, &out, control.as_deref()) {
                 eprintln!("skiffd: thumbnail not taken: {why}");
             }
             if let Ok(mut running) = capturing.lock() {
@@ -1346,7 +1361,7 @@ impl Verbs {
         let out = dir.join(format!("{page_id}.webp"));
         let hist = out.with_extension("json");
         if !out.exists() || !hist.exists() {
-            crate::save::capture(&row.url, &out)?;
+            crate::save::capture(&row.url, &out, self.control_socket().as_deref())?;
         }
         let bytes = std::fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         Ok(json!({
@@ -1478,7 +1493,8 @@ impl Verbs {
             .unwrap_or(false);
         let ctx = request.get("ctx").and_then(Value::as_str);
         let data_dir = self.data_dir.clone();
-        crate::save::save(&mut self.store, &data_dir, url, title, no_thumb, ctx)
+        let control = self.control_socket();
+        crate::save::save(&mut self.store, &data_dir, url, title, no_thumb, ctx, control.as_deref())
     }
 
     /// The extraction rules for `url`: defaults, the config file, then the store's rows (see
