@@ -28,10 +28,13 @@
 
   const px = (n) => n + 'px'
 
-  // What scrolls: the document, in every page skiff can see into. (`mudra` also hunted a container in
-  // the middle of the viewport for `chrome://` pages; skiff serves its own console, and a page whose
-  // document does not scroll is a page with nothing to scroll.)
-  const scroller = () => document.scrollingElement || document.documentElement
+  // What scrolls: the document, or on the console the index's `main.tree` (the document itself is
+  // fixed to the viewport there, so the ordinary scroll keys had nothing to move).
+  const scroller = () => {
+    const tree = location.protocol === 'skiff:' ? document.querySelector('main.tree') : null
+    if (tree && tree.scrollHeight > tree.clientHeight + 1) return tree
+    return document.scrollingElement || document.documentElement
+  }
 
   // A line is one line of the page's own type, which is what `scrollStepLines 1` means.
   function lineHeight() {
@@ -237,7 +240,9 @@
     // The scroll keys' two numbers ride the same channel, from a verb of their own: the keys are read by
     // the browser process, which knows the move but not the page's line height, and the page knows the
     // geometry but must be told how far a key means.
-    if (typeof window.__skiff_invoke === 'function' && window.__skiff_on_answer) {
+    if (typeof window.__skiff_invoke === 'function' && window.__skiff_on_answer && typeof window.__skiff_id === 'function') {
+      const stateId = window.__skiff_id()
+      const configId = window.__skiff_id()
       window.__skiff_on_answer((id, answer) => {
         if (!answer || !answer.ok) return
         if (id === stateId) {

@@ -4,8 +4,10 @@
 // cluster (read mark, pin, importance and urgency fuses), and the scroll position. The read mark is
 // unread/read only; pinning is its own control. Both write the same verbs the console rows use, so a
 // change made here lands in the console through the daemon's delta, and a change made there lands
-// here through `__skiff_page_delta`. A page the store does not track (the console, an extension
-// page) gets no bar: the strip is for a row, not chrome.
+// here through `__skiff_page_delta`. A page the store does not track (an extension page) gets no
+// bar: the strip is for a row, not chrome. The console gets its own compact bottom-right bar
+// (`mountConsole`: width:max-content) with the transient message and the index's `.tree` scroll
+// percentage; its keyboard scroll keys reach `.tree` through `scroll.js`'s `scroller`.
 //
 // The widget cluster is the shared Solid widgets (built from crates/skiff-panel/ui/src/widgets.ts and
 // injected as window.SkiffWidgets); statusui.js paints the strip's skin, and this file owns the bar,
@@ -45,6 +47,9 @@
   let hint = ''
   let link = ''
   let picker = null
+  let consoleBar = null
+  let consoleMsgEl = null
+  let consoleScrollEl = null
   let insertMode = window.__skiff_editable === true
   let message = ''
   let messageT = 0
@@ -341,8 +346,66 @@
   }
 
   function paintMessage() {
-    if (!msgEl) return
-    msgEl.textContent = message || hint || link || ''
+    if (msgEl) msgEl.textContent = message || hint || link || ''
+    if (consoleMsgEl) {
+      consoleMsgEl.textContent = message || ''
+      paintConsole()
+    }
+  }
+
+  // ---- the console's bottom-right status bar ------------------------------------------------
+  // The console has no page row and no action cluster: only its transient message and the scroll
+  // position of the index's `.tree`. It hugs its content (width:max-content) instead of spanning the
+  // bottom edge, and hides when it has nothing to say.
+  function paintConsole() {
+    if (!consoleBar) return
+    consoleBar.dataset.frost = Number(cfg.statusBlur) > 0 ? 'on' : 'off'
+    consoleBar.dataset.mode = insertMode ? 'insert' : 'normal'
+    const tree = document.querySelector('main.tree')
+    let pos = ''
+    if (tree) {
+      const room = tree.scrollHeight - tree.clientHeight
+      if (room > 1) {
+        const pct = Math.max(0, Math.min(100, Math.round((tree.scrollTop / room) * 100)))
+        pos = pct + '%'
+      }
+    }
+    if (consoleScrollEl) consoleScrollEl.textContent = pos
+    if (consoleMsgEl) {
+      consoleMsgEl.textContent = message || ''
+      consoleMsgEl.style.display = message ? '' : 'none'
+    }
+    consoleBar.style.display = message || pos ? 'inline-flex' : 'none'
+  }
+
+  function mountConsole() {
+    if (consoleBar) return
+    const root = document.createElement('div')
+    root.id = 'skiff-bar-root'
+    document.documentElement.appendChild(root)
+    const b = document.createElement('div')
+    b.id = 'skiff-bar'
+    b.style.cssText = [
+      'position:fixed', 'right:0', 'bottom:0', 'z-index:2147483647',
+      'width:max-content', 'max-width:70vw', 'display:inline-flex', 'align-items:center',
+      'gap:8px', 'padding:0 8px', 'box-sizing:border-box', 'user-select:none',
+      'pointer-events:none', 'white-space:nowrap', 'overflow:hidden', 'border-radius:4px',
+    ].join(';')
+    const msg = document.createElement('span')
+    msg.id = 'skiff-bar-console-msg'
+    msg.style.cssText = 'flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.9'
+    const scroll = document.createElement('span')
+    scroll.id = 'skiff-bar-console-scroll'
+    scroll.style.cssText = 'flex:0 0 auto;opacity:0.8'
+    b.append(msg, scroll)
+    root.appendChild(b)
+    consoleBar = b
+    consoleMsgEl = msg
+    consoleScrollEl = scroll
+    document.addEventListener('scroll', scheduleScroll, { passive: true, capture: true })
+    window.addEventListener('resize', scheduleScroll, { passive: true })
+    setInterval(scheduleScroll, 500)
+    paintConsole()
   }
 
   let scrollQueued = false
@@ -352,6 +415,7 @@
     requestAnimationFrame(() => {
       scrollQueued = false
       paintScroll()
+      paintConsole()
     })
   }
   function paintScroll() {
@@ -533,12 +597,19 @@
   // ---- boot ----------------------------------------------------------------
   window.__skiff_statusbar_poke = async () => {
     await loadConfig()
-    if (page) await refreshPage()
+    if (consoleBar) paintConsole()
+    else if (page) await refreshPage()
     else paint()
   }
 
   async function boot() {
-    if (location.protocol === 'skiff:') return
+    if (location.protocol === 'skiff:') {
+      await loadConfig()
+      const start = () => { mountConsole(); paintConsole() }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })
+      else start()
+      return
+    }
     await loadConfig()
     for (let i = 0; i < 25; i++) {
       const self = await ask('/page_self')
