@@ -134,6 +134,7 @@
 
 ## P5 — 收尾
 
+- [ ] console 迁移到 SolidJS（TypeScript）并与页面脚本共用组件 — 2026-12-15（用户裁决，先记）：页面底部状态栏用 Solid 后，console 若继续留在 Leptos 就成了两套运行时/两套组件；用户决定 console 以后也换成 SolidJS + TypeScript，性能差距不大、可能更好、打包更方便，且能与页面内的状态栏/rail 等共用组件。现状：`crates/skiff-panel` 仍是 Leptos wasm；页面侧 `solid.js` + `statusui.js` + `statusbar.js` 已用 Solid。迁移时保留 console 八面与 IPC 动词形状，TypeScript 化组件并让两处共用同一份组件源码；这是后续工作，不在当前状态栏改动内。
 - [x] flake 打包：预编译包 — 2026-12-15：`nix/build-prebuilt.sh` 构建 release 二进制并把二进制与 CEF 分发包 tar 放进 `~/pub/Assets/nixos`（`http://box.d/nixos/…`），写 `nix/prebuilt.json`（url + flat hash）；`nix/package.nix` 只做布局与 wrapper（不编译 Rust）：`libcef.so` + `locales/` + `icudtl.dat` + pak 等在 `$out/share/skiff/cef/158.0.7/cef_linux_x86_64`，wrapper 设置 `CEF_PATH` 和运行库 `LD_LIBRARY_PATH`。`nix build .#skiff` 实测产出 `result/bin/skiffd`（`CEF_PATH`/`LD_LIBRARY_PATH` 清空仍能 `window --help` 与 `check`；无 DISPLAY 时 CEF 正常报缺 X server）。Mod+grave 的启动器改为只认 release：优先 `result/bin/skiffd`，否则 `target/release/skiffd`，不再回退 debug。**未做**：`--ozone-platform=wayland`（ADR-0001 明确 CEF 需要 X11 Window，强制 wayland 反而没句柄）
 - [ ] systemd user 单元 `skiffd`，替代 `mudrad`
 - [ ] `docs/SCHEMA.md`、`docs/KEYS.md`、`docs/EXTENSIONS.md` 从 mudra 复制并去掉扩展段落
