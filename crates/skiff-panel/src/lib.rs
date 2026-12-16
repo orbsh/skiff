@@ -1622,42 +1622,98 @@ pub fn App() -> impl IntoView {
     // view comes up again.
     let places: Rc<std::cell::RefCell<HashMap<String, i32>>> = Default::default();
     let tree_ref = NodeRef::<leptos::html::Main>::new();
-    let maybe_grow = {
+    enum Grow {
+        Grown,
+        Done,
+        Retry,
+    }
+    let maybe_grow: Rc<dyn Fn() -> Grow> = Rc::new({
         let tree = tree;
         move || {
             let Some(el) = tree_ref.get_untracked() else {
-                return;
+                return Grow::Retry;
             };
+            if view.get_untracked() != "page" {
+                return Grow::Done;
+            }
             let total = flatten(&tree.get_untracked(), usize::MAX).len();
             if limit.get_untracked() >= total {
-                return;
+                return Grow::Done;
             }
             // Not laid out yet (the effect can fire inside the same tick as the DOM change, and a
             // zero-height box would otherwise read as "the tail is visible" on every pass and load
             // the whole history in one go).
             if el.client_height() == 0 || el.scroll_height() == 0 {
-                return;
+                return Grow::Retry;
             }
             let near_bottom = el.scroll_top() + el.client_height() + 240 >= el.scroll_height();
             if near_bottom {
                 set_limit.update(|l| *l += PAGE_BATCH);
+                Grow::Grown
+            } else {
+                Grow::Done
             }
         }
+    });
+    // The pump: one generation at a time, a frame apart, until the list fills the window or stops
+    // growing. A single `set_timeout(0)` was enough to race the first layout / the console being in
+    // a background view: it measured a zero-height box (or ran before the rows were committed) and
+    // returned without retrying, leaving an unfillable short first batch that could not scroll to
+    // trigger the normal listener.
+    let grow_gen = Rc::new(std::cell::Cell::new(0u64));
+    let schedule_grow: Rc<dyn Fn()> = {
+        let grow_gen = grow_gen.clone();
+        let maybe_grow = maybe_grow.clone();
+        Rc::new(move || {
+            let token = grow_gen.get() + 1;
+            grow_gen.set(token);
+            let ticket = grow_gen.clone();
+            let grow = maybe_grow.clone();
+            spawn_local(async move {
+                let mut retries = 0u32;
+                for _ in 0..60 {
+                    turn().await;
+                    if ticket.get() != token {
+                        return;
+                    }
+                    match grow() {
+                        Grow::Grown => retries = 0,
+                        Grow::Done => return,
+                        Grow::Retry => {
+                            retries += 1;
+                            if retries > 40 {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        })
     };
-    // Fill the window even when nothing is scrollable yet, and keep filling as the batch lands. The
-    // check waits a frame: right after a batch is inserted the box still measures the OLD height, so
-    // a synchronous check loads one batch too many every time.
+    // Fill the window even when nothing is scrollable yet, and keep filling as each batch lands.
+    // Tracking the view and row padding too: switching back to the page view or changing the
+    // density invalidates the measurement just as much as a new tree does.
     {
-        let grow = maybe_grow.clone();
+        let schedule = schedule_grow.clone();
         Effect::new(move |_| {
             let _ = limit.get();
             let _ = tree.get();
-            let grow = grow.clone();
-            leptos::leptos_dom::helpers::set_timeout(
-                move || grow(),
-                std::time::Duration::from_millis(0),
-            );
+            let _ = view.get();
+            let _ = row_pad.get();
+            schedule();
         });
+    }
+    // A taller window needs more rows even when no scroll or data change happens.
+    {
+        use wasm_bindgen::JsCast;
+        let schedule = schedule_grow.clone();
+        let on_resize =
+            Closure::<dyn Fn(web_sys::Event)>::new(move |_| schedule());
+        if let Some(win) = web_sys::window() {
+            let _ =
+                win.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref());
+        }
+        on_resize.forget();
     }
     // Putting the place back. The scroller takes an offset only as deep as what it holds, so the
     // offset is applied and then re-applied on the following frames while the box is still too
