@@ -60,6 +60,7 @@
 - [x] 缩略图格式 — 2026-12-14：`skiff-window/src/collect.rs` 用 `webp` crate 直接编码 lossy WebP（quality 80），`save` 写 `<data>/thumbs/<page id>.webp`；不再写 PNG
 - [x] **批量导出落地** — 2026-12-14：`skiffd md <url>…` / `--from-store [--limit N]`；一页一个**无窗口**浏览器（`browser_host_create_browser` + 空 `WindowInfo`），按序排队，**导出落到 verbs 的那一刻就关**（不是定时关），加载超 30s / 导出超 10s 记错误并跳过。规则由浏览器侧 `/extract_for` 算好推进页面（`__skiff_rules`），再 `__skiff_export_now()` 一条消息完成——页面侧那版在两条消息之间 await，在队列里就是会挂（实测三页全部无导出）。实测三页：`{"errors":[],"ok":3,"requested":3}`，三个文件内容正确
 - [x] **保存链接（外部打开流程）** — 2026-12-14，ADR-0010（2026-12-16 更新异步采集）：`skiffd save <url> [--title] [--no-thumb] [--ctx]` 与动词 `/collect`。先快速落**行**（`collect_page`：closed 行、无 target、列表末尾，带 `no_thumb` 语义）并立即返回（`thumb:""`）；若请求没要 `no_thumb`，`/collect` 起后台 `kick_capture`（有 browser 进程时走共享 profile 的 `/osr_capture`，离线才回落 `skiffd collect` 子进程）写 `<data>/thumbs/<id>.webp` + `<id>.json`；调用方给了 title 就保留，没给则由采集结果的 title 经 `/page_title` 回填（2026-12-16 起用 `TITLE_JS` 从 og:title/#activity-name/h1 取真标题）。子进程不碰 store；实测 `/collect` 8ms 返回，后台完成后标题/缩略图落库。
+- [ ] 复用后台采集的渲染/缓存（方案记录，后续再考虑）— 当前已经复用的是：① 同进程同 profile/RequestContext 的 HTTP 磁盘缓存、Cookie、连接/DNS（隐藏 windowless browser 与可见 tab 共享 `<data>/cef-cache/profile`；按各页 HTTP cache 头生效）；② `<data>/thumbs/<id>.webp` 与 `<id>.json` 的缩略图/调色板缓存（重开走 `kick_capture` 时两文件都在就跳过，rail `/thumb`、`/page_palette` 直接读）。不能直接复用的是隐藏 windowless Browser 的 DOM/JS/渲染状态：CEF 没有把 windowless browser 变成窗口 `BrowserView` 的接口，且采集后已 close，常驻一个隐藏 browser 会额外占一个渲染进程的内存，页面状态也可能过期。将来若做，优先验证/改进 HTTP cache 命中与缓存上限/清理策略，不常驻隐藏 browser、不落整页 DOM 快照；约束是额外内存尽量接近 0（很少可以接受）、硬盘占用不要大。
 - [ ] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税
 
 ## P3 — 窗口模式与 hint 四态
@@ -118,7 +119,6 @@
 - [ ] 独立固定 rail（不随页面重绘的单层 rail）— 早期设计要点（4–5px、1–2rem、悬停缩略图等）已被下方 2026-12-15 的 strip 配置/几何/触发区/副本同步取代；当前 rail 仍是每页注入并同步的副本（CEF Views 无 paint hook），真正独立于页面的单层 rail 需要自绘/OSR 表面，尚未做。
 - [x] 每页主色 + 悬停缩略图 — 2026-12-15：native-window 模式拿不到页面像素（158.0.7 的公共头里没有截图/位图 API），live 页颜色走 `colour.js` 的 `meta[name=theme-color]` + 背景亮度灰黑回退；调色板/缩略图走 OSR 采集写 `<data>/thumbs/<id>.webp|json`（`palette` 4×4 块直方图/背景簇/中性色过滤），rail 悬停 `/thumb` 取图、缺失 `/shot` kick 后台采集并重试；`stripGradient` 时 `/page_palette` 读 sidecar 画渐变。
 - [ ] `Alt+Shift` 的背景态四格（新标签/新窗口但不开在前台）
-- [~] 一个标签内多个 tile（分屏）— 见上方「标签内多分屏（tile）」条目（模型/接口已做，几何 blocked，ADR-0009）；不再重复列为未实现。
 - [x] swarm 模式：每页一窗 — `/window_open` / `open_window` 造独立 CEF 窗口（同一 browser 进程、同一 profile，页面一窗一块）；`Alt+s`/`Alt+o` 与外部 `skiffd window` 的默认行为按 2026-12-16 更新（外部打开现在优先进当前窗口新标签，只有 `Alt+s`/`Alt+o` 仍直接要 swarm）。CEF Views 自己造窗交给 niri 平铺，无需再绑 OS 句柄；`wm.rs` 的 WM 能力接口仍保留但当前未接线（workspace/列宽记账未做）。
 - [ ] 标签与 swarm 窗口互转：主窗口的标签可"弹"成 swarm 窗口，反之收回来（不是第三种模式）
 - [x] hint 的两种基本去向 — 2026-12-14（2026-12-15 键位更新）：`s`/`o` 在当前页跟随；`S`/`O` 本窗口新标签（页面发 `/tab_open`）；`Alt+s`/`Alt+o` 新开 swarm 窗口（`/window_open`）；`a`/`A` 是地址行的 `o`/`O` 别名。窗口只能由浏览器进程造。当前键表由 `crates/skiff-window/tests/keys.rs` 钉住（旧的「`s` 开第二窗」是键位前语义）。
