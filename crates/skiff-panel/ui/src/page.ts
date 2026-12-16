@@ -17,6 +17,10 @@ interface RowCtx {
 
 const PAGE_BATCH = 30;
 const STORE_KEY = "skiff.console.ui";
+const SCROLL_KEY = "skiff.console.page.scroll";
+// Survives the page view unmounting and remounting (app switches surfaces) and page reloads via
+// sessionStorage; a hidden CEF tab that resets its scroller to 0 must not erase the reader's place.
+let rememberedScroll: number | null = null;
 
 function stamp(ms: number): string {
   const d = new Date(ms);
@@ -61,6 +65,13 @@ export function mount(scope: Scope): View {
   let logEl: HTMLElement | null = null;
   let treeLimitTimer = 0;
   let disposals: (() => void)[] = [];
+  let userScrollAt = 0;
+  let activeEnsureTimer = 0;
+  let returnTimer = 0;
+  let initialScrollDone = false;
+  if (rememberedScroll == null) {
+    try { rememberedScroll = Number(sessionStorage.getItem(SCROLL_KEY)) || 0; } catch { rememberedScroll = 0; }
+  }
 
   const saveUi = () => {
     try {
@@ -120,15 +131,30 @@ export function mount(scope: Scope): View {
   rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
   const hdrRow = el("div", { class: "hdr-row filters" }, qInput, filts, rankCtl);
   const header = el("header", { class: "hdr" }, hdrRow);
+  const rememberScroll = () => {
+    const top = tree.scrollTop;
+    // While a CEF tab is hidden its renderer can be resized/re-laid out and report 0; that is not
+    // the reader coming back to the top.
+    if (top === 0 && (rememberedScroll || 0) > 0 &&
+        (document.hidden || Date.now() - userScrollAt > 2000) && top === tree.scrollTop) {
+      if (document.hidden || !document.hasFocus()) return;
+    }
+    rememberedScroll = top;
+    try { sessionStorage.setItem(SCROLL_KEY, String(top)); } catch { /* cache */ }
+  };
   const tree = el("main", {
     class: "tree",
     onScroll: () => {
+      rememberScroll();
       if (tree.scrollTop + tree.clientHeight + 240 >= tree.scrollHeight) {
         const total = flattenCount();
         if (limit < total) { limit += PAGE_BATCH; renderTree(); }
       }
     },
   });
+  for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+    tree.addEventListener(ev, () => { userScrollAt = Date.now(); }, { passive: true });
+  }
   const col = el("div", { class: "col" }, header, tree);
   col.style.setProperty("--indent", `${indent}em`);
   col.style.setProperty("--rowpad", `${rowPad}px`);
@@ -195,6 +221,10 @@ export function mount(scope: Scope): View {
       pages = Array.isArray(r?.pages) ? r.pages : [];
       hidden = r?.hidden ?? null;
       updateHeader(); renderTree();
+      if (!initialScrollDone) {
+        initialScrollDone = true;
+        window.setTimeout(() => { restoreScroll(rememberedScroll || 0); ensureActiveVisible(); }, 0);
+      }
     } catch (e) { console.warn(e); }
   };
   const loadWindows = async () => {
@@ -237,6 +267,9 @@ export function mount(scope: Scope): View {
   // ---- page tree ----
   const shownAt = (p: Page) => p.last_open || p.opened_at || 0;
   const hit = (p: Page) => {
+    // The current page is never filtered out of the index: it is the one row the reader may need to
+    // scroll back to (and the rule that keeps it in the list outranks a transient filter).
+    if (activeId != null && p.id === activeId) return true;
     if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id))) return false;
     if ((p.importance || 0) < thrImp || (p.urgency || 0) < thrUrg) return false;
     const text = qtext.trim().toLowerCase();
@@ -469,7 +502,7 @@ export function mount(scope: Scope): View {
   };
 
   const renderTree = () => {
-    const keepScroll = tree.scrollTop;
+    const keepScroll = tree.scrollTop || rememberedScroll || 0;
     lastTree = buildTree();
     const rows = flatten(lastTree, limit);
     for (const d of disposals) d();
@@ -492,6 +525,83 @@ export function mount(scope: Scope): View {
       }
     }
   };
+
+  const restoreScroll = (target: number) => {
+    if (!(target > 0) || tree.clientHeight === 0) return;
+    let guard = 0;
+    while (guard++ < 80 && limit < flattenCount() && tree.scrollHeight < target + tree.clientHeight) {
+      limit = Math.min(flattenCount(), limit + PAGE_BATCH);
+      renderTree();
+    }
+    tree.scrollTop = target;
+  };
+
+  // The index has to keep the current page in the list, and if its title is outside the tree's
+  // viewport, bring it in. The active row also survives filters and collapse: expand its ancestors,
+  // load the batch that contains it, and scroll the title just inside the edge.
+  const ensureActiveVisible = () => {
+    const id = activeId;
+    if (id == null || tree.clientHeight === 0) return;
+    let p = pages.find((x) => x.id === id);
+    if (!p) {
+      if (qrun) {
+        qrun = ""; qtext = ""; (qInput as HTMLInputElement).value = "";
+        void loadPages().then(() => { if (activeId === id) ensureActiveVisible(); });
+      }
+      return;
+    }
+    let expanded = false;
+    let cur: Page | undefined = p;
+    for (let guard = 0; guard < 100 && cur?.parent_id; guard++) {
+      if (collapsed.has(cur.parent_id)) { collapsed.delete(cur.parent_id); expanded = true; }
+      cur = pages.find((x) => x.id === cur!.parent_id);
+    }
+    if (expanded) { saveUi(); renderTree(); }
+    let link = tree.querySelector(`.node[data-page-id="${id}"] .link`) as HTMLElement | null;
+    if (!link) {
+      const full = flatten(buildTree(), Infinity);
+      const idx = full.findIndex((n) => n.p.id === id);
+      if (idx < 0) return;
+      if (idx >= limit) { limit = idx + 1; renderTree(); }
+      link = tree.querySelector(`.node[data-page-id="${id}"] .link`) as HTMLElement | null;
+    }
+    if (!link) return;
+    const tr = tree.getBoundingClientRect();
+    const rr = link.getBoundingClientRect();
+    const pad = 8;
+    if (rr.top < tr.top + pad || rr.bottom > tr.bottom - pad) {
+      const delta = rr.top < tr.top + pad
+        ? rr.top - (tr.top + pad)
+        : rr.bottom - (tr.bottom - pad);
+      tree.scrollTop = Math.max(0, tree.scrollTop + delta);
+      rememberedScroll = tree.scrollTop;
+      try { sessionStorage.setItem(SCROLL_KEY, String(rememberedScroll)); } catch { /* cache */ }
+    }
+  };
+  const scheduleActiveVisible = () => {
+    if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
+    activeEnsureTimer = window.setTimeout(() => {
+      activeEnsureTimer = 0;
+      if (document.visibilityState === "hidden") return;
+      ensureActiveVisible();
+    }, 0);
+  };
+  const onReturn = () => {
+    if (returnTimer) clearTimeout(returnTimer);
+    returnTimer = window.setTimeout(() => {
+      returnTimer = 0;
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - userScrollAt > 200) restoreScroll(rememberedScroll || 0);
+      ensureActiveVisible();
+    }, 0);
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") onReturn();
+  };
+  window.addEventListener("focus", onReturn);
+  window.addEventListener("pageshow", onReturn);
+  window.addEventListener("skiff-console-shown", onReturn);
+  document.addEventListener("visibilitychange", onVisibility);
 
   const updateHeader = () => {
     for (const [key, elSort] of sortBtns.map((s, i) => [s.key, sortEls[i]] as const)) {
@@ -540,12 +650,23 @@ export function mount(scope: Scope): View {
   };
   const fullPath = (v: any) => v === true || (typeof v === "string" && v.toLowerCase() === "full");
 
+  let prevActiveId: number | null = activeId;
   createEffect(() => {
     const id = activePage[0]();
-    activeId = id || null;
-    for (const node of tree.querySelectorAll(".node")) {
-      const rowId = Number((node as HTMLElement).dataset.pageId || 0);
-      node.classList.toggle("on", activeId === rowId);
+    const next = id || null;
+    const changed = next !== prevActiveId;
+    prevActiveId = next;
+    activeId = next;
+    // A changed active row may need to appear despite a filter or a collapsed parent; the row
+    // classes follow the signal, while membership follows a re-render that keeps the scroll place.
+    if (changed && pages.length) {
+      renderTree();
+      scheduleActiveVisible();
+    } else {
+      for (const node of tree.querySelectorAll(".node")) {
+        const rowId = Number((node as HTMLElement).dataset.pageId || 0);
+        node.classList.toggle("on", activeId === rowId);
+      }
     }
   });
 
@@ -562,6 +683,12 @@ export function mount(scope: Scope): View {
       hideLog(); hideShot();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
       if (windowTimer) clearTimeout(windowTimer);
+      if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
+      if (returnTimer) clearTimeout(returnTimer);
+      window.removeEventListener("focus", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("skiff-console-shown", onReturn);
+      document.removeEventListener("visibilitychange", onVisibility);
       for (const d of disposals) d();
       disposals = [];
       filterPicker?.close();
