@@ -2104,6 +2104,18 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     Some(gone)
 }
 
+/// Bring `strip`'s console/index tab forward. False when this strip has no console (a swarm window).
+fn show_console_tab(strip: &Rc<Strip>) -> bool {
+    let pos = {
+        let tabs = strip.tabs.borrow();
+        tabs.iter().position(|tab| tab.url().starts_with(CONSOLE))
+    };
+    let Some(index) = pos else { return false };
+    strip.show(index);
+    strip.publish();
+    true
+}
+
 // Open the swarm window a page is being moved to, deferred because a window cannot be created from
 // inside the old browser's DoClose callback.
 wrap_task! {
@@ -2216,6 +2228,28 @@ wrap_life_span_handler! {
                                 body.insert("mark_read".into(), json!(!unread));
                             }
                         });
+                        if unread {
+                            // Capital Z is "close this page and go back to the index": show this
+                            // window's console, or for a closing swarm window raise the console of
+                            // another window when one exists.
+                            if !show_console_tab(&strip) {
+                                let strips = STRIPS.with(|s| s.borrow().clone());
+                                for other in strips {
+                                    if Rc::ptr_eq(&other, &strip) {
+                                        continue;
+                                    }
+                                    if show_console_tab(&other) {
+                                        if let Some(window) =
+                                            other.window.borrow().as_ref().map(retain)
+                                        {
+                                            window.bring_to_top();
+                                            window.activate();
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
