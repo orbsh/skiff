@@ -2450,6 +2450,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
                     let id = pane.browser().map(|b| b.identifier()).unwrap_or(-1);
                     json!({
                         "index": pane_index,
+                        "page_id": pane.page_id.get(),
                         "title": pane.title.borrow().clone(),
                         "colour": colour_of(id),
                         "active": index == active && pane_index == tab.focused.get(),
@@ -2470,6 +2471,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
                 .unwrap_or((Value::Null, Value::Null));
             json!({
                 "index": index,
+                "page_id": tab.pane().page_id.get(),
                 "title": tab.pane().title.borrow().clone(),
                 "colour": colour,
                 "active": index == active,
@@ -2488,6 +2490,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
             ("stripInset", "inset"),
             ("stripLength", "length"),
             ("stripCorner", "corner"),
+            ("stripGradient", "gradient"),
         ] {
             if let Some(value) = keys.and_then(|k| k.get(key)) {
                 if !value.is_null() {

@@ -191,6 +191,10 @@ impl Verbs {
             "/reopen" => self.reopen(req),
             // Hover fallback: make the page's thumbnail once and answer it inline.
             "/shot" => self.shot(req),
+            // Read-only derived-artifact lookups for the rail: the sidecar palette and the thumbnail
+            // if it has already been captured. Neither starts a render.
+            "/page_palette" => self.page_palette(req),
+            "/thumb" => self.thumb(req),
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
             // What a browser process comes up with when nobody names a page: the pages the last session
@@ -1367,6 +1371,46 @@ impl Verbs {
         Ok(json!({
             "data": format!("data:image/webp;base64,{}", base64(&bytes)),
         }))
+    }
+
+    /// The palette sidecar beside the thumbnail (`<data>/thumbs/<id>.json`), if one exists.
+    fn page_palette(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let path = self
+            .data_dir
+            .join("thumbs")
+            .join(format!("{page_id}.json"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Ok(json!({ "ok": true, "page_id": page_id, "colors": [] }));
+        };
+        let sidecar: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok(json!({
+            "ok": true,
+            "page_id": page_id,
+            "background": sidecar.get("background").cloned().unwrap_or(Value::Null),
+            "colors": sidecar.get("colors").cloned().unwrap_or_else(|| json!([])),
+        }))
+    }
+
+    /// The thumbnail that is already on disk, as a data URL. Missing means empty — a hover must not
+    /// start a render by itself; `/shot` is the verb that does.
+    fn thumb(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let path = self
+            .data_dir
+            .join("thumbs")
+            .join(format!("{page_id}.webp"));
+        let data = match std::fs::read(&path) {
+            Ok(bytes) => format!("data:image/webp;base64,{}", base64(&bytes)),
+            Err(_) => String::new(),
+        };
+        Ok(json!({ "ok": true, "page_id": page_id, "data": data }))
     }
 
     /// The row the two verbs route on: its url, its target, whether it is closed.

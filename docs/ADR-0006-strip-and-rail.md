@@ -178,8 +178,14 @@ Two honest paths, and they are not equivalent:
    cluster) and the thumbnail from real pixels. Exact by construction, and it means drawing the window
    ourselves — the whole reason this project exists, but a large change.
 
-The first is implemented; the second stays on the table. Nothing in the rail's layout depends on which
-one supplies the colour.
+In the current code a live tab's solid colour comes from `colour.js` (meta/contrast fallback), while
+windowless capture supplies the derived artifacts under `<data>/thumbs/`: `<id>.webp` for the hover
+preview and `<id>.json` for the palette. `/thumb {page_id}` reads the webp if present (missing means
+empty; `/shot` is the verb that renders once on demand), and `/page_palette {page_id}` reads the sidecar
+for `strip { gradient true }`, which paints each chip as a share-weighted `linear-gradient` and falls
+back to the reported colour when no palette exists. Hovering a chip (or a pane part) shows the title and
+preview to the right of the gutter; the preview layer is page chrome like the rail, fixed and
+pointer-events:none.
 
 ### One command line, many commands
 

@@ -19,9 +19,10 @@
 // monitor's DPI, which is not a thing a browser should ask. So nothing here divides anything.
 //
 // A page's own surfaces (`__skiff_sections`, written by the console) colour the inside of its chip; they
-// never split it into several chips. Hovering a chip names it. A thumbnail belongs to the *window* (in
-// tiled mode, hovering shows the whole window with the title of the tile under the cursor), so it is not
-// drawn here.
+// never split it into several chips. Hovering a chip shows its title and, when the page has a captured
+// thumbnail or one can be rendered, a small preview to the right of the gutter. With
+// `strip { gradient true }` a chip is painted from the page's captured palette sidecar instead of one
+// solid colour; the palette is optional and absent until a capture has run.
 (() => {
   if (window.__skiff_rail) return
 
@@ -29,7 +30,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 0, length: 120, corner: false }
+  const cfg = { width: 4, inset: 0, length: 120, corner: false, gradient: false }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -45,6 +46,15 @@
   const css = (n) => n
 
   const pending = new Map()
+  // Palette sidecars (`/page_palette`) and hover thumbnails (`/thumb`, falling back to `/shot`) are
+  // looked up by page id, lazily and only when the reader's config asks for a gradient / hovers a
+  // chip. The page-free rail still works with no sidecar: the chip keeps its solid colour.
+  const palettes = new Map()
+  const palettesAt = new Map()
+  const palettePending = new Set()
+  const thumbCache = new Map()
+  const thumbPending = new Map()
+  let lastTabs = []
   // Answers arrive through the channel's registry (see ipc.rs): the console parks promises of its own
   // and so does the rail, and neither owns the channel — nor its id counter. A consumer that counted
   // from 1 of its own settled the console's `/ctx_pages` with this one's `/rail_state`.
@@ -135,6 +145,7 @@
         // A tiled tab is one group: N panes share its chip, and count as N pages of rail space.
         chips.push({
           index: tab.index,
+          page_id: tab.page_id || 0,
           pane: null,
           title: tab.title || '',
           colour: tab.colour || FALLBACK,
@@ -145,6 +156,7 @@
           kind: 'panes',
           parts: panes.map((pane) => ({
             name: pane.title || '',
+            page_id: pane.page_id || 0,
             title: pane.title || '',
             colour: pane.colour || FALLBACK,
             active: !!pane.active,
@@ -158,6 +170,7 @@
         // The console is the tab-like group: its surfaces are its pages.
         chips.push({
           index: tab.index,
+          page_id: tab.page_id || 0,
           pane: null,
           title: tab.title || '',
           colour: tab.colour || FALLBACK,
@@ -172,6 +185,7 @@
       }
       chips.push({
         index: tab.index,
+        page_id: tab.page_id || 0,
         pane: null,
         title: tab.title || '',
         colour: tab.colour || FALLBACK,
@@ -199,6 +213,125 @@
       .join('|')
   }
 
+  // A palette is [{hex, share}]. The gradient follows the share order, each colour taking its slice
+  // of the chip; one colour stays solid, an absent palette keeps the page's own reported colour.
+  function paintColour(el, colour, pageId) {
+    const colours = cfg.gradient && pageId ? palettes.get(pageId) : null
+    if (!colours || colours.length < 1) {
+      el.style.background = colour || FALLBACK
+      return
+    }
+    if (colours.length === 1) {
+      el.style.background = colours[0].hex || colour || FALLBACK
+      return
+    }
+    const total = colours.reduce((sum, c) => sum + (Number(c.share) || 0), 0) || 1
+    let at = 0
+    const stops = colours.map((c) => {
+      const start = (at / total) * 100
+      at += Number(c.share) || 0
+      const end = (at / total) * 100
+      return `${c.hex} ${start.toFixed(1)}% ${end.toFixed(1)}%`
+    })
+    el.style.background = `linear-gradient(to bottom, ${stops.join(', ')})`
+  }
+
+  function ensurePalette(pageId) {
+    if (!cfg.gradient || !pageId) return
+    const last = palettesAt.get(pageId) || 0
+    const cached = palettes.get(pageId)
+    if (cached && (cached.length > 0 || Date.now() - last < 15000)) return
+    if (palettePending.has(pageId)) return
+    palettePending.add(pageId)
+    ask({ verb: '/page_palette', page_id: pageId }).then((answer) => {
+      palettePending.delete(pageId)
+      const colours = answer && answer.ok && Array.isArray(answer.colors) ? answer.colors : []
+      palettes.set(pageId, colours)
+      palettesAt.set(pageId, Date.now())
+      if (cfg.gradient && lastTabs.length) paint(lastTabs)
+    })
+  }
+
+  // Hover thumbnail: a fixed layer to the right of the gutter, pointer-events none. It asks `/thumb`
+  // first (an already captured file); only if that is empty does it ask `/shot`, which may render the
+  // page once in the browser process — no visible window, the same session as the tabs.
+  const thumbHost = document.createElement('div')
+  thumbHost.id = '__skiff_rail_thumb'
+  thumbHost.style.cssText =
+    'position:fixed;z-index:2147483647;display:none;pointer-events:none;width:180px;' +
+    'background:rgba(20,20,20,0.88);color:#f2f2f2;border-radius:6px;overflow:hidden;' +
+    'box-shadow:0 6px 24px rgba(0,0,0,0.35);font:12px/1.3 sans-serif'
+  const thumbImg = document.createElement('img')
+  thumbImg.style.cssText = 'display:none;width:100%;height:auto;block-size:auto'
+  const thumbCap = document.createElement('div')
+  thumbCap.style.cssText = 'padding:4px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+  thumbHost.append(thumbImg, thumbCap)
+  let thumbSeq = 0
+  let thumbAnchor = null
+  function placeThumb() {
+    if (!thumbAnchor) return
+    const r = thumbAnchor.getBoundingClientRect()
+    const w = thumbHost.offsetWidth || 180
+    const h = thumbHost.offsetHeight || 0
+    thumbHost.style.left = css(cfg.inset) + css(cfg.width) + 10 + 'px'
+    thumbHost.style.top = Math.max(6, Math.min(r.top + r.height / 2 - h / 2, window.innerHeight - h - 6)) + 'px'
+    void w
+  }
+  function loadThumb(pageId) {
+    if (thumbCache.has(pageId)) return Promise.resolve(thumbCache.get(pageId))
+    if (thumbPending.has(pageId)) return thumbPending.get(pageId)
+    const p = ask({ verb: '/thumb', page_id: pageId })
+      .then((answer) => {
+        let data = (answer && answer.ok && answer.data) || ''
+        if (!data) {
+          return ask({ verb: '/shot', page_id: pageId }).then((shot) => (shot && shot.ok && shot.data) || '')
+        }
+        return data
+      })
+      .catch(() => '')
+      .then((data) => {
+        thumbPending.delete(pageId)
+        thumbCache.set(pageId, data || '')
+        return data || ''
+      })
+    thumbPending.set(pageId, p)
+    return p
+  }
+  function showThumb(pageId, title, anchor) {
+    if (!pageId) {
+      hideThumb()
+      return
+    }
+    thumbAnchor = anchor
+    const seq = ++thumbSeq
+    thumbHost.style.display = 'block'
+    thumbCap.textContent = title || ''
+    const cached = thumbCache.get(pageId)
+    if (cached) {
+      thumbImg.src = cached
+      thumbImg.style.display = 'block'
+    } else {
+      thumbImg.style.display = 'none'
+      thumbImg.removeAttribute('src')
+    }
+    placeThumb()
+    if (cached === undefined) {
+      loadThumb(pageId).then((data) => {
+        if (seq !== thumbSeq || !thumbAnchor) return
+        if (data) {
+          thumbImg.src = data
+          thumbImg.style.display = 'block'
+        }
+        placeThumb()
+      })
+    }
+  }
+  function hideThumb() {
+    thumbSeq++
+    thumbAnchor = null
+    thumbHost.style.display = 'none'
+  }
+
   function buildNode(chip) {
     const node = { chip, row: null, el: null, subs: [], strengths: [] }
     const row = document.createElement('div')
@@ -210,9 +343,12 @@
     node.el = el
     row.addEventListener('mouseenter', () => {
       el.style.opacity = '1'
+      const cur = node.chip
+      if (cur && cur.page_id) showThumb(cur.page_id, cur.title, row)
     })
     row.addEventListener('mouseleave', () => {
       el.style.opacity = node.chip && node.chip.active ? '1' : '0.5'
+      hideThumb()
     })
     row.addEventListener('mousedown', (event) => {
       event.preventDefault()
@@ -233,9 +369,13 @@
         sub.className = '__skiff_chip_part'
         sub.addEventListener('mouseenter', () => {
           sub.style.opacity = '1'
+          const cur = node.chip
+          const part = cur && (cur.parts || [])[j]
+          if (part && part.page_id) showThumb(part.page_id, part.title || part.name || '', sub)
         })
         sub.addEventListener('mouseleave', () => {
           sub.style.opacity = String(node.strengths[j] ?? 1)
+          hideThumb()
         })
         sub.addEventListener('mousedown', (event) => {
           event.preventDefault()
@@ -263,6 +403,10 @@
     node.chip = chip
     const row = node.row
     const el = node.el
+    if (cfg.gradient) {
+      ensurePalette(chip.page_id)
+      ;(chip.parts || []).forEach((part) => ensurePalette(part.page_id))
+    }
     row.title = chip.title
     row.style.cssText =
       `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
@@ -273,7 +417,7 @@
     el.style.boxSizing = 'border-box'
     el.style.width = css(cfg.width) + 'px'
     el.style.height = height + 'px'
-    el.style.background = chip.colour
+    paintColour(el, chip.colour, chip.page_id)
     el.style.opacity = String(chip.active || row.matches(':hover') ? 1 : 0.5)
     el.style.borderRadius = radius()
     el.style.transition = 'opacity 120ms ease'
@@ -287,7 +431,7 @@
         node.strengths[j] = strength
         sub.style.flex = '1 1 0'
         sub.style.minHeight = '0'
-        sub.style.background = part.colour || FALLBACK
+        paintColour(sub, part.colour || FALLBACK, part.page_id)
         sub.style.opacity = String(sub.matches(':hover') ? 1 : strength)
         sub.style.transition = 'opacity 120ms ease'
         sub.title = chip.kind === 'panes' ? String(part.title || '') : String(part.name).toLowerCase()
@@ -331,7 +475,8 @@
     const state = await ask({ verb: '/rail_state' })
     if (!state || !state.ok) return
     if (state.geometry) Object.assign(cfg, state.geometry)
-    paint(state.tabs || [])
+    lastTabs = state.tabs || []
+    paint(lastTabs)
   }
 
   // The browser process pokes the active page; the slow timer is a floor, not the mechanism.
@@ -340,6 +485,7 @@
 
   const mount = () => {
     document.documentElement.appendChild(host)
+    ;(document.body || document.documentElement).appendChild(thumbHost)
     refresh()
     setInterval(refresh, 5000)
   }

@@ -35,6 +35,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("inset", "stripInset"),
             ("length", "stripLength"),
             ("corner", "stripCorner"),
+            ("gradient", "stripGradient"),
         ],
     ),
     (
@@ -193,6 +194,7 @@ const BOOL_KEYS: &[&str] = &[
     "thumbnails",
     "hintTextUpper",
     "stripCorner",
+    "stripGradient",
     "statusActions",
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
@@ -312,6 +314,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "stripCorner",
         "round the indicator chips' ends (default square); a one-line scrollbar has no cap",
+    ),
+    (
+        "stripGradient",
+        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off)",
     ),
 ];
 
