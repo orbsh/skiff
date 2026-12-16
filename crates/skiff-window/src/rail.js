@@ -284,14 +284,24 @@
       .then((answer) => {
         let data = (answer && answer.ok && answer.data) || ''
         if (!data) {
-          return ask({ verb: '/shot', page_id: pageId }).then((shot) => (shot && shot.ok && shot.data) || '')
+          // `/shot` no longer renders under the daemon's lock: it kicks a background capture and
+          // answers not-ready. Ask again once shortly after the capture can have written the file.
+          return ask({ verb: '/shot', page_id: pageId })
+            .then((shot) => (shot && shot.ok && shot.data) || '')
+            .then((shotData) => {
+              if (shotData) return shotData
+              return new Promise((resolve) => setTimeout(() => resolve(), 1200)).then(() =>
+                ask({ verb: '/thumb', page_id: pageId }).then((again) => (again && again.ok && again.data) || '')
+              )
+            })
         }
         return data
       })
       .catch(() => '')
       .then((data) => {
         thumbPending.delete(pageId)
-        thumbCache.set(pageId, data || '')
+        // Never cache an empty answer: it is "not captured yet", not a property of the page.
+        if (data) thumbCache.set(pageId, data)
         return data || ''
       })
     thumbPending.set(pageId, p)

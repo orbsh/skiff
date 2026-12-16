@@ -1234,7 +1234,7 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
-        self.kick_capture(page_id, &row.url);
+        self.kick_capture(page_id, &row.url, false);
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1279,7 +1279,7 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
-        self.kick_capture(page_id, &row.url);
+        self.kick_capture(page_id, &row.url, false);
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1330,7 +1330,7 @@ impl Verbs {
     /// The picture is needed for the hover preview and its `<page id>.json` for the rail's colour;
     /// doing it on the row's activation (and on save, and via `/shot` on hover) keeps a new page's
     /// appearance from starting a headless process by itself.
-    fn kick_capture(&self, page_id: u64, url: &str) {
+    fn kick_capture(&self, page_id: u64, url: &str, fill_title: bool) {
         let dir = self.data_dir.join("thumbs");
         let out = dir.join(format!("{page_id}.webp"));
         let hist = out.with_extension("json");
@@ -1347,12 +1347,33 @@ impl Verbs {
         let data_dir = self.data_dir.clone();
         let url = url.to_string();
         let control = self.control_socket();
+        let config = self.config.clone();
         std::thread::spawn(move || {
             let dir = data_dir.join("thumbs");
             let _ = std::fs::create_dir_all(&dir);
             let out = dir.join(format!("{page_id}.webp"));
-            if let Err(why) = crate::save::capture(&url, &out, control.as_deref()) {
-                eprintln!("skiffd: thumbnail not taken: {why}");
+            match crate::save::capture(&url, &out, control.as_deref()) {
+                Ok(got) => {
+                    if fill_title
+                        && let Some(title) = got
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|title| !title.is_empty())
+                        && let Ok(socket) = crate::client::socket_path(&config, None)
+                    {
+                        let request = json!({
+                            "verb": "/page_title",
+                            "page_id": page_id,
+                            "title": title,
+                        })
+                        .to_string();
+                        if let Err(why) = crate::client::call(&socket, &request) {
+                            eprintln!("skiffd: thumbnail title not stored: {why}");
+                        }
+                    }
+                }
+                Err(why) => eprintln!("skiffd: thumbnail not taken: {why}"),
             }
             if let Ok(mut running) = capturing.lock() {
                 running.remove(&page_id);
@@ -1372,7 +1393,10 @@ impl Verbs {
         let out = dir.join(format!("{page_id}.webp"));
         let hist = out.with_extension("json");
         if !out.exists() || !hist.exists() {
-            crate::save::capture(&row.url, &out, self.control_socket().as_deref())?;
+            // Never render while holding the dispatcher lock: that lock is the one every other
+            // window reports through, and a 15 s capture under it freezes the reader's windows.
+            self.kick_capture(page_id, &row.url, false);
+            return Err("thumbnail not ready".into());
         }
         let bytes = std::fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         Ok(json!({
@@ -1545,7 +1569,22 @@ impl Verbs {
         let ctx = request.get("ctx").and_then(Value::as_str);
         let data_dir = self.data_dir.clone();
         let control = self.control_socket();
-        crate::save::save(&mut self.store, &data_dir, url, title, no_thumb, ctx, control.as_deref())
+        // File the row now (no capture under the dispatcher lock), then let the capture thread
+        // fill the thumbnail/palette. The caller gets the row id immediately.
+        let answer = crate::save::save(&mut self.store, &data_dir, url, title, true, ctx, control.as_deref())?;
+        if !no_thumb {
+            if let Some(page_id) = answer.get("page_id").and_then(Value::as_u64) {
+                let url = answer.get("url").and_then(Value::as_str).unwrap_or(url);
+                let fill_title = answer
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty();
+                self.kick_capture(page_id, url, fill_title);
+            }
+        }
+        Ok(answer)
     }
 
     /// The extraction rules for `url`: defaults, the config file, then the store's rows (see

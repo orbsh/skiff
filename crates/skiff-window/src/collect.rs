@@ -17,6 +17,7 @@
 //! or not, so markdown extraction does not pay for a second render.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use cef::*;
@@ -24,17 +25,22 @@ use cef::*;
 /// What the collector was asked to do, and what it has so far. All of it is UI-thread state: every
 /// callback below runs on CEF's UI thread, which is also the thread that entered the message loop.
 struct Job {
+    /// Identifies this job against a delayed teardown from an earlier one.
+    seq: u64,
     url: String,
     out: std::path::PathBuf,
     size: (i32, i32),
     /// Keep the page's chrome (hints, rail, scrollbar) — a preview of what a tab would draw.
     scripts: bool,
     browser: Option<Browser>,
+    browser_id: Option<i32>,
     title: String,
     /// The last composited frame, RGBA, `size.0 * size.1 * 4` bytes.
     frame: Vec<u8>,
-    /// Load finished, so the frame is the finished page rather than a half-painted one.
-    loaded: bool,
+    /// The frame has been handed to an encoder thread; no more frames are copied.
+    finalizing: bool,
+    /// Empty-frame settle retries, so a slow first paint is not reported as "never painted".
+    retries: u8,
     /// Printed once, at the end.
     done: bool,
     /// A browser-process capture: the answer goes back over this channel on close and the message
@@ -46,6 +52,11 @@ thread_local! {
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 
+/// True in the long-lived browser process, where closing a collector browser must not end the
+/// message loop; false in a standalone `skiffd collect`, whose loop ends with its one browser.
+static EMBEDDED: AtomicBool = AtomicBool::new(false);
+static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
 /// Ask for one off-screen render. Returns once the page has been captured (or failed), with the JSON
 /// line the CLI prints.
 pub fn run(
@@ -55,16 +66,20 @@ pub fn run(
     scripts: bool,
 ) -> Result<String, String> {
     let size = (1280, 900);
+    EMBEDDED.store(false, Ordering::Relaxed);
     JOB.with(|slot| {
         *slot.borrow_mut() = Some(Job {
+            seq: NEXT_JOB.fetch_add(1, Ordering::Relaxed),
             url: url.to_string(),
             out: out.to_path_buf(),
             size,
             scripts,
             browser: None,
+            browser_id: None,
             title: String::new(),
             frame: Vec::new(),
-            loaded: false,
+            finalizing: false,
+            retries: 0,
             done: false,
             reply: None,
         });
@@ -95,6 +110,7 @@ pub fn start() -> bool {
 /// asking the browser process to run a hidden windowless browser is the only way a saved link or a
 /// hover thumbnail sees the cookies the reader already signed in with.
 pub fn embedded(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
+    EMBEDDED.store(true, Ordering::Relaxed);
     let (reply, answer) = std::sync::mpsc::channel();
     let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
@@ -120,14 +136,17 @@ wrap_task! {
             }
             JOB.with(|slot| {
                 *slot.borrow_mut() = Some(Job {
+                    seq: NEXT_JOB.fetch_add(1, Ordering::Relaxed),
                     url: self.url.clone(),
                     out: self.out.clone(),
                     size: (1280, 900),
                     scripts: self.scripts,
                     browser: None,
+                    browser_id: None,
                     title: String::new(),
                     frame: Vec::new(),
-                    loaded: false,
+                    finalizing: false,
+                    retries: 0,
                     done: false,
                     reply: Some(self.reply.clone()),
                 });
@@ -211,29 +230,56 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            finish(capture());
+            // Take the last composited frame and encode it off the UI thread. Encoding a 1280x900
+            // frame (histogram + WebP) is real work; the windows must not wait for it.
+            let mut retry = false;
+            let work = JOB.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let job = slot.as_mut()?;
+                if job.done || job.finalizing {
+                    return None;
+                }
+                if job.frame.is_empty() && job.retries < 3 {
+                    job.retries += 1;
+                    retry = true;
+                    return None;
+                }
+                job.finalizing = true;
+                let frame = std::mem::take(&mut job.frame);
+                Some((job.out.clone(), job.size, job.title.clone(), frame))
+            });
+            if retry {
+                let mut again = Settle::new();
+                post_delayed_task(ThreadId::UI, Some(&mut again), 500);
+                return;
+            }
+            if let Some((out, size, title, frame)) = work {
+                std::thread::spawn(move || {
+                    let (ok, text) = match encode_capture(&out, size, &title, &frame) {
+                        Ok(text) => (true, text),
+                        Err(err) => (false, err),
+                    };
+                    let mut done = Captured::new(ok, text);
+                    post_delayed_task(ThreadId::UI, Some(&mut done), 0);
+                });
+            }
         }
     }
 }
 
-/// Read the last frame, write the PNG, compute the colour, and end the job.
-fn capture() -> Result<String, String> {
-    let (out, size, title, frame) = JOB.with(|slot| {
-        let job = slot.borrow();
-        let job = job.as_ref().ok_or("no job")?;
-        Ok::<_, String>((
-            job.out.clone(),
-            job.size,
-            job.title.clone(),
-            job.frame.clone(),
-        ))
-    })?;
+/// Encode one already-read frame: palette histogram and WebP off the UI thread.
+fn encode_capture(
+    out: &std::path::Path,
+    size: (i32, i32),
+    title: &str,
+    frame: &[u8],
+) -> Result<String, String> {
     if frame.is_empty() {
         return Err("the page never painted".to_string());
     }
-    let pal = palette(&frame, size.0 as usize, size.1 as usize);
+    let pal = palette(frame, size.0 as usize, size.1 as usize);
     let colour = pal.colours.first().map(|(hex, _)| hex.clone()).unwrap_or_default();
-    write_webp(&out, size.0, size.1, &frame)?;
+    write_webp(out, size.0, size.1, frame)?;
     let hist = out.with_extension("json");
     write_palette(&hist, &pal)?;
     Ok(serde_json::json!({
@@ -247,6 +293,24 @@ fn capture() -> Result<String, String> {
         "bytes": frame.len(),
     })
     .to_string())
+}
+
+wrap_task! {
+    struct Captured {
+        ok: bool,
+        text: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let answer = if self.ok {
+                Ok(self.text.clone())
+            } else {
+                Err(self.text.clone())
+            };
+            finish(answer);
+        }
+    }
 }
 
 /// The page's colour palette, from its own pixels.
@@ -456,6 +520,7 @@ fn finish(answer: Result<String, String>) {
 
 /// The teardown itself: close the browser, or end the loop when there is nothing to close.
 fn end_now() {
+    let seq = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.seq).unwrap_or(0));
     let browser = JOB.with(|slot| {
         slot.borrow_mut()
             .as_mut()
@@ -466,9 +531,36 @@ fn end_now() {
             if let Some(host) = browser.host() {
                 host.close_browser(1);
             }
+            // `on_before_close` is what normally clears the job. A windowless browser whose close
+            // never reports back must not leave `JOB` occupied for ever — then every later capture
+            // answers "already capturing" and the page keeps no thumbnail at all.
+            let mut force = ForceEnd::new(seq);
+            post_delayed_task(ThreadId::UI, Some(&mut force), 1_500);
         }
         None => {
             if JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| job.reply.is_some())) {
+                close_embedded();
+            } else {
+                quit_message_loop();
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct ForceEnd {
+        seq: u64,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let same = JOB.with(|slot| {
+                slot.borrow().as_ref().is_some_and(|job| job.seq == self.seq && job.done)
+            });
+            if !same {
+                return;
+            }
+            if EMBEDDED.load(Ordering::Relaxed) {
                 close_embedded();
             } else {
                 quit_message_loop();
@@ -532,7 +624,10 @@ wrap_render_handler! {
             let pixels = unsafe { std::slice::from_raw_parts(buffer, len) };
             JOB.with(|slot| {
                 if let Some(job) = slot.borrow_mut().as_mut() {
-                    // CEF's byte order is BGRA; the PNG wants RGBA.
+                    if job.done || job.finalizing {
+                        return;
+                    }
+                    // CEF's byte order is BGRA; the encoder wants RGBA.
                     job.frame.clear();
                     job.frame.reserve(len);
                     for px in pixels.chunks_exact(4) {
@@ -558,11 +653,6 @@ wrap_load_handler! {
             if frame.map(|f| f.is_main()) != Some(1) {
                 return;
             }
-            JOB.with(|slot| {
-                if let Some(job) = slot.borrow_mut().as_mut() {
-                    job.loaded = true;
-                }
-            });
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
             // thumbnail 600ms late.
@@ -615,20 +705,30 @@ wrap_life_span_handler! {
                 host.was_resized();
             }
             let id = crate::app::retain_browser(&browser);
+            let browser_id = Some(browser.identifier());
             JOB.with(|slot| {
                 if let Some(job) = slot.borrow_mut().as_mut() {
                     job.browser = id;
+                    job.browser_id = browser_id;
                 }
             });
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
             // The collector has nothing left to do once its only browser is gone. A standalone run
             // ends its process here; an embedded capture answers its control request and stays alive.
-            if JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| job.reply.is_some())) {
-                close_embedded();
-            } else {
+            if !EMBEDDED.load(Ordering::Relaxed) {
                 quit_message_loop();
+                return;
+            }
+            let id = browser.map(|b| b.identifier());
+            let ours = JOB.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|job| job.browser_id.is_some() && job.browser_id == id)
+            });
+            if ours {
+                close_embedded();
             }
         }
     }
