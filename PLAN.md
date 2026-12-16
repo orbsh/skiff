@@ -20,7 +20,8 @@
 - [x] 单实例锁：`flock <data>/skiffd.lock`，先抢锁再绑 socket。实测第二个 `skiffd run` → `another daemon is already running`，退出码 1；第一个的 `status` 正常
 - [x] 复制 `control.rs` 的动词面与召回索引 — 2026-12-14/15：读写动词已按 CEF 窗口模型接进 `skiffd::verbs`（见 P2 写面、页面写面、窗口盘点各条）；instance/target 由窗口模型取代
 - [x] 砍掉（复制时确认没有一起进来）— 仓里只有 `skiff-{d,panel,store,window}` + `tag-forest`，没有 `spawn.rs`/`cdp/`/`frontend/`/`extensions/adblock/`
-- [ ] `skiff` CLI：`open`、`ui`、`ctx`、`tag`、`adblock`、`export`/`import` 先接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）；现在只有 `call`/`window`/`save`/`collect`/`md`/`check`/`run`
+- [x] `skiffd export` / `import` + daemon `/export` `/import` — 2026-12-16：把 mudra 的 history NDJSON 交换格式（`crates/skiffd/src/interchange.rs`，RFC3339 UTC + max-fold `history_absorb`，坏行计数）接到新 daemon：`/export {path?}` 写 `<data>/history.ndjson`（默认，路径相对 `$HOME`，临时文件+rename），`/import {path?}` 幂等折叠，答案带 `rows/created/updated/invalid`；CLI 有守护进程时走 socket，无守护进程时离线开 store（与 `save` 同形）。实测临时 `SKIFF_HOME`：空库 export rows=0，import 探针文件 created=1，再 export 往返字节保住 url/title/visits/last_visit；`cargo test -p skiffd --features window interchange` 6/6（含幂等/fold 与坏行/未知字段用例）。
+- [ ] `skiff` CLI 其余命令：`open`、`ui`、`ctx`、`tag`、`adblock` 接到新 daemon 上（unix socket 或本地 HTTP，二选一，见 ADR-0002）；现在有 `call`/`window`/`save`/`collect`/`md`/`export`/`import`/`check`/`run`
 
 ## P2 — CEF 底座（窗口 / 键 / 错误页，最小可用）
 

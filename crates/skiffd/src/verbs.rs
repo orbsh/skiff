@@ -218,6 +218,8 @@ impl Verbs {
             "/extract_for" => self.extract_for(req),
             // File a link without opening it: a row now, a picture from a child process.
             "/collect" => self.collect_link(req),
+            "/export" => self.export_history(req),
+            "/import" => self.import_history(req),
             "/setting_ls" => self.setting_ls(),
             // What the browser process reports about the pages it is showing. These travel on the same
             // channel as the console's verbs because the browser is one of this store's writers: a page
@@ -1559,6 +1561,31 @@ impl Verbs {
     /// This is mudra's `collect`, and it is the flow that makes a browser a place links live rather than a
     /// place they get read. The row is written before anything is rendered, so a slow page still means a
     /// saved link.
+    /// Write the history table as the NDJSON interchange file.
+    fn export_history(&mut self, request: &Value) -> Result<Value, String> {
+        let arg = request.get("path").and_then(Value::as_str).unwrap_or_default();
+        let path = crate::interchange::resolve_path(arg, &self.data_dir)?;
+        let rows = crate::interchange::export(&self.store, &path)?;
+        Ok(json!({
+            "path": crate::interchange::display_path(&path),
+            "rows": rows,
+        }))
+    }
+
+    /// Fold an NDJSON interchange file into the history table (max fold, idempotent).
+    fn import_history(&mut self, request: &Value) -> Result<Value, String> {
+        let arg = request.get("path").and_then(Value::as_str).unwrap_or_default();
+        let path = crate::interchange::resolve_path(arg, &self.data_dir)?;
+        let r = crate::interchange::import(&mut self.store, &path)?;
+        Ok(json!({
+            "path": crate::interchange::display_path(&path),
+            "rows": r.rows,
+            "created": r.created,
+            "updated": r.updated,
+            "invalid": r.invalid,
+        }))
+    }
+
     fn collect_link(&mut self, request: &Value) -> Result<Value, String> {
         let url = request.get("url").and_then(Value::as_str).unwrap_or("");
         let title = request.get("title").and_then(Value::as_str);

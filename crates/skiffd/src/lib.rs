@@ -17,6 +17,7 @@ pub mod config;
 pub mod delta;
 pub mod export;
 pub mod extract;
+pub mod interchange;
 pub mod save;
 pub mod os;
 pub mod verbs;
