@@ -46,7 +46,8 @@ export function mount(scope: Scope): View {
   let sortDesc = saved.sortDesc !== false;
   let thrImp = Number(saved.thrImp) || 0;
   let thrUrg = Number(saved.thrUrg) || 0;
-  let unreadOnly = !!saved.unreadOnly;
+  let pageFilter: "all" | "unread" | "pin" = saved.pageFilter === "pin" ? "pin"
+    : saved.pageFilter === "unread" || saved.unreadOnly ? "unread" : "all";
   let rowPad = Number(saved.rowPad) || 2;
   let qtext = "";
   let qrun = "";
@@ -79,7 +80,7 @@ export function mount(scope: Scope): View {
   const saveUi = () => {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
-        filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, unreadOnly, rowPad,
+        filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, pageFilter, rowPad,
       }));
     } catch { /* cache */ }
   };
@@ -93,10 +94,38 @@ export function mount(scope: Scope): View {
       else if (e.key === "Escape") { qtext = ""; qrun = ""; (qInput as HTMLInputElement).value = ""; void loadPages(); }
     },
   });
-  const unreadBtn = el("button", {
-    class: "b unread", title: "only unread pages — click to filter", "aria-pressed": "false",
-    onClick: () => { unreadOnly = !unreadOnly; saveUi(); updateHeader(); renderTree(); },
-  }, svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" })), "unread");
+  const filterIcon = (kind: "all" | "unread" | "pin") => {
+    if (kind === "all") {
+      // The logical every symbol (∀), drawn as strokes: no font glyph, no glyph fallback.
+      return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" },
+        svg("path", { d: "M4.5 5 12 20 19.5 5" }), svg("path", { d: "M7.4 14h9.2" }));
+    }
+    if (kind === "unread") {
+      return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
+        svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" }));
+    }
+    return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" },
+      svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }),
+      svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }));
+  };
+  const pageFilters: { key: "all" | "unread" | "pin"; label: string; title: string }[] = [
+    { key: "all", label: "All", title: "show every page" },
+    { key: "unread", label: "unread", title: "show only unread pages" },
+    { key: "pin", label: "pin", title: "show only pinned pages" },
+  ];
+  const filterKnob = el("span", { class: "hdr-seg-knob" });
+  const pageFilterEls = new Map<string, HTMLElement>();
+  const pickFilter = (next: "all" | "unread" | "pin") => {
+    if (pageFilter === next) return;
+    pageFilter = next; saveUi(); updateHeader(); renderTree();
+  };
+  const pageFilterCtl = el("div", { class: "hdr-seg", role: "group", title: "page filter: All / unread / pin" }, filterKnob,
+    ...pageFilters.map((f) => {
+      const b = el("button", { type: "button", class: "hdr-seg-opt", title: f.title, "aria-pressed": "false",
+        onClick: () => pickFilter(f.key) }, filterIcon(f.key), el("span", { class: "hdr-seg-label" }, f.label));
+      pageFilterEls.set(f.key, b);
+      return b;
+    }));
   const filts = el("div", { class: "filts only" });
   const filtAdd = el("button", { class: "b add", title: "filter by tags — every tag you pick has to match" }, plusSvg());
   filts.appendChild(filtAdd);
@@ -137,7 +166,7 @@ export function mount(scope: Scope): View {
   sortGroup.appendChild(dirBtn);
   const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
   rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
-  const hdrRow = el("div", { class: "hdr-row filters" }, qInput, unreadBtn, filts, rankCtl);
+  const hdrRow = el("div", { class: "hdr-row filters" }, qInput, pageFilterCtl, filts, rankCtl);
   const header = el("header", { class: "hdr" }, hdrRow);
   const rememberScroll = () => {
     const top = tree.scrollTop;
@@ -286,7 +315,8 @@ export function mount(scope: Scope): View {
     // The current page is never filtered out of the index: it is the one row the reader may need to
     // scroll back to (and the rule that keeps it in the list outranks a transient filter).
     if (activeId != null && p.id === activeId) return true;
-    if (unreadOnly && p.read) return false;
+    if (pageFilter === "unread" && p.read) return false;
+    if (pageFilter === "pin" && !p.pinned) return false;
     if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id))) return false;
     if ((p.importance || 0) < thrImp || (p.urgency || 0) < thrUrg) return false;
     const text = qtext.trim().toLowerCase();
@@ -585,7 +615,7 @@ export function mount(scope: Scope): View {
     tree.scrollTop = keepScroll;
     updateHeader();
     // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
-    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${unreadOnly}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
+    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
     if (shape !== lastListShape) { lastListShape = shape; limit = PAGE_BATCH; }
     if (tree.clientHeight > 0 && tree.scrollHeight <= tree.clientHeight + 240) {
       const total = flattenCount();
@@ -687,9 +717,14 @@ export function mount(scope: Scope): View {
     dirBtn.textContent = sortDesc ? "↓" : "↑";
     dirBtn.title = sortDesc ? "descending — click for ascending" : "ascending — click for descending";
     rowpadBtn.title = `row spacing: ${rowPad === 1 ? "tight" : rowPad === 5 ? "loose" : "normal"} — click to change`;
-    unreadBtn.className = "b unread" + (unreadOnly ? " on" : "");
-    unreadBtn.setAttribute("aria-pressed", String(unreadOnly));
-    unreadBtn.title = unreadOnly ? "showing only unread — click to show all" : "only unread pages — click to filter";
+    const filterAt = Math.max(0, pageFilters.findIndex((f) => f.key === pageFilter));
+    filterKnob.style.transform = `translateX(${filterAt * 100}%)`;
+    for (const f of pageFilters) {
+      const b = pageFilterEls.get(f.key);
+      if (!b) continue;
+      b.className = "hdr-seg-opt" + (pageFilter === f.key ? " on" : "");
+      b.setAttribute("aria-pressed", String(pageFilter === f.key));
+    }
     col.style.setProperty("--indent", `${indent}em`);
     col.style.setProperty("--rowpad", `${rowPad}px`);
     tree.style.setProperty("--rowpad", `${rowPad}px`);

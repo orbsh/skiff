@@ -59,11 +59,30 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .hdr .q { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
           padding: 4px 8px; font-size: 12px; width: 22em; min-width: 10em; flex: 0 1 22em; }
 .hdr .q:focus { outline: none; border-color: var(--sel); }
-/* the one-click unread filter: the unread dot + its name, lit like the active threshold */
-.hdr .b.unread { gap: 4px; color: var(--muted); }
-.hdr .b.unread svg { width: 9px; height: 9px; display: block; }
-.hdr .b.unread:hover { color: var(--fg); }
-.hdr .b.unread.on { color: var(--sel); border-color: var(--sel); background: var(--panel); }
+/* The page filter: a sliding capsule with All / unread / pin, each carrying its own drawn mark.
+   The knob is the show; each cell is a button. Height matches every other header pill. */
+.hdr-seg {
+  position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center; width: 168px; height: var(--cap-h); padding: 2px; box-sizing: border-box;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--chip);
+  color: var(--muted); font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px; line-height: 1; overflow: hidden; flex: 0 0 auto;
+}
+.hdr-seg:hover { border-color: var(--sel); }
+.hdr-seg-knob {
+  position: absolute; top: 2px; bottom: 2px; left: 2px;
+  width: calc((100% - 4px) / 3); border-radius: 999px; background: var(--sel);
+  transition: transform 140ms ease; pointer-events: none;
+}
+.hdr-seg-opt {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
+  gap: 3px; height: 100%; margin: 0; padding: 0 6px; border: 0; background: transparent;
+  color: inherit; font: inherit; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: color 120ms ease;
+}
+.hdr-seg-opt svg { width: 9px; height: 9px; display: block; flex: 0 0 auto; }
+.hdr-seg-opt.on { color: var(--bg); }
+.hdr-seg-label { pointer-events: none; }
 
 /* ---- the numbers as view controls: thresholds + sort ---- */
 /* Pushed to the right end of the filter row: reading/filtering happens on the
