@@ -321,7 +321,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripGradient",
-        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off)",
+        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off); the active chip then gets extra gap on both sides, since gradient colour cannot signal it",
     ),
 ];
 

@@ -55,8 +55,11 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   rather than a frame: the active chip is at full opacity, the others are the same colours at half. That
   is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
   hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
-  frames;
-- the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on the edge, so the gap is what separates one page from the next;
+  frames. With `strip { gradient true }` a chip's colour is a moving palette gradient, so strength alone
+  is not reliable; there the active chip also gets extra air on both sides (its row grows by twice the
+  ordinary gap, so the gap from its neighbours doubles) and reads by its separation from the others.
+- the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on
+  the edge, so the gap is what separates one page from the next;
 - `length` is the **maximum height of one indicator** (not a total budget). No chip, group included,
   is taller than it. When the window is short, one page's height `unit` shrinks to `min(length, (view -
   2×gap) / total_pages)`; each group chip is `min(length, N × unit)` — N times a normal tab, or the
