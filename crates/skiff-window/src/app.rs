@@ -78,7 +78,7 @@ const CHROME_POKE: &str =
      window.__skiff_statusbar_poke && window.__skiff_statusbar_poke()";
 
 /// The console must not open with its filter box holding the keyboard: switching to a tab makes CEF
-/// restore focus to the control that had it, and a reader who pressed `q` meant "show the index",
+/// restore focus to the control that had it, and a reader who pressed `a` meant "show the index",
 /// not "start typing". Blur after the focus pass has settled, so the view's own `set_focus` cannot
 /// put the caret back.
 const CONSOLE_BLUR: &str =
@@ -95,7 +95,7 @@ type WindowSlot = Rc<RefCell<Option<Window>>>;
 
 thread_local! {
     /// Every strip in this process. A keypress arrives with a browser, and the browser finds its strip
-    /// here — which is also how `Alt+q` knows which window to put the console in.
+    /// here — which is also how `Alt+a` knows which window to put the console in.
     static STRIPS: RefCell<Vec<Rc<Strip>>> = const { RefCell::new(Vec::new()) };
 
     /// The colour each page says it is, by browser id. The rail reads it; the page writes it (the
@@ -466,8 +466,8 @@ impl Strip {
         Some(index)
     }
 
-    /// The console's tab, made if this strip has none. Bare `q` is the reason it exists as a function:
-    /// the console is not a special window, so finding it is a tab lookup — and `q` goes to the
+    /// The console's tab, made if this strip has none. Bare `a` is the reason it exists as a function:
+    /// the console is not a special window, so finding it is a tab lookup — and `a` goes to the
     /// **index** surface (`page`), not wherever the console was left (setting/hook/…).
     fn console(&self) {
         if let Some(index) = self
@@ -946,8 +946,8 @@ impl Move {
 ///
 /// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
 /// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
-/// modifier rather than a mode switch. `q` is one toggle: from a page to the index, from the index back
-/// to the page that was showing (ADR-0006) — and `Alt+q` lists the surfaces of the index.
+/// modifier rather than a mode switch. `a` is one toggle: from a page to the index, from the index back
+/// to the page that was showing (ADR-0006) — and `Alt+a` lists the surfaces of the index.
 ///
 /// The rest is mudra's table, ported rather than paraphrased (docs/ADR-0006 carries the two side by
 /// side):
@@ -955,16 +955,15 @@ impl Move {
 /// - moving, `e`/`E` and `d`/`D`+`SPC`: half a page on the plain key, a whole page on its shift form, the
 ///   small move on the cheap key because it is the one you repeat. `h`/`j`/`k`/`l` move a line at a time,
 ///   `g`/`G` jump to the ends;
-/// - `w`/`r` walk the page's own history; `:` opens the blank command line, `o`/`O` the prefilled `open `/`new ` forms; `f` reloads it, `i` puts the caret in the first field;
+/// - `w`/`r` walk the page's own history; `:` opens the blank command line, `o`/`O` the prefilled `open `/`new `/`Alt+o` forms (with `q`/`Q` as the omnibar's second pair, swapped with the index key on 2026-12-16); `f` reloads it, `i` puts the caret in the first field;
 /// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
 ///   tabs, so `x`/`c` and `Alt+j`/`Alt+k` are aliases on one walk;
-/// - `a`/`A` are mudra's aliases for the address line, which skiff calls `o`/`O`;
-/// - `m` exports the page as markdown, `yy`/`yt` copy its address or title.
+/// - `?` shows the keymap (reads `/keymap`), `m` exports the page as markdown, `yy`/`yt` copy its address
+///   or title.
 ///
-/// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `q` is the way
+/// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `a` is the way
 /// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `b` (Bitwarden fill — no page-side fill exists
-/// yet), `M` (back to a markdown document's source — `markdown.js` does not keep it), `:` and `?` (a
-/// command line is the omnibar's job; a keymap panel is a surface nobody has drawn), and the digit
+/// yet), `M` (back to a markdown document's source — `markdown.js` does not keep it), and the digit
 /// prefix (`30g`), which needs a count that outlives one keypress. `t` for tiling is not mudra's `t` and
 /// stays unbound until the geometry works (ADR-0009).
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
@@ -1235,7 +1234,7 @@ fn console(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
     let Some(strip) = strip_of(&browser) else { return false };
     if strip.on_console() {
-        // `q` on the index returns to the page that was showing (the selected/active page; hints
+        // `a` on the index returns to the page that was showing (the selected/active page; hints
         // update it as the reader jumps around).
         let id = ACTIVE_PAGE.with(|active| active.get());
         if id == 0 {
@@ -1255,12 +1254,12 @@ fn console(browser: Option<&mut Browser>) -> bool {
     }
 }
 
-/// `q` lands on the index (the console's first surface, `page`), even when the console tab was last
+/// `a` lands on the index (the console's first surface, `page`), even when the console tab was last
 /// left on another surface such as settings. If the console is still loading, its default surface is
 /// already `page`, so the guard only has to avoid throwing before it renders.
 const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"page\")";
 
-/// `Alt+q`: the console's surfaces as a prefilled `console ` line in the omnibar, from whatever page
+/// `Alt+a`: the console's surfaces as a prefilled `console ` line in the omnibar, from whatever page
 /// the reader is on. Nothing here knows their names — the console is the one thing that does.
 const CONSOLE_OMNIBAR_CALL: &str =
     "window.__skiff_omnibar && window.__skiff_omnibar(\"console\")";
@@ -1851,7 +1850,7 @@ pub fn closes_window(remaining: usize) -> bool {
 }
 
 /// Whether the tab at `url` may be closed at all. The console may not: it is the window's floor —
-/// the index exists in every window, even one with no pages in it, and `q` finds it there
+/// the index exists in every window, even one with no pages in it, and `a` finds it there
 /// (ADR-0006). `z` on the console does nothing: the console never exits through `z`; closing the
 /// main window is the window manager's job. Every nest window holds the console, so the count a
 /// `z` closes down to is one, and the window closes through the WM.

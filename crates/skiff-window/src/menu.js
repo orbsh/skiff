@@ -1,3 +1,6 @@
+// Legacy, not injected: the console's surfaces are chosen through the rail's sub-chips and the `Alt+a`
+// omnibar (`console `), so nothing loads this file any more. Kept only as the first overlay's source.
+//
 // The console's surfaces as a list (`Alt+q`), drawn over the console itself.
 //
 // The list is the console's own — `__skiff_sections`, which the console publishes (`crates/skiff-panel/ui/src/app.ts`)

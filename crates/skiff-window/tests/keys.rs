@@ -158,7 +158,7 @@ fn z_closes_and_shift_z_closes_without_marking_read() {
     assert_eq!(shortcut(b'Z', false), Some(Action::CloseUnread));
     // Each of these named something skiff does not have, or has somewhere else. A key bound to nothing is
     // worse than a free one, so they are named here rather than forgotten:
-    //   `t` tag this page      — tags are the console's, and `q` is the way there
+    //   `t` tag this page      — tags are the console's, and `a` is the way there
     //   `P` switch page        — the strip is that list
     //   `b` fill a password    — no page-side fill exists in skiff yet
     //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url

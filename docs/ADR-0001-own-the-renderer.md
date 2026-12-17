@@ -41,7 +41,8 @@ Gone: `spawn`, liveness probing, lock cleanup, the CDP client and its router, th
 extension and its service worker.
 
 Kept, unchanged: the store's namespaces, the tag forest, `PageState`, the recall index, the `wm.rs`
-abstraction (its binding target becomes a CEF window handle), the console's wasm business code.
+abstraction (its binding target becomes a CEF window handle), the console's business code (Solid + TypeScript
+app, since 2026-12-16; was Rust/wasm before).
 
 New costs, stated plainly:
 

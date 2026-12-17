@@ -66,7 +66,10 @@ while the windows used `cef-cache/profile`, so background capture was a cold coo
 Measured: with the browser running, `/osr_capture https://mp.weixin.qq.com/s/QZUbvuubQrCJ6B6pZLwouA`
 wrote a 4608000-byte frame whose screenshot is the full article (title, author, code blocks), not the
 环境异常 page; the result title was still the platform's generic `Weixin Official Accounts Platform`
-at the 600 ms settle (the article content had loaded).
+at the 600 ms settle. That title path was fixed on 2026-12-16: `on_load_end` injects `TITLE_JS`, which
+writes a non-generic `meta[property=og:title]` / `#activity-name` / `h1` back to `document.title` for
+`on_title_change` to report, and `on_load_error` only ends the capture on a main-frame failure (a
+WeChat promo iframe resetting used to abort the whole capture).
 
 ## Measured
 
@@ -107,12 +110,13 @@ A capture is a full second render of that page: 1280×900, 4.6 MB of RGBA in one
 
 The two sources answer different questions: `meta[theme-color]` is what a page *says* it is; the OSR
 histogram is what it *looks like*. The page-side heuristic (ADR-0006) stays — it is free and runs in the
-tab you already have — and the natural upgrade is to fill the rail from collected colours once a page has
-been collected.
+tab you already have — and the collected sidecar (`<data>/thumbs/<id>.json`, `{background, colors}` from the
+4×4-block histogram) fills the rail through `/page_palette` when `strip { gradient true }` is set, and
+supplies the hover preview's `<id>.webp`.
 
 ## Not decided here
 
-Whether a collected thumbnail is stored beside the store (`~/.local/share/skiff/thumbs/<id>.webp`) or as
-a blob inside it, and what format: the collector writes PNG today because that needs no C codec, and the
-store's own choice is a separate decision. WebP is the likely end state (mudra used it); it wants a
-transcoder, not a renderer.
+Where the artefacts live was settled with the implementation: beside the store under
+`~/.local/share/skiff/thumbs/`, `<id>.webp` for the thumbnail and `<id>.json` (~1 KB) for the palette, as
+derived files that are rewritten/removed with the thumbnail. The collector writes lossy WebP (quality 80),
+not PNG; the store takes no blob for either.

@@ -39,7 +39,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0002-one-process.md` — the daemon owns the store, one browser process owns the windows, a window is a verb.
 - `docs/ADR-0003-window-modes.md` — swarm / nest, and the hint destinations.
 - `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP notifies, the store carries standing policy).
-- `docs/ADR-0005-omnibar-keys.md` — why the omnibar is `o`, and why `a` is its other name.
+- `docs/ADR-0005-omnibar-keys.md` — why the omnibar is `o`, and where its second pair of names (`q`/`Q`) sits.
 - `docs/ADR-0006-strip-and-rail.md` — the window as a strip of tabs, the strip as a rail, and the key table.
 - `docs/ADR-0007-offscreen-collect.md` — rendering a page with no window, and what a thumbnail costs.
 - `docs/ADR-0008-markdown-export.md` — the page as markdown.
@@ -55,4 +55,4 @@ Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime
 
 Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.
 
-Not there yet: a tab split into panes (the geometry is blocked, ADR-0009, so `t` is unbound rather than opening pages nobody can see); the background forms of the hint destinations; a picture on the rail's hover (a chip names its page, and a thumbnail needs pixels a native window does not give us — ADR-0007's off-screen render is the path); and the window-manager half of swarm mode, where `wm.rs` can identify niri and place a column but nothing in the window path asks it yet. Data is copied from mudra, not migrated.
+Not there yet: a tab split into panes (the geometry is blocked, ADR-0009, so `t` is unbound rather than opening pages nobody can see); the background forms of the hint destinations; the reverse of the nest→swarm move (a swarm window's page has no verb that pulls it back into a tab); and the window-manager half of swarm mode, where `wm.rs` can identify niri and place a column but nothing in the window path asks it yet. Data is copied from mudra, not migrated.

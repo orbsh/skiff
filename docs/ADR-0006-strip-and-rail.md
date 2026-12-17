@@ -61,34 +61,33 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   is taller than it. When the window is short, one page's height `unit` shrinks to `min(length, (view -
   2×gap) / total_pages)`; each group chip is `min(length, N × unit)` — N times a normal tab, or the
   maximum, whichever is smaller. Shrinking counts a group by its internal page count and ignores gap
-  differences. With length 252 and a 7-surface console plus three pages (view 900), console = 252 (capped), pages =
+  differences. With length 252 and a 9-surface console plus three pages (view 900), console = 252 (capped), pages =
   88 each; a 2-pane group + one page gives group = 2 × page; with only a 2-page group it caps at 252;
-- **hovering a chip shows its name**, not a picture: a four-pixel chip cannot show a page, and the
-  tooltip answers "which page" precisely.
+- **hovering a chip shows a card**, not the chip itself: the page's collected thumbnail to the right of the gutter with the full title wrapped below it (a card with the title alone when no thumbnail has been collected yet — hovering reads `/thumb` and never renders; a missing one kicks a background capture and asks again). A four-pixel chip cannot show a page; the card is the off-screen render cached under `<data>/thumbs/<id>.webp` (ADR-0007).
 
 A tab that holds several **tiled pages** is one group chip, divided into one sub-band per tile, each in
 that tile's theme colour; clicking a sub-band activates that pane (the rail sends `/rail_activate {index,
 pane}`), clicking the surrounding hit rectangle activates the tab. The hit rectangle extends outward to
 the page edge: the visual inset gap is air to the eye but not to the pointer, and nothing inside the
 page content past the chip is part of the hit area (`.hit` width = `inset + width`). Hovering the group
-still targets the window thumbnail/title idea; a native window has no pixels to grab (ADR-0007), so that
-remains a collected render. The same rule makes the console's surfaces one group chip with one sub-band
-per surface.
+shows the card for the tab's own page (the console's page id is 0, so a console chip or one of its surface
+parts shows the wrapped title alone; a pane part shows that pane's card). The same rule makes the console's
+surfaces one group chip with one sub-band per surface.
 
 **A tab's own surfaces colour its chip's interior.** The console used to carry a rotated column of words
 down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`); that column is gone.
-The page publishes what it can be — name and colour, eight of them — and the console's chip divides
-internally into eight parts, the current one bright, the rest dimmed. The chip stays one object: its
-outside is the console's own boundary, its inside is what the console is made of. Hovering names the
-surface, lowercase, because those words have always been lowercase. A click sets the surface: the rail is
-injected into the console's own page, so the click is a call in that page, not a message.
+The page publishes what it can be — name and colour, nine of them (`keys` joined in 2026-12-16) — and the
+console's chip divides internally into nine parts, the current one bright, the rest dimmed. The chip stays
+one object: its outside is the console's own boundary, its inside is what the console is made of. Hovering
+names the surface, lowercase, because those words have always been lowercase. A click sets the surface: the
+rail is injected into the console's own page, so the click is a call in that page, not a message.
 
 The `about` surface is static build metadata: the version always, and when the console was built inside a git checkout, the short commit sha and its subject (with `-dirty` when the work tree was not clean). `crates/skiff-panel/ui/build.sh` runs git and writes `ui/src/about.generated.ts` before invoking `tsc`; a build without `.git` shows only the version.
 
 The consequence worth stating: the indicator is now the *only* place a console surface can be chosen
 from, so it has to be legible. It is, one sub-band per surface, and the group height gets N times a
 single page's share (capped at the configured maximum) rather than being squeezed into one page's slot.
-The alternative — one column of words per window — was costing a column of the working area for eight
+The alternative — one column of words per window — was costing a column of the working area for nine
 fixed words.
 
 ### The console clears the rail; ordinary pages do not
@@ -224,7 +223,8 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `Alt+a` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
 | `x` / `c` | the same walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
-| `z` | close this page; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
+| `z` | close this page, marking it read; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
+| `Z` | close this page, mark it unread, and return to the index of the window holding the console (a swarm window closes and raises another window's console) |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |
 | `j` / `k` | one line down / up |
@@ -233,6 +233,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `w` / `r` | back / forward in the page's own history |
 | `f` | reload |
 | `i` | the caret in the page's first field |
+| `?` | the keymap help overlay (`help.js`, reads `/keymap`) |
 | `m` | the page as markdown |
 | `y y` / `y t` | copy the address / the title; the second key has 1200 ms |
 
@@ -253,15 +254,14 @@ Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a
 
 A key that carries no text — `Home`, `End`, the arrows, `Esc`, `Tab` — is not in the table at all: CEF reports it with character 0, so a row there would take every one of them on the way past, and what they do already (the browser's own scrolling, leaving a field, closing a find bar) is right.
 
-Seven keys name nothing skiff has, and each is unbound for a reason rather than by omission:
+Five keys name nothing skiff has, and each is unbound for a reason rather than by omission:
 
 | key | why not |
 | --- | --- |
-| `t` | mudra's tag prompt: tags are the console's, and `q` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
+| `t` | mudra's tag prompt: tags are the console's, and `a` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
-| `?` | the keymap panel: a surface nobody has drawn |
 | `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
 
 ## Consequences

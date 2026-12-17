@@ -15,7 +15,7 @@ CDP goes away entirely: it existed to drive a browser we did not own. Debugging 
 product surface.
 
 The console's WS and its HTTP server go away too, and the reason is worth stating precisely: the
-console's wasm runs in a **renderer subprocess**, so there is still a boundary — it is just no longer a
+console page's JS runs in a **renderer subprocess**, so there is still a boundary — it is just no longer a
 network one. It is `CefProcessMessage` through `__skiff_invoke`, which means no port, no listener, no
 reconnect logic, no token, no "is the daemon up" state in the UI. A call that used to be
 `sendMessage` → service worker → WS → daemon is now a message to the browser process.

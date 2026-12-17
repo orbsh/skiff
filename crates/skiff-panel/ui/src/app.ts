@@ -92,7 +92,7 @@ async function main() {
   (window as any).__skiff_set_view = (name: string) => {
     if (typeof name !== "string" || !MODULES[name]) return;
     if (name !== currentName) show(name);
-    // The browser calls this on every return to the console tab (`q`/a), including when the page
+    // The browser calls this on every return to the console tab (`a`), including when the page
     // surface is already current; let the view restore its scroll position and active row.
     try { window.dispatchEvent(new Event("skiff-console-shown")); } catch { /* no window */ }
   };
