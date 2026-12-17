@@ -59,6 +59,11 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .hdr .q { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
           padding: 4px 8px; font-size: 12px; width: 22em; min-width: 10em; flex: 0 1 22em; }
 .hdr .q:focus { outline: none; border-color: var(--sel); }
+/* the one-click unread filter: the unread dot + its name, lit like the active threshold */
+.hdr .b.unread { gap: 4px; color: var(--muted); }
+.hdr .b.unread svg { width: 9px; height: 9px; display: block; }
+.hdr .b.unread:hover { color: var(--fg); }
+.hdr .b.unread.on { color: var(--sel); border-color: var(--sel); background: var(--panel); }
 
 /* ---- the numbers as view controls: thresholds + sort ---- */
 /* Pushed to the right end of the filter row: reading/filtering happens on the

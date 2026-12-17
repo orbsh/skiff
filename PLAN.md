@@ -168,5 +168,5 @@
 ## 记录（未排期）
 
 - [ ] 爬虫机制（用户 2026-12-17 记录）— 尚无实现；待定种子 URL、链接提取、队列/去重、深度与域名限制，以及抓到的页面如何进 store/索引（与 `skiffd collect`、`/brief` 的关系）。
-- [ ] index 中可以过滤未读（用户 2026-12-17 记录）— `page.ts` 目前有标签过滤、rank 阈值和搜索，未读/已读状态只用于行标记和排序；待加“只看未读”过滤开关（与现有过滤可叠加，状态记进 `skiff.console.ui`）。
-- [ ] 添加帮助（键位）（用户 2026-12-17 记录）— 页面内已有 `?` 键弹出 `/keymap` 绑定表（`help.js`）；待定是否在 index/console 增加显式帮助入口或把帮助入口放到设置/界面可见处。
+- [x] index 中可以过滤未读（用户 2026-12-17 要求实现）— 2026-12-17：`page.ts` 头部新增 `unread` 胶囊按钮（未读圆点 + 文字，位于搜索框和标签过滤之间），一键切换 `unreadOnly`；`hit()` 在“当前页永不隐藏”规则之后加 `if (unreadOnly && p.read) return false`，与标签过滤/rank 阈值/搜索叠加；状态写入 `skiff.console.ui`（`unreadOnly`）刷新/重挂载保留，切换时清空分页 `limit` 重排；按钮 `.on` 高亮 + `aria-pressed` + 动态 title。`ui/build.sh` 重建（dist `page.js`/`styles.css`），release 重建；未做真实窗口人眼视觉确认。
+- [x] 添加帮助（键位）（用户 2026-12-17 记录）— 用户确认页面内已有 `?` 键弹出 `/keymap` 绑定表（`help.js`），无需新增入口。

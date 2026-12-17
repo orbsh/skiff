@@ -46,6 +46,7 @@ export function mount(scope: Scope): View {
   let sortDesc = saved.sortDesc !== false;
   let thrImp = Number(saved.thrImp) || 0;
   let thrUrg = Number(saved.thrUrg) || 0;
+  let unreadOnly = !!saved.unreadOnly;
   let rowPad = Number(saved.rowPad) || 2;
   let qtext = "";
   let qrun = "";
@@ -78,7 +79,7 @@ export function mount(scope: Scope): View {
   const saveUi = () => {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
-        filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, rowPad,
+        filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, unreadOnly, rowPad,
       }));
     } catch { /* cache */ }
   };
@@ -92,6 +93,10 @@ export function mount(scope: Scope): View {
       else if (e.key === "Escape") { qtext = ""; qrun = ""; (qInput as HTMLInputElement).value = ""; void loadPages(); }
     },
   });
+  const unreadBtn = el("button", {
+    class: "b unread", title: "only unread pages — click to filter", "aria-pressed": "false",
+    onClick: () => { unreadOnly = !unreadOnly; saveUi(); updateHeader(); renderTree(); },
+  }, svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" })), "unread");
   const filts = el("div", { class: "filts only" });
   const filtAdd = el("button", { class: "b add", title: "filter by tags — every tag you pick has to match" }, plusSvg());
   filts.appendChild(filtAdd);
@@ -132,7 +137,7 @@ export function mount(scope: Scope): View {
   sortGroup.appendChild(dirBtn);
   const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
   rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
-  const hdrRow = el("div", { class: "hdr-row filters" }, qInput, filts, rankCtl);
+  const hdrRow = el("div", { class: "hdr-row filters" }, qInput, unreadBtn, filts, rankCtl);
   const header = el("header", { class: "hdr" }, hdrRow);
   const rememberScroll = () => {
     const top = tree.scrollTop;
@@ -281,6 +286,7 @@ export function mount(scope: Scope): View {
     // The current page is never filtered out of the index: it is the one row the reader may need to
     // scroll back to (and the rule that keeps it in the list outranks a transient filter).
     if (activeId != null && p.id === activeId) return true;
+    if (unreadOnly && p.read) return false;
     if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id))) return false;
     if ((p.importance || 0) < thrImp || (p.urgency || 0) < thrUrg) return false;
     const text = qtext.trim().toLowerCase();
@@ -579,7 +585,7 @@ export function mount(scope: Scope): View {
     tree.scrollTop = keepScroll;
     updateHeader();
     // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
-    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
+    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${unreadOnly}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
     if (shape !== lastListShape) { lastListShape = shape; limit = PAGE_BATCH; }
     if (tree.clientHeight > 0 && tree.scrollHeight <= tree.clientHeight + 240) {
       const total = flattenCount();
@@ -681,6 +687,9 @@ export function mount(scope: Scope): View {
     dirBtn.textContent = sortDesc ? "↓" : "↑";
     dirBtn.title = sortDesc ? "descending — click for ascending" : "ascending — click for descending";
     rowpadBtn.title = `row spacing: ${rowPad === 1 ? "tight" : rowPad === 5 ? "loose" : "normal"} — click to change`;
+    unreadBtn.className = "b unread" + (unreadOnly ? " on" : "");
+    unreadBtn.setAttribute("aria-pressed", String(unreadOnly));
+    unreadBtn.title = unreadOnly ? "showing only unread — click to show all" : "only unread pages — click to filter";
     col.style.setProperty("--indent", `${indent}em`);
     col.style.setProperty("--rowpad", `${rowPad}px`);
     tree.style.setProperty("--rowpad", `${rowPad}px`);
