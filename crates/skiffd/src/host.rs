@@ -1,0 +1,607 @@
+//! The extension host: one resident or on-demand guest per `extensions { }` declaration, over the
+//! induction protocol crates. The wire vocabulary, session I/O and the PDEATHSIG spawn are
+//! `induction-host`'s; skiff supplies what a host owns — the event-log cursor per session and the
+//! effect surface (`host:invoke` routed to the same verb dispatcher).
+//!
+//! Scope today: spawn + `initialize`/`hello` handshake, event fan-out from the session's own cursor,
+//! idle reap for non-resident guests, `host:invoke`, and the synchronous `before_navigate` gate
+//! (200 ms budget, fail-open). The session polls the event log every 100 ms instead of waking on a
+//! daemon broadcast: one dispatcher exists across both carriers, and a cursor poll is the same
+//! cursor rule the library documents.
+//!
+//! Hang discipline mirrors the store-lock blood lesson: the std `Mutex<Verbs>` is locked only for a
+//! verb dispatch or a short log read and released before any pipe await. A timed-out pipe write
+//! ends the session rather than blocking the host.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use induction_host::{HostOps, InvokeCall, OpsFuture, Process, Routed, Spec, route_line, spawn};
+use induction_protocol::{CallFrame, GuestFrame, parse_guest_line};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::verbs::Verbs;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const RESPAWN_DELAY: Duration = Duration::from_secs(10);
+const EVENT_BATCH: usize = 256;
+const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(60);
+const HOT_ID_BASE: u64 = 1 << 62;
+const HOT_DEADLINE: Duration = Duration::from_millis(200);
+const HOT_QUEUE: usize = 4;
+const EVENT_POLL: Duration = Duration::from_millis(100);
+
+/// The intercept event name (docs/EXTENSIONS.md §4).
+pub const BEFORE_NAVIGATE: &str = "skiff:before_navigate";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Allow,
+    Deny,
+    Redirect(String),
+}
+
+/// Decode one `result` payload into a verdict. Anything unrecognised is `Allow`: the failure value
+/// and the fail-open policy are the same outcome.
+pub fn parse_verdict(result: &Value) -> Verdict {
+    match result.get("verdict").and_then(Value::as_str) {
+        Some("deny") => Verdict::Deny,
+        Some("redirect") => match result.get("url").and_then(Value::as_str) {
+            Some(u) if !u.is_empty() => Verdict::Redirect(u.to_string()),
+            _ => Verdict::Allow,
+        },
+        _ => Verdict::Allow,
+    }
+}
+
+pub struct HotCall {
+    pub frame: CallFrame,
+    pub reply: oneshot::Sender<Value>,
+}
+
+#[derive(Clone)]
+pub struct Handle {
+    pub name: String,
+    pub events: Vec<String>,
+    tx: mpsc::Sender<HotCall>,
+}
+
+impl Handle {
+    pub fn new(name: impl Into<String>, events: Vec<String>, tx: mpsc::Sender<HotCall>) -> Self {
+        Self {
+            name: name.into(),
+            events,
+            tx,
+        }
+    }
+
+    fn declares(&self, event: &str) -> bool {
+        self.events.iter().any(|e| e == event)
+    }
+}
+
+/// One `extensions` entry: what to run and how long to keep it alive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decl {
+    pub name: String,
+    pub cmd: String,
+    pub resident: bool,
+    pub idle_ttl: Option<Duration>,
+    pub base: Option<PathBuf>,
+}
+
+impl Decl {
+    pub fn new(name: impl Into<String>, cmd: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            cmd: cmd.into(),
+            resident: false,
+            idle_ttl: None,
+            base: None,
+        }
+    }
+
+    pub fn from_value(name: &str, v: &Value) -> Option<Self> {
+        match v {
+            Value::String(cmd) => Some(Self::new(name, cmd.clone())),
+            Value::Object(m) => Some(Self {
+                name: name.to_string(),
+                cmd: m.get("cmd").and_then(Value::as_str)?.to_string(),
+                resident: m.get("resident").and_then(Value::as_bool).unwrap_or(false),
+                idle_ttl: m
+                    .get("idle_ttl")
+                    .and_then(Value::as_u64)
+                    .map(Duration::from_secs),
+                base: None,
+            }),
+            _ => None,
+        }
+    }
+
+    fn ttl(&self) -> Option<Duration> {
+        if self.resident {
+            return None;
+        }
+        match self.idle_ttl {
+            Some(d) if d.is_zero() => None,
+            Some(d) => Some(d),
+            None => Some(DEFAULT_IDLE_TTL),
+        }
+    }
+
+    /// `~/…` against HOME, an absolute path as written, a relative path against the declaring
+    /// config file's directory.
+    pub fn exec(&self) -> PathBuf {
+        if let Some(rest) = self.cmd.strip_prefix("~/") {
+            return match std::env::var_os("HOME") {
+                Some(home) => PathBuf::from(home).join(rest),
+                None => PathBuf::from(&self.cmd),
+            };
+        }
+        let path = Path::new(&self.cmd);
+        if path.is_absolute() {
+            return path.to_path_buf();
+        }
+        match &self.base {
+            Some(base) => base.join(path),
+            None => path.to_path_buf(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Registry {
+    sessions: Mutex<Vec<Handle>>,
+    decls: Mutex<Vec<Decl>>,
+    spawning: Mutex<std::collections::HashSet<String>>,
+    next_id: AtomicU64,
+}
+
+impl Registry {
+    pub fn register(&self, h: Handle) {
+        let mut v = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.retain(|s| s.name != h.name);
+        v.push(h);
+    }
+
+    pub fn unregister(&self, name: &str) {
+        let mut v = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.retain(|s| s.name != name);
+    }
+
+    fn declaring(&self, event: &str) -> Vec<Handle> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|s| s.declares(event))
+            .cloned()
+            .collect()
+    }
+
+    pub fn set_decls(&self, decls: Vec<Decl>) {
+        *self.decls.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = decls;
+    }
+
+    fn decl(&self, name: &str) -> Option<Decl> {
+        self.decls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|d| d.name == name)
+            .cloned()
+    }
+
+    fn decls(&self) -> Vec<Decl> {
+        self.decls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn is_spawning(&self, name: &str) -> bool {
+        self.spawning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(name)
+    }
+
+    fn claim_spawn(&self, name: &str) -> bool {
+        self.spawning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_string())
+    }
+
+    fn release_spawn(&self, name: &str) {
+        self.spawning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
+    }
+
+    pub fn is_live(&self, name: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|s| s.name == name)
+    }
+}
+
+/// The daemon's host handle: owns the registry, the verb surface borrowed by `host:invoke`, and the
+/// tokio runtime the session tasks live on.
+pub struct HostHandle {
+    registry: Arc<Registry>,
+    verbs: Arc<Mutex<Verbs>>,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl HostHandle {
+    /// Read the merged config layers' `extensions {}` declarations (per-file, so a relative `cmd`
+    /// resolves against the config that declared it), start resident sessions, and keep the runtime
+    /// alive for as long as the handle lives.
+    pub fn start(
+        verbs: Arc<Mutex<Verbs>>,
+        default_text: &str,
+        user: Option<&Path>,
+        local: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
+        let decls = load_decls(default_text, user, local);
+        let resident: Vec<Decl> = decls.iter().filter(|d| d.resident).cloned().collect();
+        let registry = Arc::new(Registry::default());
+        registry.set_decls(decls);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("host runtime: {e}"))?;
+        let host = Arc::new(Self {
+            registry,
+            verbs,
+            runtime,
+        });
+        for decl in resident {
+            let h = Arc::clone(&host);
+            host.runtime.spawn(async move {
+                loop {
+                    session(Arc::clone(&h), decl.clone()).await;
+                    tokio::time::sleep(RESPAWN_DELAY).await;
+                }
+            });
+        }
+        Ok(host)
+    }
+
+    pub fn registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    pub fn decl_count(&self) -> usize {
+        self.registry.decls().len()
+    }
+
+    pub fn is_live(&self, name: &str) -> bool {
+        self.registry.is_live(name)
+    }
+
+    /// Make sure `name` has a live session (used for on-demand guests and `fill_password`).
+    pub async fn ensure_async(host: &Arc<HostHandle>, name: &str) -> bool {
+        ensure(host, name).await
+    }
+
+    /// The synchronous gate for the CEF UI thread: asks every live session declaring
+    /// `skiff:before_navigate` and fails open on any timeout or error. The outer 200 ms budget is
+    /// the same constant the per-session waits use — a verdict that misses it does not land.
+    pub fn before_navigate(&self, url: &str, ctx: &str) -> (Verdict, Option<String>) {
+        let reg = Arc::clone(&self.registry);
+        let url = url.to_string();
+        let ctx = ctx.to_string();
+        self.runtime.block_on(async move {
+            match tokio::time::timeout(HOT_DEADLINE, before_navigate(&reg, &url, &ctx)).await {
+                Ok(verdict) => verdict,
+                Err(_) => {
+                    eprintln!("[host] {BEFORE_NAVIGATE}: budget expired -> fail open");
+                    (Verdict::Allow, None)
+                }
+            }
+        })
+    }
+}
+
+/// Drive `ensure` from synchronous callers.
+pub fn ensure_blocking(host: &Arc<HostHandle>, name: &str) -> bool {
+    host.runtime.block_on(ensure(host, name))
+}
+
+async fn ensure(host: &Arc<HostHandle>, name: &str) -> bool {
+    if host.registry.is_live(name) {
+        return true;
+    }
+    let Some(decl) = host.registry.decl(name) else {
+        return false;
+    };
+    if host.registry.claim_spawn(name) {
+        let h = Arc::clone(host);
+        let spawned = decl.clone();
+        host.runtime.spawn(async move { session(h, spawned).await });
+    }
+    for _ in 0..(HANDSHAKE_TIMEOUT.as_millis() / 20) as usize + 5 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if host.registry.is_live(name) {
+            return true;
+        }
+        if !host.registry.is_spawning(name) {
+            break;
+        }
+    }
+    host.registry.is_live(name)
+}
+
+/// §4's intercept plane: ask every session declaring the event in registration order, take the
+/// first non-`allow` verdict. Missing sessions, expired budgets, dropped channels and stalled queues
+/// all fail open.
+pub async fn before_navigate(reg: &Registry, url: &str, ctx: &str) -> (Verdict, Option<String>) {
+    for h in reg.declaring(BEFORE_NAVIGATE) {
+        let id = HOT_ID_BASE + reg.next_id.fetch_add(1, Ordering::Relaxed);
+        let frame = CallFrame::call(id, BEFORE_NAVIGATE, json!({ "url": url, "ctx": ctx }));
+        let (tx, rx) = oneshot::channel();
+        if h.tx.try_send(HotCall { frame, reply: tx }).is_err() {
+            eprintln!(
+                "[host:{}] {BEFORE_NAVIGATE}: queue full or session gone -> fail open",
+                h.name
+            );
+            continue;
+        }
+        match tokio::time::timeout(HOT_DEADLINE, rx).await {
+            Ok(Ok(result)) => match parse_verdict(&result) {
+                Verdict::Allow => {}
+                other => return (other, Some(h.name)),
+            },
+            Ok(Err(_)) => eprintln!("[host:{}] verdict channel dropped -> fail open", h.name),
+            Err(_) => eprintln!("[host:{}] verdict budget expired -> fail open", h.name),
+        }
+    }
+    (Verdict::Allow, None)
+}
+
+/// One log row as a `call` frame. `args` was stored as a JSON snapshot string; a corrupt one ships
+/// as a raw string so the frame is never withheld by a decode miss.
+pub fn event_row_frame(id: u64, kind: &str, args: &str, at: u64) -> CallFrame {
+    let parsed: Value = serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_string()));
+    CallFrame::call(
+        id,
+        kind,
+        json!({ "event_id": id, "at": at, "snapshot": parsed }),
+    )
+}
+
+struct VerbOps<'a> {
+    verbs: &'a Arc<Mutex<Verbs>>,
+}
+
+impl HostOps for VerbOps<'_> {
+    fn invoke<'a>(&'a self, call: &'a InvokeCall) -> OpsFuture<'a> {
+        let verbs = Arc::clone(self.verbs);
+        Box::pin(async move {
+            match call {
+                InvokeCall::Verb { verb, args } => {
+                    let mut object = match args {
+                        Value::Object(m) => m.clone(),
+                        Value::Null => serde_json::Map::new(),
+                        _ => {
+                            return Err(format!(
+                                "invoke {verb}: args must be an object or null, got {args}"
+                            ));
+                        }
+                    };
+                    object.insert("verb".to_string(), Value::String(verb.clone()));
+                    let request = Value::Object(object).to_string();
+                    let answer = verbs
+                        .lock()
+                        .map_err(|e| format!("verb dispatcher poisoned: {e}"))?
+                        .dispatch(&request);
+                    let value: Value = serde_json::from_str(&answer)
+                        .map_err(|e| format!("invoke {verb}: bad answer {answer:?}: {e}"))?;
+                    if value.get("ok") == Some(&Value::Bool(false)) {
+                        let err = value
+                            .get("err")
+                            .and_then(Value::as_str)
+                            .unwrap_or("verb refused")
+                            .to_string();
+                        Err(err)
+                    } else {
+                        Ok(value)
+                    }
+                }
+                InvokeCall::Booth { .. } => Err(
+                    "skiff hosts no booths: the invoke arm's flat `verb` shape is the one this host serves"
+                        .to_string(),
+                ),
+            }
+        })
+    }
+}
+
+/// One session: spawn, handshake, then select over the event-log poll, host-initiated calls and the
+/// child's stdout. Ends on child death, idle window, or a failed write; always unregisters.
+pub async fn session(host: Arc<HostHandle>, decl: Decl) {
+    let name = decl.name.clone();
+    let spec = Spec::executable(&name, decl.exec().to_string_lossy().to_string());
+    let mut process: Process = match spawn(&spec) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("[host:{name}] spawn failed: {e}");
+            host.registry.release_spawn(&name);
+            return;
+        }
+    };
+    let Some(hello) = process.link.handshake(HANDSHAKE_TIMEOUT).await else {
+        eprintln!("[host:{name}] handshake failed (no/undecodable hello within budget)");
+        process.kill();
+        host.registry.release_spawn(&name);
+        return;
+    };
+    if hello.name != name {
+        eprintln!("[host:{name}] hello name mismatch: {:?}", hello.name);
+    }
+    let declares_hot = hello.schema.receives(BEFORE_NAVIGATE);
+    let ttl = if declares_hot { None } else { decl.ttl() };
+    eprintln!(
+        "[host:{name}] ready (on: {:?}, retention: {})",
+        hello.schema.on(),
+        match ttl {
+            Some(t) => format!("{}s idle", t.as_secs()),
+            None if declares_hot => "resident (Hot face)".to_string(),
+            None => "resident".to_string(),
+        }
+    );
+
+    let (hot_tx, mut hot_rx) = mpsc::channel::<HotCall>(HOT_QUEUE);
+    host.registry.register(Handle {
+        name: name.clone(),
+        events: hello.schema.on(),
+        tx: hot_tx,
+    });
+    host.registry.release_spawn(&name);
+
+    let mut cursor = match host
+        .verbs
+        .lock()
+        .map_err(|e| format!("verb dispatcher poisoned: {e}"))
+        .and_then(|v| v.host_event_head())
+    {
+        Ok(head) => head,
+        Err(e) => {
+            eprintln!("[host:{name}] event head read failed: {e}; session ends");
+            host.registry.unregister(&name);
+            process.kill();
+            return;
+        }
+    };
+    let mut pending: HashMap<u64, oneshot::Sender<Value>> = HashMap::new();
+    let mut last = tokio::time::Instant::now();
+    let induction_host::Link { reader, writer } = &mut process.link;
+    let mut ticker = tokio::time::interval(EVENT_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    'outer: loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                let rows = match host.verbs.lock() {
+                    Ok(v) => v.host_events_since(cursor, EVENT_BATCH),
+                    Err(e) => Err(format!("verb dispatcher poisoned: {e}")),
+                };
+                let rows = match rows {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        eprintln!("[host:{name}] event read failed: {e}; ending session");
+                        break 'outer;
+                    }
+                };
+                for (id, kind, args, at) in rows {
+                    if !hello.schema.receives(&kind) {
+                        cursor = id;
+                        continue;
+                    }
+                    let frame = event_row_frame(id, &kind, &args, at);
+                    if !writer.write_line(&frame.to_line(), WRITE_TIMEOUT).await {
+                        eprintln!("[host:{name}] write failed at event {id}; ending session");
+                        break 'outer;
+                    }
+                    cursor = id;
+                    last = tokio::time::Instant::now();
+                }
+                if let Some(ttl) = ttl
+                    && last.elapsed() >= ttl
+                {
+                    eprintln!("[host:{name}] idled out after {}s", ttl.as_secs());
+                    break 'outer;
+                }
+            }
+            hot = hot_rx.recv() => {
+                let Some(hot) = hot else { break 'outer };
+                let id = hot.frame.id;
+                pending.insert(id, hot.reply);
+                if !writer.write_line(&hot.frame.to_line(), WRITE_TIMEOUT).await {
+                    pending.remove(&id);
+                    eprintln!("[host:{name}] hot write failed; ending session");
+                    break 'outer;
+                }
+                last = tokio::time::Instant::now();
+            }
+            line = reader.next_frame() => {
+                let Some(line) = line else { break 'outer };
+                if let Some(GuestFrame::Result(r)) = parse_guest_line(&line)
+                    && let Some(id) = r.id.as_u64()
+                    && let Some(tx) = pending.remove(&id)
+                {
+                    let _ = tx.send(r.result);
+                    continue;
+                }
+                match route_line(&VerbOps { verbs: &host.verbs }, &line).await {
+                    Routed::Reply(reply) => {
+                        if !writer.write_line(&reply.to_line(), WRITE_TIMEOUT).await {
+                            eprintln!("[host:{name}] reply write failed");
+                            break 'outer;
+                        }
+                        last = tokio::time::Instant::now();
+                    }
+                    Routed::Accepted | Routed::Result(_) => {}
+                    Routed::DecodeFailed => {
+                        eprintln!("[host:{name}] undecodable frame: {line}");
+                    }
+                }
+            }
+        }
+    }
+    host.registry.unregister(&name);
+    process.kill();
+}
+
+/// Declarations are parsed per layer, not through the merged config: a relative `cmd` must resolve
+/// against the directory of the file that declared it. Later layers win on a name clash.
+fn load_decls(default_text: &str, user: Option<&Path>, local: Option<&Path>) -> Vec<Decl> {
+    let mut decls: Vec<Decl> = Vec::new();
+    let user_text = user.and_then(|p| std::fs::read_to_string(p).ok());
+    let local_text = local.and_then(|p| std::fs::read_to_string(p).ok());
+    let layers: [(Option<&str>, Option<&Path>); 3] = [
+        (Some(default_text), None),
+        (user_text.as_deref(), user.and_then(|p| p.parent())),
+        (local_text.as_deref(), local.and_then(|p| p.parent())),
+    ];
+    for (text, base) in layers {
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        for (name, value) in entries(text) {
+            let Some(mut decl) = Decl::from_value(&name, &value) else {
+                eprintln!("[host] {name}: needs a `cmd` (string, or `cmd` in a block)");
+                continue;
+            };
+            decl.base = base.map(Path::to_path_buf);
+            decls.retain(|d| d.name != decl.name);
+            decls.push(decl);
+        }
+    }
+    decls
+}
+
+fn entries(text: &str) -> Vec<(String, Value)> {
+    let cfg = match crate::config::parse(text) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("[host] config layer skipped: {e}");
+            return Vec::new();
+        }
+    };
+    cfg.get("extensions")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}

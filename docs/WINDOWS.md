@@ -74,6 +74,7 @@ The platform seams are abstracted; no call site names a Unix socket or `/proc` a
 - `os/windows.rs` stubs listed above; `lock_path` blocks startup until implemented.
 - `cef_api_version()` on Windows must resolve from `libcef_dll_wrapper` without the Linux shim.
 - `crates/skiff-window/src/lib.rs`/`app.rs` may need small `#[cfg(windows)]` additions (DPI switch, key normalization, window identity) — allowed only in cfg'd blocks.
+- Extension host (`skiffd/src/host.rs`, `induction-host` dependency) is `#[cfg(unix)]`: `induction-host`'s process adapter uses `std::os::unix::process::CommandExt`/`prctl`. Windows needs an upstream Windows-safe process adapter (Job Object for the PDEATHSIG role) or a host stub in `os/windows.rs`; until then `skiffd run` simply starts without guests on Windows.
 - Test `window_link.rs` default-endpoint env assumption (see §Tests).
 
 ## Portable changes requested (Linux side acts on these)

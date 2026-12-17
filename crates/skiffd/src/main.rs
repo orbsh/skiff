@@ -658,6 +658,24 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     let verbs = Arc::new(Mutex::new(
         Verbs::new(open_store()?, cfg, data_dir()?).with_inventory(Arc::clone(&inventory)),
     ));
+    // The extension host: declared guests are spawned and fed events from their own cursor; the
+    // handle stays alive for the daemon's lifetime. Inductive host is Unix-only today.
+    #[cfg(unix)]
+    let _host = match skiffd::host::HostHandle::start(
+        Arc::clone(&verbs),
+        DEFAULT_CONFIG,
+        config::user_config_path().as_deref(),
+        config::local_config_path().as_deref(),
+    ) {
+        Ok(host) => {
+            println!("host: {} extension(s) declared", host.decl_count());
+            Some(host)
+        }
+        Err(e) => {
+            eprintln!("host: disabled ({e})");
+            None
+        }
+    };
     // Bind after the lock: a stale endpoint is removed by `Listener::bind` only when nobody answers
     // on it, and an endpoint that answers is the running daemon this lock already ruled out.
     let listener = match Listener::bind(&path) {

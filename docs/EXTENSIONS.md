@@ -170,10 +170,10 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 |---|---|
 | `config.kdl` `extensions { }` parsing (name, cmd, idle_ttl, resident) | parsed into `/config` |
 | Event / Hook / AdRule / ExtractRule / Setting tables and their verbs | implemented (copied from mudra) |
-| `skiff:before_navigate` verdict gate | not yet (P4b) |
-| induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | not yet (P4b) |
+| `skiff:before_navigate` verdict gate | host side implemented (2026-12-17): 200 ms budget, fail-open, `Registry`/`HostHandle::before_navigate`; CEF `OnBeforeBrowse` wiring still open |
+| induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
 | `skiff:fill_password` ask face and `rbw` guest | not yet (P4b) |
-| `host:invoke` | not yet (P4b) |
+| `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
 | loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow; `/exec_js` still open |
 | page-text export to a runner | not yet (P4b) |
 | ad-rule enforcement (`OnBeforeResourceLoad` → `RV_CANCEL`) | implemented (2026-12-17) |

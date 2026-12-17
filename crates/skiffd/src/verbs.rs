@@ -1651,7 +1651,36 @@ fn base64(bytes: &[u8]) -> String {
 // ================= the other surfaces' reads =================
 
 impl Verbs {
-    /// The newest `tail` rows of the event log, plus its head id.
+    /// Event-log rows a hosted extension session pulls from its own cursor. The session task holds
+    /// the std lock only for this read, then releases it before any pipe await.
+    pub fn host_events_since(
+        &self,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, String, String, u64)>, String> {
+        self.store
+            .events_since(cursor, limit)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(id, e)| (id, e.kind, e.args, e.at))
+                    .collect()
+            })
+            .map_err(err)
+    }
+
+    /// The event log's head id (the snapshot point for a fresh extension session).
+    pub fn host_event_head(&self) -> Result<u64, String> {
+        self.store.event_head().map_err(err)
+    }
+
+    /// Emit one event row into the log (used by extension asks). Returns the row id.
+    pub fn host_emit_event(&mut self, kind: &str, args: String, at: u64) -> Result<u64, String> {
+        let id = self.store.emit_event(kind, args, at).map_err(err)?;
+        self.publish_delta();
+        Ok(id)
+    }
+
+    /// The event log's newest `tail` rows, plus its head id.
     fn events(&mut self, req: &Value) -> Result<Value, String> {
         let head = self.store.event_head().map_err(err)?;
         let (from, take) = match req.get("cursor").and_then(Value::as_u64) {
