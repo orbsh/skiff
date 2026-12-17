@@ -77,7 +77,9 @@
   window.__skiff_message = flashMessage
 
   function paintMode() {
-    if (bar) bar.dataset.mode = insertMode ? 'insert' : 'normal'
+    const mode = insertMode ? 'insert' : 'normal'
+    if (bar) bar.dataset.mode = mode
+    if (consoleBar) consoleBar.dataset.mode = mode
   }
   window.addEventListener('skiff-insert', (event) => {
     insertMode = !!(event && event.detail)

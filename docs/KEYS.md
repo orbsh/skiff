@@ -18,12 +18,13 @@ CEF calls the browser process's `OnPreKeyEvent` before the page sees a key. Only
 - **Two claims stop the table**: a page session is open (hints, omnibar, help overlay — the
   `SESSION_OPEN` flag, cleared by the page's `/session_done`), or the focused element takes text (the
   `editable.js` report through `/editable`). Alt does not escape either claim: while a field is
-  being typed into, the keyboard is the field's.
-- A `y` waiting for its second key consumes the next press (see "key sequences"); any other key
-  acts as if the sequence never started, so nothing is swallowed.
+  being typed into, the keyboard is the field's. While a field has the caret the bottom bar is in
+  insert mode (`status { insertBg }`, green by default and configurable); `Esc` in the field blurs
+  it, reports focus gone, and returns the bar to normal mode.
 
 A key that carries no text (`Home`, `End`, arrows, `Esc`, `Tab`) arrives with character `0` and is not
-in the table: what it already does (browser scrolling, leaving a field, closing an overlay) is right.
+in the table. `Esc` is handled by `editable.js` when a field has the caret (blur + normal mode);
+otherwise what it already does (browser scrolling, closing an overlay) is right.
 
 ## Destinations: two families, three places
 
@@ -142,7 +143,8 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   the active one by shape alone — thicker by `inset` and flush on the page edge (no left gap).
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
-  luminance; alpha lives in the colour.
+  luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text
+  field has focus; `Esc` in the field returns to normal mode.
 - `hint { fg bg borderColor borderWidth blur chars fontSize opacity textUpper }` — hint labels
   (`chars` is the assignment pool in order; `textUpper` draws capitals).
 - `console { bg fg panel chip line muted }` — the console's palette.

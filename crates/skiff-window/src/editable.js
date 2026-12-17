@@ -85,6 +85,57 @@
     send(editable())
   }
 
+  /** The focused text element, through shadow roots and same-origin frames; a cross-origin frame
+   * itself is returned so Escape can still release it. `null` when focus is not in a field. */
+  function activeTextElement() {
+    if (document.designMode === 'on') return null
+    let el = document.activeElement
+    while (el) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) {
+        el = el.shadowRoot.activeElement
+        continue
+      }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inside = null
+        try {
+          inside = el.contentDocument ? el.contentDocument.activeElement : null
+        } catch {
+          inside = null
+        }
+        if (inside) {
+          el = inside
+          continue
+        }
+        return el
+      }
+      break
+    }
+    return takes_text(el) ? el : null
+  }
+
+  // Escape leaves insert mode: a field with the caret gives it up and reports focus gone, so the
+  // key gate and the status bar return to normal together. Capture phase, so the page's own
+  // input handlers cannot keep the caret stuck after the key.
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = activeTextElement()
+      if (!target) return
+      // The omnibar's field owns Esc: it closes the whole panel, not just its caret.
+      if (target.closest && target.closest('#__skiff_omnibar')) return
+      event.preventDefault()
+      event.stopPropagation()
+      try {
+        target.blur()
+      } catch {
+        /* an element without focus is already out of insert mode */
+      }
+      report()
+    },
+    true,
+  )
+
   // `focusin`/`focusout` bubble, unlike `focus`/`blur`, so one listener each covers the page. The
   // `focusout` one is deferred a task: at that moment the old element is still the active one.
   document.addEventListener('focusin', report, true)

@@ -257,9 +257,9 @@ window the reader was in). The omnibar's background forms remain unbound.
 
 Ctrl and Meta are never taken — a press carrying either is the page's or the compositor's, and the handler lets it through untouched. Alt is ours, because the strip needs keys no page may claim.
 
-Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a text field above all: while the focused element takes text, the page keeps every key in this table, `Alt` included, and while a hint or omnibar session is open it keeps them too. A `d` that scrolls the page someone is typing into is the bug that rule exists to stop. The page reports the fact through `/editable` (the injected `editable.js`), and the browser process reads a flag instead of asking, because a pre-key event cannot wait for a renderer.
+Single keys belong to the page (`s`, `d`, `e`, and the hint labels) — and to a text field above all: while the focused element takes text, the page keeps every key in this table, `Alt` included, and while a hint or omnibar session is open it keeps them too. A `d` that scrolls the page someone is typing into is the bug that rule exists to stop. The page reports the fact through `/editable` (the injected `editable.js`), and the browser process reads a flag instead of asking, because a pre-key event cannot wait for a renderer. While a field has the caret the page's bottom bar enters insert mode (`status { insertBg }`, green by default); `Esc` in the field blurs it and returns the bar to normal.
 
-A key that carries no text — `Home`, `End`, the arrows, `Esc`, `Tab` — is not in the table at all: CEF reports it with character 0, so a row there would take every one of them on the way past, and what they do already (the browser's own scrolling, leaving a field, closing a find bar) is right.
+A key that carries no text — `Home`, `End`, the arrows, `Esc`, `Tab` — is not in the table at all: CEF reports it with character 0, so a row there would take every one of them on the way past, and what they do already (the browser's own scrolling, leaving a field — `editable.js` makes `Esc` release the caret — closing a find bar) is right.
 
 Five keys name nothing skiff has, and each is unbound for a reason rather than by omission:
 
