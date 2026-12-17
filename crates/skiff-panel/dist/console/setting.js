@@ -318,7 +318,7 @@ function crowRow(label, max, step, value, set, paint, onPut) {
         min: "0",
         max: String(max),
         step: String(step),
-        value: num(value(), 3),
+        value: () => num(value(), 3),
         style: () => `background:${paint()};`,
         onInput: (ev) => {
             const n = parseF64(ev.currentTarget.value);
