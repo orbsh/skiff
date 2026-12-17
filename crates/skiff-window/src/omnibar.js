@@ -365,8 +365,9 @@
     },
   })
 
-  // Open pages across every window, in strip order. The marker on each row is the window mode:
-  // square for a nest window, four corners for a swarm window (same as the index's active mark).
+  // Open pages across every window, most recently viewed first (MRU), as `/active_pages` returns
+  // them. The marker on each row is the window mode: square for a nest window, four corners for a
+  // swarm window (same as the index's active mark).
   let activePagesCache = null
 
   function activePagesRows(arg) {

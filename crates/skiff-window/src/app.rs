@@ -107,8 +107,8 @@ thread_local! {
     ///
     /// A page cannot be asked — every page's scripts run in their own renderer — so the console
     /// publishes the list over the verb channel and the browser process keeps the copy. That copy is
-    /// what lets the rail draw the console's interior from *any* page: an index holding seven surfaces
-    /// must read as seven colours in every tab's strip, not only while it is the tab on screen.
+    /// what lets the rail draw the console's interior from *any* page: an index holding nine surfaces
+    /// must read as nine colours in every tab's strip, not only while it is the tab on screen.
     static SECTIONS: RefCell<std::collections::HashMap<i32, (Vec<Value>, String)>> =
         RefCell::new(std::collections::HashMap::new());
 
@@ -126,6 +126,16 @@ thread_local! {
     /// visible pane of a window (tab switch, focus pane, load, window activation) and clears when that
     /// page goes away.
     static ACTIVE_PAGE: Cell<u64> = const { Cell::new(0) };
+
+    /// Pages by recency of viewing, most recent first — the order `p` lists live pages in and
+    /// `x`/`c` (with `Alt+j`/`Alt+k`) walk. Every page becoming the visible pane touches it through
+    /// `set_active_page`; the console (page id 0) is never in it.
+    static RECENT: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+
+    /// True only while an `x`/`c` step is showing the tab it picked. A step must not promote the
+    /// page it lands on to the head of `RECENT`: with a stable order the next press walks on to the
+    /// next older tab instead of bouncing between the last two.
+    static STEPPING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A second owned reference to a CEF browser (the collector keeps the browser it created).
@@ -489,15 +499,30 @@ impl Strip {
         }
     }
 
-    /// Step through the strip, wrapping. Direction is `+1` (next) or `-1` (previous).
+    /// Step through the strip's tabs by MRU order (most recently viewed first), wrapping. Direction
+    /// is `+1` (next, down the recency list) or `-1` (previous). The tab on screen is part of the
+    /// order, so pressing on walks the whole list instead of toggling between two tabs.
     fn step(&self, by: isize) {
-        let len = self.tabs.borrow().len();
+        let ids: Vec<u64> = self
+            .tabs
+            .borrow()
+            .iter()
+            .map(|tab| tab.pane().page_id.get())
+            .collect();
+        let len = ids.len();
         if len < 2 {
             return;
         }
-        let now = self.active.get() as isize;
-        let next = (now + by).rem_euclid(len as isize) as usize;
+        let order = RECENT.with(|recent| mru_order(&ids, &recent.borrow()));
+        let now = self.active.get();
+        let at = order.iter().position(|&i| i == now).unwrap_or(0) as isize;
+        let next = order[(at + by).rem_euclid(len as isize) as usize];
+        if next == now {
+            return;
+        }
+        STEPPING.set(true);
         self.show(next);
+        STEPPING.set(false);
     }
 
     /// Whether the tab on screen is the console — the one page that is never closed and never
@@ -956,8 +981,9 @@ impl Move {
 ///   small move on the cheap key because it is the one you repeat. `h`/`j`/`k`/`l` move a line at a time,
 ///   `g`/`G` jump to the ends;
 /// - `w`/`r` walk the page's own history; `:` opens the blank command line, `o`/`O` the prefilled `open `/`new `/`Alt+o` forms (with `q`/`Q` as the omnibar's second pair, swapped with the index key on 2026-12-16); `f` reloads it, `i` puts the caret in the first field;
-/// - `x`/`c` walk the strip — mudra walked its open-page list, and in skiff that list *is* this window's
-///   tabs, so `x`/`c` and `Alt+j`/`Alt+k` are aliases on one walk;
+/// - `x`/`c` walk the strip in MRU order (most recently viewed first) — mudra walked its open-page
+///   list, and in skiff that list *is* this window's tabs, so `x`/`c` and `Alt+j`/`Alt+k` are aliases
+///   on one walk;
 /// - `?` shows the keymap (reads `/keymap`), `m` exports the page as markdown, `yy`/`yt` copy its address
 ///   or title.
 ///
@@ -2070,6 +2096,7 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
         let on_active_tab = index == strip.active.get();
         drop(tabs);
         drop(removed);
+        forget_recent(gone);
         if active_page_is(gone) {
             // The mark can belong to a tab that is not `strip.active`: the reader can be on the
             // console while the page they came from is the active page. Closing that page must clear
@@ -2093,6 +2120,7 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     // Dropping the Tab drops its BrowserView; CEF may call back into the strip synchronously, so
     // the RefCell borrow must be gone first.
     drop(removed);
+    forget_recent(gone);
     if active_page_is(gone) {
         set_active_page(0);
     }
@@ -2835,13 +2863,49 @@ pub fn tabs_on_ui() -> Value {
 
 // ================= the active page and the rail's verbs =================
 
+/// Tab positions of one strip ordered by viewing recency: pages in `recent` first (in its order),
+/// then pages never seen this run, then `0` entries (the console, or a tab whose row id has not
+/// landed yet). Ties keep strip order. The tab list is `ids`, one `page_id` per tab.
+pub fn mru_order(ids: &[u64], recent: &[u64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..ids.len()).collect();
+    let rank = |id: u64| -> (u8, usize) {
+        if id == 0 {
+            return (2, 0);
+        }
+        match recent.iter().position(|&r| r == id) {
+            Some(at) => (0, at),
+            None => (1, 0),
+        }
+    };
+    order.sort_by_key(|&i| (rank(ids[i]), i));
+    order
+}
+
+/// Drop a page from the recency list (it closed; a closed row's id is never shown again).
+fn forget_recent(id: u64) {
+    if id != 0 {
+        RECENT.with(|recent| recent.borrow_mut().retain(|&r| r != id));
+    }
+}
+
 /// Record which page the reader is looking at and tell every console page in this process.
 ///
 /// The push is a plain global call the panel installs (`__skiff_set_active`): the panel is a tab in
 /// the same process, one `execute_java_script` away, and its own surface is the only thing that needs
 /// the answer live. A console page that has not loaded its script yet misses the call and reads
 /// `/active_page` when it does.
+///
+/// Viewing is also the recency record: outside an `x`/`c` step the page moves to the head of
+/// `RECENT`, which is what `/active_pages` and tab stepping read (see `mru_order`).
 pub fn set_active_page(id: u64) {
+    if id != 0 && !STEPPING.get() {
+        RECENT.with(|recent| {
+            let mut recent = recent.borrow_mut();
+            recent.retain(|&r| r != id);
+            recent.insert(0, id);
+            recent.truncate(64);
+        });
+    }
     let changed = ACTIVE_PAGE.with(|active| {
         if active.get() == id {
             false
@@ -2959,12 +3023,13 @@ pub fn active_page() -> String {
     json!({ "ok": true, "page_id": ACTIVE_PAGE.with(|active| active.get()) }).to_string()
 }
 
-/// `/active_pages`: every open page in every window, in strip order, with the window mode it lives
-/// in (`nest` = a window holding the console, `swarm` = a page-only window). The omnibar's `p` list
-/// draws the square/corners marker from this mode, the same distinction the index's active-row mark
+/// `/active_pages`: every open page in every window, most recently viewed first (MRU), with the
+/// window mode it lives in (`nest` = a window holding the console, `swarm` = a page-only window).
+/// Pages never viewed this run follow in strip order. The omnibar's `p` list shows this order, and
+/// draws the square/corners marker from the mode — the same distinction the index's active-row mark
 /// makes.
 pub fn active_pages() -> String {
-    let pages: Vec<Value> = STRIPS.with(|strips| {
+    let found: Vec<(u64, Value)> = STRIPS.with(|strips| {
         let mut out = Vec::new();
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
@@ -2980,18 +3045,24 @@ pub fn active_pages() -> String {
                     if id == 0 {
                         continue;
                     }
-                    out.push(json!({
-                        "page_id": id,
-                        "title": pane.title.borrow().clone(),
-                        "url": pane.url.clone(),
-                        "mode": mode,
-                        "active": ti == active_tab && pi == tab.focused.get(),
-                    }));
+                    out.push((
+                        id,
+                        json!({
+                            "page_id": id,
+                            "title": pane.title.borrow().clone(),
+                            "url": pane.url.clone(),
+                            "mode": mode,
+                            "active": ti == active_tab && pi == tab.focused.get(),
+                        }),
+                    ));
                 }
             }
         }
         out
     });
+    let ids: Vec<u64> = found.iter().map(|(id, _)| *id).collect();
+    let order = RECENT.with(|recent| mru_order(&ids, &recent.borrow()));
+    let pages: Vec<Value> = order.into_iter().map(|i| found[i].1.clone()).collect();
     json!({ "ok": true, "pages": pages }).to_string()
 }
 

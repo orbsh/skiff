@@ -217,12 +217,12 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | --- | --- |
 | `s` / `S` / `Alt+s` | hints: the three destinations below |
 | `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three (`q`/`Q` are `o`/`O`'s second names) |
-| `p` | the open pages across all windows in the omnibar prefilled `pages `; the row marker is a square for a nest window and four corners for a swarm window |
+| `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for a nest window and four corners for a swarm window |
 | `a` | toggle the index tab |
 | `:` | the blank omnibar command line (commands `open`, `new`, `console`, `pages`, `q`, and user-defined ones) |
 | `Alt+a` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
-| `Alt+j` / `Alt+k` | next / previous tab, wrapping (`j` down, `k` up) |
-| `x` / `c` | the same walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
+| `Alt+j` / `Alt+k` | next / previous tab, walking the window's tabs in MRU order (most recently viewed first), wrapping (`j` down/older, `k` up/newer) |
+| `x` / `c` | the same MRU walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
 | `z` | close this page, marking it read; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
 | `Z` | close this page, mark it unread, and return to the index of the window holding the console (a swarm window closes and raises another window's console) |
 | `e` / `E` | half a page up / a page up |
