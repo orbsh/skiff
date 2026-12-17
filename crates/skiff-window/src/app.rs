@@ -1120,7 +1120,10 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         // Two families, three destinations.
         (b's', false) => Action::Session(session::HINT),
         (b'S', false) => Action::Session(session::HINT_TAB),
+        (b'S', true) => Action::Session(session::HINT_TAB_BG),
         (b's', true) => Action::Session(session::HINT_WINDOW),
+        (b'O', true) => Action::Session(session::HINT_SWARM_BG),
+        (b'W', true) => Action::Session(session::HINT_SWARM_BG),
         (b'o', false) => Action::Session(session::OMNIBAR),
         (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
         (b'q', false) => Action::Session(session::OMNIBAR),
@@ -1189,7 +1192,9 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "command" => Action::Session(session::COMMAND),
         "hint" => Action::Session(session::HINT),
         "hintTab" => Action::Session(session::HINT_TAB),
+        "hintTabBg" => Action::Session(session::HINT_TAB_BG),
         "hintWindow" => Action::Session(session::HINT_WINDOW),
+        "hintSwarmBg" => Action::Session(session::HINT_SWARM_BG),
         "omnibar" => Action::Session(session::OMNIBAR),
         "omnibarTab" => Action::Session(session::OMNIBAR_TAB),
         "omnibarWindow" => Action::Session(session::OMNIBAR_WINDOW),
@@ -1268,7 +1273,9 @@ pub mod session {
     pub enum Session {
         Hint,
         HintTab,
+        HintTabBg,
         HintWindow,
+        HintSwarmBg,
         Omnibar,
         OmnibarTab,
         OmnibarWindow,
@@ -1282,7 +1289,9 @@ pub mod session {
             match self {
                 Session::Hint => "window.__skiff_hint && window.__skiff_hint(\"here\")",
                 Session::HintTab => "window.__skiff_hint && window.__skiff_hint(\"tab\")",
+                Session::HintTabBg => "window.__skiff_hint && window.__skiff_hint(\"tab-bg\")",
                 Session::HintWindow => "window.__skiff_hint && window.__skiff_hint(\"window\")",
+                Session::HintSwarmBg => "window.__skiff_hint && window.__skiff_hint(\"swarm-bg\")",
                 Session::Omnibar => "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")",
                 Session::OmnibarTab => "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")",
                 Session::OmnibarWindow => "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")",
@@ -1306,7 +1315,9 @@ pub mod session {
     /// them by name).
     pub const HINT: Session = Session::Hint;
     pub const HINT_TAB: Session = Session::HintTab;
+    pub const HINT_TAB_BG: Session = Session::HintTabBg;
     pub const HINT_WINDOW: Session = Session::HintWindow;
+    pub const HINT_SWARM_BG: Session = Session::HintSwarmBg;
     pub const OMNIBAR: Session = Session::Omnibar;
     pub const OMNIBAR_TAB: Session = Session::OmnibarTab;
     pub const OMNIBAR_WINDOW: Session = Session::OmnibarWindow;
@@ -1486,7 +1497,19 @@ pub fn open_window_at(url: &str) {
 ///
 /// Returns whether CEF made the window, which is what `/window_open` over the control socket answers.
 pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
-    open_window_with(&[(url.to_string(), page_id)], false)
+    open_window_with(&[(url.to_string(), page_id)], false, false)
+}
+
+/// A swarm window opened in the background (`hintSwarmBg`): the window exists and its page loads,
+/// but it is not activated and does not take focus from the window the reader was in. A page already
+/// live elsewhere is left where it is — raising it would be the opposite of background.
+pub fn open_window_background(url: &str, page_id: Option<u64>) -> bool {
+    if let Some(pid) = page_id
+        && live_pane(pid).is_some()
+    {
+        return true;
+    }
+    open_window_with(&[(url.to_string(), page_id)], false, true)
 }
 
 /// A page that is currently in a tab and is being opened as a swarm window (Alt+s on an index row):
@@ -1589,15 +1612,19 @@ pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
 
 /// A tab in the window this browser belongs to. Called from the page (a hint taken with `Shift`), so it
 /// arrives knowing which browser asked.
-pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool) {
+pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool, page_id: Option<u64>) {
     match browser.and_then(strip_of) {
         Some(strip) => {
-            strip.open(url, foreground, 0);
+            strip.open(url, foreground, page_id.unwrap_or(0));
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
         None => {
-            open_window(url);
+            if foreground {
+                open_window_for(url, page_id);
+            } else {
+                open_window_background(url, page_id);
+            }
         }
     }
 }
@@ -1624,7 +1651,11 @@ pub fn open_tab_in_window(window_id: &str, url: &str, page_id: Option<u64>, fore
         }
         return made;
     }
-    open_window_for(url, page_id)
+    if foreground {
+        open_window_for(url, page_id)
+    } else {
+        open_window_background(url, page_id)
+    }
 }
 
 /// The window an external open should join: the focused one, else the one holding the console, else
@@ -2665,6 +2696,10 @@ wrap_window_delegate! {
     struct SkiffWindow {
         strip: Rc<Strip>,
         registered: Cell<bool>,
+        // Created without taking focus (`hintSwarmBg`): show it, then hand activation back.
+        background: Cell<bool>,
+        // The window that held focus before this background one was created.
+        restore: RefCell<Option<Window>>,
     }
 
     impl ViewDelegate {
@@ -2723,9 +2758,19 @@ wrap_window_delegate! {
             }
             window.show();
             self.strip.show(self.strip.active.get());
-            // A window is created in front: CEF's activation callback confirms it, and this keeps
-            // the load that is about to land from being refused the active mark before that callback.
-            self.strip.focused.set(true);
+            if self.background.get() {
+                // Show() can activate the new window; hand focus back to the window the reader was
+                // in. Background means loaded and placed, never raised or focused.
+                self.strip.focused.set(false);
+                window.deactivate();
+                if let Some(window) = self.restore.borrow().as_ref().map(retain) {
+                    window.activate();
+                }
+            } else {
+                // A window is created in front: CEF's activation callback confirms it, and this keeps
+                // the load that is about to land from being refused the active mark before that callback.
+                self.strip.focused.set(true);
+            }
             if !self.registered.replace(true) {
                 LIVE.fetch_add(1, Ordering::SeqCst);
             }
@@ -2872,7 +2917,7 @@ pub fn app() -> App {
 /// This is a **swarm** window: one page, one window, no console (ADR-0003/0006). The nest shape is
 /// [`open_window_with`] with `console`: its strip always carries the index as its first tab.
 pub fn open_window(target: &str) -> bool {
-    open_window_with(&[(target.to_string(), None)], false)
+    open_window_with(&[(target.to_string(), None)], false, false)
 }
 
 /// One window holding `targets` as tabs, in order; the first is the one on screen.
@@ -2885,7 +2930,19 @@ pub fn open_window(target: &str) -> bool {
 /// the window's whole life — there is no window without an index in it, not even one with no pages
 /// (ADR-0006) — so the visible tab is the first target, or the console when there is none. A swarm
 /// window gets exactly what it was asked for and no index at all.
-fn open_window_with(targets: &[(String, Option<u64>)], console: bool) -> bool {
+fn open_window_with(targets: &[(String, Option<u64>)], console: bool, background: bool) -> bool {
+    // Capture who had focus before adding a background window so the new window can hand it back.
+    let previous = if background {
+        STRIPS.with(|strips| {
+            strips
+                .borrow()
+                .iter()
+                .find(|s| s.focused.get())
+                .and_then(|s| s.window.borrow().as_ref().map(retain))
+        })
+    } else {
+        None
+    };
     let strip = Rc::new(Strip {
         window: Rc::new(RefCell::new(None)),
         tabs: RefCell::new(Vec::new()),
@@ -2905,7 +2962,12 @@ fn open_window_with(targets: &[(String, Option<u64>)], console: bool) -> bool {
     if targets.is_empty() && !console {
         strip.open(CONSOLE, true, 0);
     }
-    let mut window_delegate = SkiffWindow::new(Rc::clone(&strip), Cell::new(false));
+    let mut window_delegate = SkiffWindow::new(
+        Rc::clone(&strip),
+        Cell::new(false),
+        Cell::new(background),
+        RefCell::new(previous),
+    );
     window_create_top_level(Some(&mut window_delegate));
     let made = strip.window.borrow().is_some();
     if !made {
@@ -3053,7 +3115,7 @@ fn remembered() -> Vec<(String, Option<u64>)> {
 /// guess that opens five windows is worse than a strip of five tabs.
 fn restore() -> (bool, usize) {
     let targets = remembered();
-    let made = open_window_with(&targets, true);
+    let made = open_window_with(&targets, true, false);
     crate::trace(&format!(
         "restored {} page(s) from the last session ({made})",
         targets.len()

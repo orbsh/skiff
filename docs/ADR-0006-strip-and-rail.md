@@ -219,7 +219,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 
 | key | meaning |
 | --- | --- |
-| `s` / `S` / `Alt+s` | hints: the three destinations below |
+| `s` / `S` / `Alt+s` / `Alt+Shift+s` / `Alt+Shift+o` | hints: foreground and background destinations below (`Alt+Shift+w` aliases `Alt+Shift+o`) |
 | `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three (`q`/`Q` are `o`/`O`'s second names) |
 | `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for a nest window and four corners for a swarm window |
 | `a` | toggle the index tab |
@@ -248,9 +248,12 @@ The same modifier settles the destination a hint (or an omnibar entry) has, with
 | | this tab | new tab, this window | swarm window |
 | --- | --- | --- | --- |
 | hint | `s` | `S` | `Alt+s` |
+| hint, background | — | `Alt+Shift+s` | `Alt+Shift+o` / `Alt+Shift+w` |
 | omnibar | `o` | `O` | `Alt+o` |
 
-Background variants (`Alt+Shift`… ) are not bound: the tab verb already takes a `background` flag, and no key presses it yet.
+Background hints are `hintTabBg` (`Alt+Shift+s`: a hidden tab in this window, no switch) and
+`hintSwarmBg` (`Alt+Shift+o` / `Alt+Shift+w`: a swarm window created without taking focus from the
+window the reader was in). The omnibar's background forms remain unbound.
 
 Ctrl and Meta are never taken — a press carrying either is the page's or the compositor's, and the handler lets it through untouched. Alt is ours, because the strip needs keys no page may claim.
 

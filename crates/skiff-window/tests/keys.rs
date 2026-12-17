@@ -52,7 +52,10 @@ fn alt_c_was_retired_for_alt_q() {
 fn s_and_o_pick_a_destination_by_modifier() {
     assert_eq!(shortcut(b's', false), Some(Action::Session(session::HINT)));
     assert_eq!(shortcut(b'S', false), Some(Action::Session(session::HINT_TAB)));
+    assert_eq!(shortcut(b'S', true), Some(Action::Session(session::HINT_TAB_BG)));
     assert_eq!(shortcut(b's', true), Some(Action::Session(session::HINT_WINDOW)));
+    assert_eq!(shortcut(b'O', true), Some(Action::Session(session::HINT_SWARM_BG)));
+    assert_eq!(shortcut(b'W', true), Some(Action::Session(session::HINT_SWARM_BG)));
     assert_eq!(shortcut(b'o', false), Some(Action::Session(session::OMNIBAR)));
     assert_eq!(shortcut(b'O', false), Some(Action::Session(session::OMNIBAR_TAB)));
     assert_eq!(shortcut(b'o', true), Some(Action::Session(session::OMNIBAR_WINDOW)));

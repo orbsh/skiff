@@ -154,7 +154,13 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
-            crate::app::open_or_move_window(url, page_id);
+            let background =
+                value.get("background").and_then(serde_json::Value::as_bool) == Some(true);
+            if background {
+                crate::app::open_window_background(url, page_id);
+            } else {
+                crate::app::open_or_move_window(url, page_id);
+            }
             Some(r#"{"ok":true}"#.to_string())
         }
         // The daemon's way of raising a page: `/focus_page` names the page and the target the window
@@ -173,13 +179,13 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
             if browser.is_some() {
-                crate::app::open_tab_at(browser, url, foreground);
+                crate::app::open_tab_at(browser, url, foreground, page_id);
             } else if let Some(window) = value.get("window").and_then(serde_json::Value::as_str) {
                 // A daemon frame names the window the console lives in: an index click opens a tab
                 // there rather than a new swarm window.
                 crate::app::open_tab_in_window(window, url, page_id, foreground);
             } else {
-                crate::app::open_tab_at(browser, url, foreground);
+                crate::app::open_tab_at(browser, url, foreground, page_id);
             }
             Some(r#"{"ok":true}"#.to_string())
         }

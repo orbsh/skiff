@@ -258,11 +258,19 @@
     if (open) tell('/session_done', {})
   }
 
-  /** Where a hint can send what it found: this page, this strip's new tab, or a window of its own. */
+  /** Where a hint can send what it found: this page, this strip's new tab (foreground or background),
+   * or a window of its own (foreground or background). */
   function follow(url, mode) {
-    if (mode === 'tab' || mode === 'window' || mode === 'tile') {
-      const verb = mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
-      return tell(verb, { url })
+    if (mode === 'tab' || mode === 'tab-bg' || mode === 'window' || mode === 'swarm-bg' || mode === 'tile') {
+      const verb =
+        mode === 'tab' || mode === 'tab-bg'
+          ? '/tab_open'
+          : mode === 'tile'
+            ? '/tile_open'
+            : '/window_open'
+      const body = { url }
+      if (mode === 'tab-bg' || mode === 'swarm-bg') body.background = true
+      return tell(verb, body)
     }
     // In place, even for a link that would open a tab of its own: this mode's promise is that the page
     // you are reading is the page that changes.
@@ -306,8 +314,14 @@
     if (rowId) {
       done()
       ring(el)
-      if (mode === 'window' || mode === 'tile') {
-        tell('/window_open', { url: href || '', page_id: rowId })
+      if (mode === 'window' || mode === 'tile' || mode === 'swarm-bg') {
+        tell('/window_open', {
+          url: href || '',
+          page_id: rowId,
+          background: mode === 'swarm-bg',
+        })
+      } else if (mode === 'tab-bg') {
+        tell('/tab_open', { url: href || '', page_id: rowId, background: true })
       } else {
         tell('/focus_page', { page_id: rowId })
       }

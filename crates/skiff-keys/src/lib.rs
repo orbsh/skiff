@@ -23,7 +23,9 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "command", group: "Modes", label: "command line", help: "open the omnibar command line", keys: &[":"] },
     Binding { action: "hint", group: "Modes", label: "hint here", help: "follow a link in this page", keys: &["s"] },
     Binding { action: "hintTab", group: "Modes", label: "hint in tab", help: "follow a link in a new tab", keys: &["S"] },
+    Binding { action: "hintTabBg", group: "Modes", label: "hint in background tab", help: "follow a link in a new tab without switching to it", keys: &["Alt+Shift+s"] },
     Binding { action: "hintWindow", group: "Modes", label: "hint in window", help: "follow a link in a new window", keys: &["Alt+s"] },
+    Binding { action: "hintSwarmBg", group: "Modes", label: "hint in background window", help: "follow a link in a new window without taking focus", keys: &["Alt+Shift+o", "Alt+Shift+w"] },
     Binding { action: "omnibar", group: "Modes", label: "open", help: "open a url or search in this page", keys: &["o", "q"] },
     Binding { action: "omnibarTab", group: "Modes", label: "open in tab", help: "open a url or search in a new tab", keys: &["O", "Q"] },
     Binding { action: "omnibarWindow", group: "Modes", label: "open in window", help: "open a url or search in a new window", keys: &["Alt+o"] },
@@ -51,18 +53,30 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "closeUnread", group: "Page", label: "close page, mark unread, back to index", help: "close the current tab, mark it unread, and return to the index", keys: &["Z"] },
 ];
 
-/// Parse a key spec (`"a"`, `"S"`, `"?"`, `"Alt+s"`, `"Space"`) into the byte and Alt flag the
-/// pre-key handler sees. `None` for anything malformed or non-ASCII — the key table is ASCII.
+/// Parse a key spec (`"a"`, `"S"`, `"?"`, `"Alt+s"`, `"Space"`, `"Alt+Shift+s"`) into the byte and
+/// Alt flag the pre-key handler sees. Shift is carried by the byte (an uppercase ASCII letter): the
+/// pre-key event restores the shifted glyph and keeps only the Alt bit as a separate flag. `None` for
+/// anything malformed or non-ASCII — the key table is ASCII.
 pub fn parse_key(spec: &str) -> Option<(u8, bool)> {
     let s = spec.trim();
     if s.is_empty() {
         return None;
     }
-    let (alt, rest) = match s.strip_prefix("Alt+") {
-        Some(rest) => (true, rest),
-        None => (false, s),
-    };
-    let byte = match rest {
+    let mut alt = false;
+    let mut shift = false;
+    let mut rest = s;
+    loop {
+        if let Some(r) = rest.strip_prefix("Alt+") {
+            alt = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("Shift+") {
+            shift = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let mut byte = match rest {
         "Space" | "space" | "SPC" | " " => b' ',
         _ => {
             let mut chars = rest.chars();
@@ -73,6 +87,9 @@ pub fn parse_key(spec: &str) -> Option<(u8, bool)> {
             c as u8
         }
     };
+    if shift && byte.is_ascii_lowercase() {
+        byte = byte.to_ascii_uppercase();
+    }
     Some((byte, alt))
 }
 
@@ -157,6 +174,14 @@ mod tests {
                 assert!(parse_key(spec).is_some(), "{}: {spec}", b.action);
             }
         }
+    }
+
+    #[test]
+    fn alt_shift_keeps_the_shifted_glyph_and_the_alt_flag() {
+        assert_eq!(parse_key("Alt+Shift+s"), Some((b'S', true)));
+        assert_eq!(parse_key("Alt+Shift+o"), Some((b'O', true)));
+        assert_eq!(parse_key("Alt+Shift+w"), Some((b'W', true)));
+        assert_eq!(parse_key("Shift+s"), Some((b'S', false)));
     }
 
     #[test]

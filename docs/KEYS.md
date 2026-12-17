@@ -33,11 +33,14 @@ one destination rule — plain is here, Shift is a new tab of this window, Alt i
 | | this tab | new tab, this window | swarm window |
 | --- | --- | --- | --- |
 | hint | `s` | `S` | `Alt+s` |
+| hint, background | — | `Alt+Shift+s` | `Alt+Shift+o` / `Alt+Shift+w` |
 | omnibar | `o` | `O` | `Alt+o` |
 
 `q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
-swap moved `a` to the index toggle and `Alt+a` to the console surface menu). Background forms
-(`Alt+Shift`…) are not bound yet: `/tab_open` already accepts `background`, and no key sends it.
+swap moved `a` to the index toggle and `Alt+a` to the console surface menu). Background hints open
+without focusing: `Alt+Shift+s` (`hintTabBg`) adds a hidden tab in this window, and `Alt+Shift+o`
+or `Alt+Shift+w` (`hintSwarmBg`) creates a swarm window without activating it. The omnibar has no
+background forms bound yet.
 
 On the console page (which never navigates — ADR-0006) an in-place hint or omnibar session is moved
 beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
@@ -51,6 +54,7 @@ beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
 | `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the nest/swarm marker |
 | `:` | `command` | the blank omnibar command line |
 | `s` / `S` / `Alt+s` | `hint` / `hintTab` / `hintWindow` | hint here / new tab / swarm window |
+| `Alt+Shift+s` / `Alt+Shift+o` (`Alt+Shift+w`) | `hintTabBg` / `hintSwarmBg` | hint into a background tab / background swarm window, without switching or focusing |
 | `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / swarm window |
 | `i` | `insert` | put the caret in the page's first text field |
 | `?` | `help` | keymap overlay (`help.js` reads `/keymap`, shows effective keys by group) |
@@ -165,8 +169,7 @@ keys {
 ```
 
 An overridden action uses its override keys instead of its defaults, so a rebind moves an action
-rather than leaving both active. Only well-formed key specs count (ASCII, optional `Alt+`, `Space`
-spelled out). `keybindings` also merges per key across layers (an override in `local.kdl` does not
+rather than leaving both active. Only well-formed key specs count (ASCII, optional `Alt+` and `Shift+` prefixes, `Space` spelled out). `keybindings` also merges per key across layers (an override in `local.kdl` does not
 erase another key from the file), and the store keeps `keybindings` overrides as a JSON object keyed
 the same way.
 
@@ -182,4 +185,3 @@ launch/setup groups: extraction rules are also mirrored as store rows (see `docs
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
 | `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
-| `Alt+Shift`… | background hint/omnibar forms: `/tab_open` has the flag, no key presses it yet |

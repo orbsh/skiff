@@ -36,7 +36,8 @@ Hints choose the destination, each with a foreground and a background form:
 
 Background means what it says in both cases: the page is created, recorded and loaded, and nothing is
 raised. A background tab is marked unread; a background swarm window is created unfocused and left for
-the WM to place.
+the WM to place. Implemented 2026-12-17 as `hintTabBg` (`Alt+Shift+s`) and `hintSwarmBg`
+(`Alt+Shift+o` / `Alt+Shift+w`).
 
 ## Consequences
 
