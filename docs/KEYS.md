@@ -67,6 +67,7 @@ beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a swarm window closes the window |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index (a swarm window closes and raises another window's console) |
+| `Ctrl+i` | — | toggle this tab's DevTools (fixed browser shortcut, not remapped by `keys { }`) |
 
 The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
 (`e`/`E`, `d`/`D`, with `Space` as page-down's second spelling). The arithmetic is the page's

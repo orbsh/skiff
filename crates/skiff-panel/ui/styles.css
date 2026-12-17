@@ -277,10 +277,17 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .node.closed > .ncard .link { color: var(--muted); }
 
 /* The page the reader is looking at wears the console's own selection mark: the chip colour
-   behind the row and a 2px amber edge on its left. It is the browser process's active page, not
-   the row last pressed — the rail, the tab, and this entry are one fact seen in three places.
-   `:not(.closed)` keeps a dead row from wearing a live page's card. */
-.node.on:not(.closed) > .ncard { background: var(--chip); box-shadow: inset 2px 0 0 var(--on); border-radius: 6px; }
+   behind the row and an amber vertical bar just before the title. The bar is a straight 2px
+   rule, not an inset shadow on the rounded card (that followed the card's corners and read as a
+   bracket); 66px is where the title's leading gap begins (tw 16 + gaps 18 + read mark 16 +
+   close slot 16), leaving the bar 5px from the title. The bar is the browser process's active
+   page, not the row last pressed — the rail, the tab, and this entry are one fact seen in three
+   places. `:not(.closed)` keeps a dead row from wearing a live page's card. */
+.node.on:not(.closed) > .ncard { background: var(--chip); border-radius: 6px; position: relative; }
+.node.on:not(.closed) > .ncard::before {
+  content: ""; position: absolute; left: 66px; top: 4px; bottom: 4px; width: 2px;
+  border-radius: 1px; background: var(--on); pointer-events: none;
+}
 .node.on:not(.closed) > .ncard .link { color: var(--sel); }
 /* tags stay on the link's line; more capsules than fit scroll sideways */
 /* ONE pill for the whole row, not a pill per tag: this strip is a single control

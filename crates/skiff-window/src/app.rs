@@ -37,6 +37,7 @@ use crate::{Registry, Sink};
 
 /// Key flags as CEF defines them (`cef_event_flags_t`); the binding exposes no enum for these.
 const SHIFT_DOWN: u32 = 1 << 1;
+const CONTROL_DOWN: u32 = 1 << 2;
 const ALT_DOWN: u32 = 1 << 3;
 
 /// Windows alive in this process. The last one closing ends the message loop.
@@ -947,9 +948,18 @@ wrap_keyboard_handler! {
             }
             let alt = event.modifiers & ALT_DOWN != 0;
             let shift = event.modifiers & SHIFT_DOWN != 0;
-            // Ctrl and Meta stay the page's (and the compositor's); Alt is ours because the strip needs
-            // keys that no page can claim.
-            if event.modifiers & !(ALT_DOWN | SHIFT_DOWN) != 0 {
+            let ctrl = event.modifiers & CONTROL_DOWN != 0;
+            // Ctrl and Meta stay the page's (and the compositor's) except for Ctrl+i, which opens
+            // or closes this tab's DevTools; Alt is ours because the strip needs keys no page can
+            // claim.
+            if event.modifiers & !(ALT_DOWN | SHIFT_DOWN | CONTROL_DOWN) != 0 {
+                return 0;
+            }
+            if ctrl {
+                let vk = (event.windows_key_code & 0xff) as u8;
+                if !alt && !shift && vk.eq_ignore_ascii_case(&b'i') {
+                    return i32::from(devtools(browser));
+                }
                 return 0;
             }
             // Two claims the page can have on the keyboard, both read here rather than asked for: hints
@@ -1311,6 +1321,22 @@ const FOCUS_FIELD: &str = "window.__skiff_focus_field && window.__skiff_focus_fi
 /// `?`: the page-side keymap overlay. Like hints, the session flag is held until the page's
 /// overlay says it closed (`/session_done`), so the keys it shows cannot scroll the page under it.
 const HELP_CALL: &str = "window.__skiff_help && window.__skiff_help()";
+
+fn devtools(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else {
+        return false;
+    };
+    let Some(host) = browser.host() else {
+        return false;
+    };
+    if host.has_dev_tools() != 0 {
+        host.close_dev_tools();
+    } else {
+        // No window_info: CEF opens DevTools in its default manner (docked to this browser).
+        host.show_dev_tools(None, None, None, None);
+    }
+    true
+}
 
 fn help(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else {
