@@ -28,6 +28,9 @@ libc = { workspace = true }
 # `os::shutdown_signal` — SIGTERM/SIGINT turn into a future the daemon selects on. Keeping it in
 # tokio is cheaper than hand-rolling a self-pipe, and tokio is already in the workspace's set.
 tokio = { workspace = true }
+# The loopback HTTP/JSON listener's WebSocket upgrade (ADR-0004: the event stream rides WS).
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

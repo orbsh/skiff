@@ -166,8 +166,8 @@ erase another key from the file), and the store keeps `keybindings` overrides as
 the same way.
 
 `extract { }`, `extensions { }`, `pages { exclude }`, `commands { }` and `server { port }` are
-launch/setup groups (extraction rules and the server table are also mirrored as store rows — see
-`docs/SCHEMA.md`).
+launch/setup groups: extraction rules are also mirrored as store rows (see `docs/SCHEMA.md`), and
+`server { port N }` configures the daemon's loopback HTTP/JSON listener (`"off"` closes it).
 
 ## Deliberately unbound
 

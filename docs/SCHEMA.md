@@ -243,5 +243,11 @@ epoch: there is one writer and it is the notifier.
   `$XDG_RUNTIME_DIR/skiffd.sock` (skiff-ipc). The console does not use a socket at all: its
   `__skiff_invoke` posts a CEF process message to the browser process, which calls the same verb
   dispatcher in-process and resolves the promise with `__skiff_resolve`.
+- The optional loopback listener (`server { port N }`, default 8899; `"off"` closes it) serves the
+  same handler table over HTTP/JSON: `POST /<verb>` with a JSON object body, `GET /config` and
+  `GET /status`, and `GET /events` upgraded to a WebSocket that follows new event-log rows
+  (`{"type":"events","events":[…],"head":N}`; `?since=N` starts from an earlier cursor, otherwise
+  the current head). Same verbs, same payloads, one dispatch; it is never on the daemon's critical
+  path (an occupied port only logs `http: disabled`).
 - The console never speaks okm's byte layer; it reads shapes the daemon answers (`/forest`,
   `/ctx_pages`, `/config`, …) and treats namespace ids and key layouts as this document defines them.

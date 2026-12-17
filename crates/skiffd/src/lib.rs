@@ -16,6 +16,7 @@ pub mod client;
 pub mod config;
 pub mod delta;
 pub mod export;
+pub mod http;
 pub mod extract;
 pub mod interchange;
 pub mod save;

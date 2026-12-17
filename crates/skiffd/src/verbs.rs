@@ -220,6 +220,7 @@ impl Verbs {
             // whoever asks (the console, the CLI), because both carriers end here.
             "/focus_page" => self.focus_page(req),
             "/reopen" => self.reopen(req),
+            "/open" => self.open(req),
             // Hover fallback: make the page's thumbnail once and answer it inline.
             "/shot" => self.shot(req),
             // Read-only derived-artifact lookups for the rail: the sidecar palette and the thumbnail
@@ -1652,16 +1653,24 @@ fn base64(bytes: &[u8]) -> String {
 impl Verbs {
     /// The newest `tail` rows of the event log, plus its head id.
     fn events(&mut self, req: &Value) -> Result<Value, String> {
-        let tail = req
-            .get("tail")
-            .and_then(Value::as_u64)
-            .unwrap_or(50)
-            .min(500) as usize;
         let head = self.store.event_head().map_err(err)?;
-        let from = head.saturating_sub(tail as u64);
+        let (from, take) = match req.get("cursor").and_then(Value::as_u64) {
+            Some(cursor) => {
+                let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(50).min(500) as usize;
+                (cursor, limit)
+            }
+            None => {
+                let tail = req
+                    .get("tail")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .min(500) as usize;
+                (head.saturating_sub(tail as u64), tail)
+            }
+        };
         let rows: Vec<Value> = self
             .store
-            .events_since(from, tail)
+            .events_since(from, take)
             .map_err(err)?
             .into_iter()
             .map(|(id, e)| {
@@ -1672,6 +1681,35 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "events": rows, "head": head }))
+    }
+
+    /// `/open {url, page_id?}`: ask the window holding the console (else the first registered window)
+    /// to open the url as a tab. The daemon does not make windows; it routes to the browser process
+    /// that registered one (ADR-0002). The same verb is reachable from the socket and HTTP.
+    fn open(&mut self, req: &Value) -> Result<Value, String> {
+        let url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .ok_or("/open needs a url")?
+            .to_string();
+        let page_id = req.get("page_id").and_then(Value::as_u64);
+        let inventory = self.windows()?;
+        let windows = inventory.windows();
+        let target = windows
+            .iter()
+            .find(|w| w.console)
+            .or_else(|| windows.first())
+            .ok_or("no window is registered: open a window first")?;
+        let mut frame = json!({ "verb": "/tab_open", "window": target.id, "url": url });
+        if let Some(id) = page_id {
+            frame["page_id"] = json!(id);
+        }
+        inventory
+            .deliver(&target.id, &frame.to_string())
+            .map_err(|e| format!("window {}: {e}", target.id))?;
+        Ok(json!({ "url": url, "window": target.id }))
     }
 
     fn hook_list(&self) -> Result<Value, String> {

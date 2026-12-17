@@ -559,8 +559,7 @@ fn parse_err(e: kdl::KdlError) -> String {
 }
 
 /// KDL text -> flat config dict (Python `parse`). The `keys` group is
-/// emitted under a `keybindings` sub-object; `server` parses but is not
-/// consumed (the ports are compile-time constants in skiffd).
+/// emitted under a `keybindings` sub-object. `server` lands under a `server` object.
 pub fn parse(text: &str) -> Result<Value, String> {
     let doc: kdl::KdlDocument = text.parse().map_err(parse_err)?;
     let mut out = serde_json::Map::new();
@@ -642,6 +641,20 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 "pages".to_string(),
                 serde_json::json!({ "exclude": exclude }),
             );
+        } else if gname == "server" {
+            // The loopback HTTP/JSON listener (ADR-0004): `port N` enables it, `port "off"` (or a
+            // missing group) leaves it closed. Parsed here so `/config` carries what the daemon read.
+            let mut server = serde_json::Map::new();
+            for child in children(group) {
+                if child.name().value() == "port"
+                    && let Some(arg) = first_arg(child)
+                {
+                    server.insert("port".to_string(), to_json(arg, true));
+                }
+            }
+            if !server.is_empty() {
+                out.insert("server".to_string(), Value::Object(server));
+            }
         } else if gname == "keys" {
             // per-key entries: child name = key, first arg = command name
             let kb = out
@@ -1246,6 +1259,8 @@ scroll { stepLines 4 }
             "shipped config must not override keys"
         );
         assert!(cfg.get("port").is_none(), "server group must not leak");
+        // the loopback HTTP port is parsed (config.kdl ships 8899; the daemon decides whether to bind).
+        assert_eq!(cfg["server"]["port"], json!(8899));
         // the guest declaration: a RELATIVE cmd (the host resolves it against
         // this file's directory) and the block spelling's options
         assert_eq!(

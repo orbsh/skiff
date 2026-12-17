@@ -635,8 +635,20 @@ fn trim(s: &str, n: usize) -> String {
     }
 }
 
+/// The optional loopback HTTP port from the merged config (`server { port N }`, or `"off"`).
+fn http_port(cfg: &Value) -> Option<u16> {
+    match cfg.get("server").and_then(|s| s.get("port")) {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 0),
+        _ => None,
+    }
+}
+
 fn run(socket: Option<&Path>) -> Result<(), String> {
     let cfg = load_config()?;
+    let http = http_port(&cfg);
     let path = client::socket_path(&cfg, socket)?;
     // One daemon per data directory, enforced by the OS rather than by a socket's existence: the
     // lock is taken before the socket is bound, so two `skiffd run` racing for the same store cannot
@@ -660,6 +672,14 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // lost when it is in fact in another directory.
     println!("skiffd listening on {}", path.display());
     println!("store: {}", data_dir()?.join("store").display());
+    // The loopback HTTP/JSON listener (ADR-0004) is optional and never on the critical path: an
+    // occupied port or `server { port "off" }` leaves the socket carrier alone.
+    if let Some(port) = http {
+        match skiffd::http::spawn(port, Arc::clone(&verbs)) {
+            Ok(bound) => println!("http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"),
+            Err(e) => eprintln!("http: disabled ({e})"),
+        }
+    }
     // One thread per connection, because the connections are not alike: a CLI call is one line in and
     // one line out, while a window's registration stays open for as long as the window lives. Serving
     // them in order would let one open registration hold the socket every other caller needs.

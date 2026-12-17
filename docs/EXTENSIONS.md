@@ -174,7 +174,7 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | not yet (P4b) |
 | `skiff:fill_password` ask face and `rbw` guest | not yet (P4b) |
 | `host:invoke` | not yet (P4b) |
-| loopback HTTP carrier + WS event stream (`server { port }`) | not yet (P4b; `server` parses, unused) |
+| loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow; `/exec_js` still open |
 | page-text export to a runner | not yet (P4b) |
 | ad-rule enforcement (`OnBeforeResourceLoad` → `RV_CANCEL`) | implemented (2026-12-17) |
 
