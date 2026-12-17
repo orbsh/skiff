@@ -162,8 +162,9 @@
 - [x] 添加帮助（键位）（用户 2026-12-17 记录）— 用户确认页面内已有 `?` 键弹出 `/keymap` 绑定表（`help.js`），无需新增入口。
 - [x] nest / swarm 双向转换 — 不做（用户 2026-12-17 裁决）：按键记不住、使用不多；需要换形态时直接关闭页面，再用另一种方式打开即可。swarm → nest 不再排期；已有 nest → swarm 行为保留现状，不再扩展。
 - [x] Alt+Shift 背景态四格（hintTabBg / hintSwarmBg）— 2026-12-17：`skiff-keys` 新增 `hintTabBg`（`Alt+Shift+s`）与 `hintSwarmBg`（`Alt+Shift+o` / `Alt+Shift+w`），`parse_key` 支持 `Shift+` 前缀（Alt+Shift+s 归 (S, alt)）；`hint.js` 的 follow 模式增加 `tab-bg`/`swarm-bg`，发 `/tab_open {background:true}` 或 `/window_open {background:true}`，index 行按 page_id 走对应后台路径；`ipc.rs` `/tab_open` 传 page_id、`/window_open` 收 background；`open_tab_at` 支持后台；`open_window_background` 创建 swarm 窗口后 `deactivate` 并把焦点还给此前窗口，已有 live pane 不抢焦点；后台 tab 隐藏不切换、窗口不激活。`skiff-window --test keys` 25/25 通过，release 已重建；真实窗口按键/焦点未手测。
-- [x] index 页面过滤改为 All / unread / pin 三格滑动胶囊 — 2026-12-17（用户要求）：`page.ts` 用 `pageFilter`（`all`/`unread`/`pin`，从旧 `unreadOnly` 迁移）替代单按钮；三格滑块胶囊 `.hdr-seg`（三个独立按钮 + 滑动 knob），每格自绘 SVG 图标：All 用逻辑全称量词 ∀（stroke 自绘，不用字体），unread 用实心圆点，pin 用环形圆点；`hit()` 按 `pageFilter` 过滤，状态写入 `skiff.console.ui.pageFilter`，切换重排；`ui/build.sh` 重建。
+- [x] index 页面过滤改为 All / unread / pin 三格滑动图标胶囊 — 2026-12-17（用户要求）：`page.ts` 用 `pageFilter`（`all`/`unread`/`pin`，从旧 `unreadOnly` 迁移）替代单按钮；三格滑块胶囊 `.hdr-seg`（三个独立按钮 + 滑动 knob，只显示图标无文字，46px 宽，knob 14×14，四边各留 2px），每格自绘 SVG 图标：All 用逻辑全称量词 ∀（stroke 自绘，不用字体），unread 用实心圆点，pin 用环形圆点；`hit()` 按 `pageFilter` 过滤，状态写入 `skiff.console.ui.pageFilter`，切换重排；`ui/build.sh` 重建。
 - [x] 输入框 Esc 回到普通模式 + 底栏 insert 绿色 — 2026-12-17：`editable.js` 捕获 `Escape` 时若焦点在文本输入/contenteditable/iframe 字段，则 blur 并立即 report(false)；`statusbar.js` 的 `paintMode` 同时更新页面底栏与 console 底栏的 `data-mode`，输入时应用 `status { insertBg }`（默认绿色，可配置）。
+- [x] 调色板组件滑杆无法拖动 — 2026-12-17：`setting.ts` 的 `crowRow` 把 range 的 `value` 从静态 `num(value(), 3)` 改为函数 `() => num(value(), 3)`；原写法在父渲染 effect 内读取 L/C/H/A signal，拖动一次即触发整个 settings 重绘、滑杆节点被替换而停住。改为函数后读发生在独立 effect 内，L/C/H/A 四条滑杆可连续拖动并实时更新字面量与数值。
 - [x] Mod+grave — 用户 2026-12-17 确认已可用，移出开放问题。
 - [x] systemd user 单元 `skiffd` — 用户 2026-12-17 确认 `nh os switch` 已执行，移出开放问题。
 
