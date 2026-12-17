@@ -23,13 +23,12 @@
 //! spelled again here rather than shared with `skiffd::client`: request JSON in, answer JSON out, one
 //! line each way, and end-of-file on a request that never gets an answer.
 
-use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use skiff_ipc::{Listener, Stream, read_one, write_line};
 
 /// The browser process's socket: the daemon's own name with a prefix, in the same directory.
 pub const SOCKET_NAME: &str = "skiffd-window.sock";
@@ -52,7 +51,7 @@ pub fn socket_path(daemon_socket: &Path) -> PathBuf {
 /// A connect is the only answer that cannot lie: a bound socket accepts one whether or not the process
 /// behind it is still sane, and a stale file refuses it instead of hanging.
 pub fn alive(socket: &Path) -> bool {
-    UnixStream::connect(socket).is_ok()
+    Stream::connect(socket).is_ok()
 }
 
 /// One request, one answer, on a connection of its own.
@@ -67,7 +66,7 @@ pub fn request(socket: &Path, request: &Value) -> Result<Value, String> {
 /// The same round trip with a caller-chosen wait: an OSR capture has its own 15 s watchdog and is
 /// allowed to take longer than opening a window.
 pub fn request_with_timeout(socket: &Path, request: &Value, timeout: Duration) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket).map_err(|e| {
+    let mut stream = Stream::connect(socket).map_err(|e| {
         format!(
             "no browser process is listening on {} ({e})",
             socket.display()
@@ -186,35 +185,27 @@ impl Server {
 /// A socket file nobody answers is stale — a process that died without cleaning up — and is removed, so
 /// a crash does not need a manual `rm` before the next launch.
 pub fn bind(path: &Path, handle: Handler) -> Result<Server, String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let listener = match UnixListener::bind(path) {
+    let listener = match Listener::bind(path) {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if alive(path) {
-                return Err(format!(
-                    "another browser process is already serving {}: one process, one profile, many windows",
-                    path.display()
-                ));
-            }
-            std::fs::remove_file(path)
-                .map_err(|e| format!("stale socket {}: {e}", path.display()))?;
-            UnixListener::bind(path).map_err(|e| format!("bind {}: {e}", path.display()))?
+            return Err(format!(
+                "another browser process is already serving {}: one process, one profile, many windows",
+                path.display()
+            ));
         }
         Err(e) => return Err(format!("bind {}: {e}", path.display())),
     };
     crate::trace(&format!("control socket on {}", path.display()));
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(mut stream) = conn else { continue };
-            let handle = Arc::clone(&handle);
-            // One thread per connection: a window request waits for CEF's UI thread, and a `/host_status`
-            // probe behind it must not wait for that window.
-            std::thread::spawn(move || {
-                let _ = answer_one(&mut stream, &handle);
-            });
-        }
+    std::thread::spawn(move || loop {
+        let Ok(mut stream) = listener.accept() else {
+            continue;
+        };
+        let handle = Arc::clone(&handle);
+        // One thread per connection: a window request waits for CEF's UI thread, and a `/host_status`
+        // probe behind it must not wait for that window.
+        std::thread::spawn(move || {
+            let _ = answer_one(&mut stream, &handle);
+        });
     });
     Ok(Server {
         path: path.to_path_buf(),
@@ -222,7 +213,7 @@ pub fn bind(path: &Path, handle: Handler) -> Result<Server, String> {
 }
 
 /// One connection: a request line in, an answer line out.
-fn answer_one(stream: &mut UnixStream, handle: &Handler) -> Result<(), String> {
+fn answer_one(stream: &mut Stream, handle: &Handler) -> Result<(), String> {
     // A client that connects and never writes must not hold a thread for ever.
     stream.set_read_timeout(Some(REQUEST_TIMEOUT)).ok();
     stream.set_write_timeout(Some(REQUEST_TIMEOUT)).ok();
@@ -357,29 +348,5 @@ fn answer(request: &Value) -> Value {
 
 // ================= framing =================
 
-/// One line up, flushed. A request written but left in a buffer is a request nobody received.
-fn write_line(stream: &mut UnixStream, line: &str) -> std::io::Result<()> {
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()
-}
-
-/// Read exactly one newline-terminated line.
-fn read_one(stream: &mut UnixStream) -> std::io::Result<String> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte)? {
-            0 if out.is_empty() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "end of file",
-                ));
-            }
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => out.push(byte[0]),
-        }
-    }
-    Ok(String::from_utf8_lossy(&out).trim_end().to_string())
-}
+// Framing (`write_line`, `read_one`) comes from `skiff_ipc`: the browser process and the daemon
+// speak the same protocol, and the tests stand up endpoints on the same seam.

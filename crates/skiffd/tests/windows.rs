@@ -11,7 +11,6 @@
 //! gone), and none of that exists in-process.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -47,7 +46,7 @@ impl Daemon {
         // cannot lie (a bound socket already accepts a connect).
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if UnixStream::connect(&daemon.socket).is_ok() {
+            if skiff_ipc::Stream::connect(&daemon.socket).is_ok() {
                 return daemon;
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -58,7 +57,7 @@ impl Daemon {
     /// One request on a connection of its own: the CLI's shape, and the shape a window sends when it is
     /// not registering.
     fn call(&self, request: Value) -> Value {
-        let mut s = UnixStream::connect(&self.socket).expect("connect");
+        let mut s = skiff_ipc::Stream::connect(&self.socket).expect("connect");
         s.set_read_timeout(Some(Duration::from_secs(20))).ok();
         writeln!(s, "{request}").expect("write");
         let mut line = String::new();
@@ -80,14 +79,14 @@ impl Drop for Daemon {
 
 /// A connection that has registered, i.e. a window: everything the daemon pushes arrives here.
 struct Window {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: skiff_ipc::Stream,
+    reader: BufReader<skiff_ipc::Stream>,
     id: String,
 }
 
 impl Window {
     fn register(daemon: &Daemon, pid: u32) -> Self {
-        let mut stream = UnixStream::connect(&daemon.socket).expect("connect");
+        let mut stream = skiff_ipc::Stream::connect(&daemon.socket).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .ok();
@@ -144,7 +143,7 @@ impl Window {
     }
 }
 
-fn read(reader: &mut BufReader<UnixStream>) -> Value {
+fn read(reader: &mut BufReader<skiff_ipc::Stream>) -> Value {
     let mut line = String::new();
     reader.read_line(&mut line).expect("read a frame");
     serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad frame {line:?}: {e}"))

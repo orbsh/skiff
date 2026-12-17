@@ -18,7 +18,6 @@
 //! depends on (`main::window` never calls `open_store`) is visible in one grep.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -68,17 +67,26 @@ fn the_cli_path_fails_loudly_and_leaves_no_store_behind() {
     let home = dir.path().join("home");
     let runtime = dir.path().join("run");
     std::fs::create_dir_all(&runtime).expect("runtime dir");
+    let local = dir.path().join("local");
+    std::fs::create_dir_all(&local).expect("localappdata dir");
     let out = Command::new(env!("CARGO_BIN_EXE_skiffd"))
         .arg("call")
         .arg(r#"{"verb":"status"}"#)
         .env("SKIFF_HOME", &home)
         .env("XDG_RUNTIME_DIR", &runtime)
+        .env("LOCALAPPDATA", &local)
         .output()
         .expect("run skiffd call");
     assert!(!out.status.success(), "a call with no daemon is a failure");
     let stderr = String::from_utf8_lossy(&out.stderr);
+    // Each platform's `skiff_ipc::default_endpoint("skiffd.sock")` spelling, so the test exercises
+    // the default path on whichever OS runs it.
+    #[cfg(unix)]
+    let expected = runtime.join("skiffd.sock");
+    #[cfg(windows)]
+    let expected = local.join("skiff").join("run").join("skiffd.sock");
     assert!(
-        says_nobody_is_there(&stderr, &runtime.join("skiffd.sock")),
+        says_nobody_is_there(&stderr, &expected),
         "{stderr}"
     );
     assert!(
@@ -98,9 +106,9 @@ struct Stub {
 impl Stub {
     fn start() -> Self {
         let (dir, socket) = a_socket_nobody_serves();
-        let listener = UnixListener::bind(&socket).expect("bind stub");
+        let listener = skiff_ipc::Listener::bind(&socket).expect("bind stub");
         std::thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Ok(mut stream) = listener.accept() else {
                 return;
             };
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
@@ -211,7 +219,7 @@ impl Daemon {
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if UnixStream::connect(&daemon.socket).is_ok() {
+            if skiff_ipc::Stream::connect(&daemon.socket).is_ok() {
                 return daemon;
             }
             std::thread::sleep(Duration::from_millis(25));

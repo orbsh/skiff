@@ -9,7 +9,21 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo::rerun-if-env-changed=CEF_PATH");
+    println!("cargo::rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     println!("cargo::rerun-if-changed=src/api_version.c");
+
+    // Since CEF 133 libcef asks the client binary for `cef_api_version()`. On Linux nothing else
+    // provides it (cef-dll-sys links the distribution without compiling libcef_dll_wrapper), so the
+    // shim below is compiled and exported from the executable. Windows/macOS get the symbol from the
+    // wrapper the cef crate builds, and `-Wl,--export-dynamic` is a GNU ld flag anyway — leave the
+    // shim to Linux and let the Windows port verify the symbol resolves there (docs/WINDOWS.md).
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "linux" {
+        println!(
+            "cargo:warning=skiffd: cef_api_version shim is Linux-only; target {target_os} takes the symbol from libcef_dll_wrapper"
+        );
+        return;
+    }
 
     let version = match dist_dir().and_then(|dir| api_version_last(&dir)) {
         Ok(v) => v,

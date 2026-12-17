@@ -1627,6 +1627,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "skiff-ipc"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "skiff-keys"
 version = "0.2.0"
 dependencies = [
@@ -1651,6 +1658,7 @@ dependencies = [
  "cef",
  "rust-embed",
  "serde_json",
+ "skiff-ipc",
  "skiff-keys",
  "tempfile",
  "webp",
@@ -1664,6 +1672,7 @@ dependencies = [
  "kdl 6.7.1",
  "libc",
  "serde_json",
+ "skiff-ipc",
  "skiff-keys",
  "skiff-store",
  "skiff-window",

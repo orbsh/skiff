@@ -18,6 +18,7 @@ window = ["dep:skiff-window"]
 skiff-window = { path = "../skiff-window", optional = true }
 skiff-store = { path = "../skiff-store" }
 skiff-keys = { path = "../skiff-keys" }
+skiff-ipc = { path = "../skiff-ipc" }
 # `root_axis` — a root tag names its own ranking axis, and the console draws by it.
 tag-forest = { path = "../tag-forest" }
 serde_json = { workspace = true }

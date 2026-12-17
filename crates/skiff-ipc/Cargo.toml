@@ -1,0 +1,13 @@
+[package]
+name = "skiff-ipc"
+edition.workspace = true
+version.workspace = true
+description = "The platform seam for skiff's local connections: a line-framed stream addressed by a path"
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

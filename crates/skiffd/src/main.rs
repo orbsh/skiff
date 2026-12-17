@@ -9,13 +9,13 @@
 //! wrong.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
+use skiff_ipc::{Listener, Stream};
 use skiffd::client;
 use skiffd::config;
 use skiffd::os::platform;
@@ -533,6 +533,10 @@ fn open_store() -> Result<skiff_store::SkiffStore, String> {
 /// copies then hold the store's lock with no browser left to release it: the next `skiffd` is told
 /// `FjallError: Locked` by a process nobody started, and nothing in `ps` looks guilty because the
 /// holder is a child that outlived its parent.
+///
+/// Unix-only: Windows has no fork/exec and no descriptor inheritance of this kind — helpers are
+/// spawned through CEF with explicit handle lists (see docs/WINDOWS.md).
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn seal_store_fds(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
@@ -552,6 +556,9 @@ fn seal_store_fds(dir: &std::path::Path) {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
 }
+
+#[cfg(not(unix))]
+fn seal_store_fds(_dir: &std::path::Path) {}
 
 fn check() -> Result<(), String> {
     let dir = data_dir()?;
@@ -635,21 +642,19 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // lock is taken before the socket is bound, so two `skiffd run` racing for the same store cannot
     // both win and interleave writes.
     let _lock = platform().lock_singleton(&data_dir()?)?;
-    if path.exists() {
-        // A stale socket is the one thing a socket cannot survive; a live daemon is not something
-        // this should fight with. Refuse, and say which is which.
-        match UnixStream::connect(&path) {
-            Ok(_) => return Err(format!("{} is already serving", path.display())),
-            Err(_) => std::fs::remove_file(&path)
-                .map_err(|e| format!("stale socket {}: {e}", path.display()))?,
-        }
-    }
     let inventory = Inventory::new();
     let verbs = Arc::new(Mutex::new(
         Verbs::new(open_store()?, cfg, data_dir()?).with_inventory(Arc::clone(&inventory)),
     ));
-    let listener =
-        UnixListener::bind(&path).map_err(|e| format!("bind {}: {e}", path.display()))?;
+    // Bind after the lock: a stale endpoint is removed by `Listener::bind` only when nobody answers
+    // on it, and an endpoint that answers is the running daemon this lock already ruled out.
+    let listener = match Listener::bind(&path) {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(format!("{} is already serving", path.display()));
+        }
+        Err(e) => return Err(format!("bind {}: {e}", path.display())),
+    };
     // This process is the store's only writer, and saying which store it holds is the same one line
     // `check` opens with: a `SKIFF_HOME` in the launching shell decides it, and a window's data looks
     // lost when it is in fact in another directory.
@@ -658,15 +663,14 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // One thread per connection, because the connections are not alike: a CLI call is one line in and
     // one line out, while a window's registration stays open for as long as the window lives. Serving
     // them in order would let one open registration hold the socket every other caller needs.
-    for conn in listener.incoming() {
-        let mut s = conn.map_err(|e| e.to_string())?;
+    loop {
+        let mut s = listener.accept().map_err(|e| e.to_string())?;
         let verbs = Arc::clone(&verbs);
         let inventory = Arc::clone(&inventory);
         std::thread::spawn(move || {
             let _ = serve(&mut s, &verbs, &inventory);
         });
     }
-    Ok(())
 }
 
 /// One connection: the ordinary carrier, or a window's registration.
@@ -680,7 +684,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
 /// `/window_open`) which the window hands to the same dispatcher a page's verb goes through. What a
 /// registration adds is only *duration*: the connection ends when the window does, which is also how
 /// the daemon learns the window is gone.
-fn serve(s: &mut UnixStream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -> Result<(), String> {
+fn serve(s: &mut Stream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -> Result<(), String> {
     let reader = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     let mut lines = Lines { reader };
     let Some(first) = lines.next()? else {
@@ -700,7 +704,7 @@ fn serve(s: &mut UnixStream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -
 /// Line-oriented reading over a connection: `None` is the peer closing, which is the only "gone" a
 /// socket can report without a timeout.
 struct Lines {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Stream>,
 }
 
 impl Lines {
@@ -734,7 +738,7 @@ fn register_pid(request: &str) -> Option<u32> {
 /// A registered window's channel: reports in, frames out, and the end of the connection is the
 /// end of the registration.
 fn registered(
-    s: &mut UnixStream,
+    s: &mut Stream,
     mut lines: Lines,
     verbs: &Mutex<Verbs>,
     inventory: &Arc<Inventory>,

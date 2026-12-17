@@ -20,14 +20,14 @@
 //! the only ways a window reaches the data, so "a window cannot take the fjall lock" is a property of
 //! the code's shape, not of a retry policy.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
+use skiff_ipc::{Stream, read_one, write_line};
 
 /// How long a plain verb may take before the daemon is presumed wedged. A `pages` read over a large
 /// store is the slow case and it is still milliseconds; the timeout exists so a half-dead daemon is an
@@ -51,10 +51,7 @@ pub fn socket_path(cfg: &Value, given: Option<&Path>) -> Result<PathBuf, String>
     {
         return Ok(PathBuf::from(s));
     }
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        return Ok(PathBuf::from(dir).join("skiffd.sock"));
-    }
-    Err("XDG_RUNTIME_DIR is not set and no daemon socket is configured".into())
+    skiff_ipc::default_endpoint("skiffd.sock")
 }
 
 /// The one sentence every caller gets when nothing is listening. It names the path (so a wrong
@@ -72,7 +69,7 @@ fn nobody_there(socket: &Path, why: &dyn std::fmt::Display) -> String {
 /// here, because the request was delivered and answered. Only "nobody is there" and "the connection
 /// broke" come back as errors.
 pub fn call(socket: &Path, request: &str) -> Result<String, String> {
-    let mut stream = UnixStream::connect(socket).map_err(|e| nobody_there(socket, &e))?;
+    let mut stream = Stream::connect(socket).map_err(|e| nobody_there(socket, &e))?;
     stream.set_read_timeout(Some(CALL_TIMEOUT)).ok();
     stream.set_write_timeout(Some(CALL_TIMEOUT)).ok();
     write_line(&mut stream, request).map_err(|e| {
@@ -93,7 +90,7 @@ pub fn call(socket: &Path, request: &str) -> Result<String, String> {
 /// Is a daemon there? A connect is the only answer that cannot lie: a bound socket accepts one whether
 /// or not the daemon behind it is still sane, and a stale file refuses it instead of hanging.
 pub fn probe(socket: &Path) -> Result<(), String> {
-    UnixStream::connect(socket)
+    Stream::connect(socket)
         .map(|_| ())
         .map_err(|e| nobody_there(socket, &e))
 }
@@ -108,9 +105,9 @@ pub struct Lease {
     id: String,
     /// Writes up: reports, goodbyes. Behind a mutex because two strips in one process report at their
     /// own moments and a line must not be interleaved with another.
-    up: Mutex<UnixStream>,
+    up: Mutex<Stream>,
     /// Reads down: taken once by [`Lease::watch`], which is the only reader a registration has.
-    down: Mutex<Option<UnixStream>>,
+    down: Mutex<Option<Stream>>,
     /// Set when the connection ended, for whoever asks after the fact.
     lost: AtomicBool,
     /// Set when this lease is ended **on purpose** ([`Lease::end`]): the EOF that follows is this side's
@@ -127,7 +124,7 @@ impl Lease {
     /// Connect and take a registration (`/window_register`). Everything a window needs from the daemon
     /// happens after this; if it fails, there is nothing to fall back on and the caller must say so.
     pub fn register(socket: &Path, pid: u32) -> Result<Self, String> {
-        let mut stream = UnixStream::connect(socket).map_err(|e| nobody_there(socket, &e))?;
+        let mut stream = Stream::connect(socket).map_err(|e| nobody_there(socket, &e))?;
         stream.set_read_timeout(Some(REGISTER_TIMEOUT)).ok();
         stream.set_write_timeout(Some(REGISTER_TIMEOUT)).ok();
         write_line(
@@ -181,7 +178,7 @@ impl Lease {
             .up
             .lock()
             .map_err(|e| format!("lease lock poisoned: {e}"))?;
-        write_line(&mut up, line).map_err(|e| {
+        write_line(&mut *up, line).map_err(|e| {
             self.lost.store(true, Ordering::Relaxed);
             format!("lost the connection to the daemon at {}: {e}", self.socket.display())
         })
@@ -201,7 +198,7 @@ impl Lease {
     pub fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
         if let Ok(mut up) = self.up.lock() {
-            let _ = write_line(&mut up, r#"{"verb":"/window_unregister"}"#);
+            let _ = write_line(&mut *up, r#"{"verb":"/window_unregister"}"#);
         }
     }
 
@@ -269,37 +266,6 @@ impl Lease {
             }
         });
     }
-}
-
-/// One line up, flushed. A registration that was written but sat in a buffer is a registration the
-/// daemon never saw.
-fn write_line(stream: &mut UnixStream, line: &str) -> std::io::Result<()> {
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()
-}
-
-/// Read exactly one newline-terminated line, a byte at a time.
-///
-/// Not a `BufReader`: the answer to `/window_register` is followed by frames, and a buffered read would
-/// swallow the head of the first one into a buffer that is dropped when this function returns.
-fn read_one(stream: &mut UnixStream) -> std::io::Result<String> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte)? {
-            0 if out.is_empty() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "end of file",
-                ));
-            }
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => out.push(byte[0]),
-        }
-    }
-    Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 
 /// The daemon as a window sees it: one registration per window (reports up, frames down) and an
