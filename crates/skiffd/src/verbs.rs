@@ -691,6 +691,7 @@ pub(crate) fn page_row(
         "opened_at": p.opened_at,
         "importance": state.importance,
         "urgency": state.urgency,
+        "aversion": state.aversion,
         "read": state.read(),
         "done_at": state.done,
         "pinned": state.is_pinned(),
@@ -1173,7 +1174,7 @@ impl Verbs {
             .get("axis")
             .and_then(Value::as_str)
             .and_then(skiff_store::RankAxis::parse)
-            .ok_or("axis must be importance or urgency")?;
+            .ok_or("axis must be importance, urgency or aversion")?;
         let value = req.get("value").and_then(Value::as_u64).unwrap_or(0) as u8;
         self.store
             .set_page_rank(page_id, axis, value)

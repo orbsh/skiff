@@ -190,8 +190,10 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
 
 - key: `page: u64` (mirrors the page id).
 - payload: `page`, `blob: Bytes` — a versioned layout, decoded here rather than spread across kv
-  columns: `{ ver u8 }{ flags u8 }{ pinned u64 }{ done u64 }{ opens… }` (v2; v1 had no `pinned` and
-  still decodes). `flags` packs `importance << 4 | urgency` (nibbles 0..=5); `done` 0 = unread,
+  columns: `{ ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ opens… }` (v3 when
+  `aversion > 0`, else v2 — `{ ver } { flags } { pinned } { done } { opens… }`; v1 had no `pinned`
+  and still decodes). `flags` packs `importance << 4 | urgency` (nibbles 0..=5); `aversion` is the
+  negative rating (0..=5, v1/v2 decode as 0); `done` 0 = unread,
   non-0 = finished millis; `pinned` 0 = not pinned; `opens` is the list of open instants, oldest
   first (`Times<Millis>`). Writes are deliberate (`done` only by `z`/`:q`/console ⨯, never by a window
   disappearing — a closed window leaves the row unread).

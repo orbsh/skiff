@@ -1118,9 +1118,11 @@ pub struct PageState {
 /// The bytes under [`PageState::blob`].
 ///
 /// ```text
-/// { ver u8 }{ flags u8 }{ done u64 }{ times... }
-///   ver    = 1 (a reader refuses what it does not know)
+/// { ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ times... }
+///   ver    = 3 when aversion > 0, else 2 (so an older reader still reads the
+///            other two axes of a row nobody has rated negatively)
 ///   flags  = importance << 4 | urgency   (both 0..=5, so a nibble each)
+///   aversion = negative evaluation, 0..=5 (v3 only; v1/v2 decode as 0)
 ///   done   = millis, 0 = not finished
 ///   times  = Times<Millis>: eight bytes an instant, no head of its own
 /// ```
@@ -1128,11 +1130,14 @@ pub struct PageState {
 /// `done` is written only by a deliberate act — `z`/`:q` inside the page, or the
 /// console's ⨯ — never by the watcher noticing a window disappear. A window the
 /// WM closed or a process that died leaves the row unread; the log says "closed",
-/// the reader never said "I am done with this".
+/// the reader never said "I am done with it".
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PageStateBlob {
     pub importance: u8,
     pub urgency: u8,
+    /// Negative evaluation (1..=5, 0 = unrated). Positive feeling is left unmarked;
+    /// the negative signal is the one worth collecting.
+    pub aversion: u8,
     /// when the reader pinned it, millis; 0 = not pinned
     pub pinned: u64,
     /// when the reader finished it, millis; 0 = unread
@@ -1142,12 +1147,15 @@ pub struct PageStateBlob {
 }
 
 impl PageStateBlob {
-    pub const VERSION: u8 = 2;
+    pub const VERSION: u8 = 3;
+    pub const VERSION_V2: u8 = 2;
     /// version 1 was `ver + flags + done`; the pin came second and took a
     /// column of its own, so a v1 row decodes at a different head
     const HEAD_V1: usize = 10;
-    /// ver + flags + pinned + done; the instants follow.
-    pub const HEAD: usize = 18;
+    /// ver + flags + pinned + done (v2); no aversion byte.
+    const HEAD_V2: usize = 18;
+    /// ver + flags + aversion + pinned + done; the instants follow.
+    pub const HEAD: usize = 19;
 
     pub fn read(&self) -> bool {
         self.done != 0
@@ -1168,9 +1176,14 @@ impl PageStateBlob {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(Self::HEAD + self.opens.count() * 8);
-        out.push(Self::VERSION);
+        let aversion = self.aversion.min(5);
+        let head = if aversion == 0 { Self::HEAD_V2 } else { Self::HEAD };
+        let mut out = Vec::with_capacity(head + self.opens.count() * 8);
+        out.push(if aversion == 0 { Self::VERSION_V2 } else { Self::VERSION });
         out.push((self.importance.min(5) << 4) | self.urgency.min(5));
+        if aversion != 0 {
+            out.push(aversion);
+        }
         out.extend_from_slice(&self.pinned.to_be_bytes());
         out.extend_from_slice(&self.done.to_be_bytes());
         out.extend_from_slice(&self.opens.encode());
@@ -1182,27 +1195,37 @@ impl PageStateBlob {
     /// state" — the same answer an absent row gives.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let flags = *bytes.get(1)?;
-        let (pinned, done, rest) = match *bytes.first()? {
+        let (aversion, pinned, done, rest) = match *bytes.first()? {
             1 => {
                 if bytes.len() < Self::HEAD_V1 {
                     return None;
                 }
                 let done = u64::from_be_bytes(bytes[2..Self::HEAD_V1].try_into().ok()?);
-                (0, done, &bytes[Self::HEAD_V1..])
+                (0, 0, done, &bytes[Self::HEAD_V1..])
+            }
+            v if v == Self::VERSION_V2 => {
+                if bytes.len() < Self::HEAD_V2 {
+                    return None;
+                }
+                let pinned = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
+                let done = u64::from_be_bytes(bytes[10..Self::HEAD_V2].try_into().ok()?);
+                (0, pinned, done, &bytes[Self::HEAD_V2..])
             }
             v if v == Self::VERSION => {
                 if bytes.len() < Self::HEAD {
                     return None;
                 }
-                let pinned = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
-                let done = u64::from_be_bytes(bytes[10..Self::HEAD].try_into().ok()?);
-                (pinned, done, &bytes[Self::HEAD..])
+                let aversion = *bytes.get(2)?;
+                let pinned = u64::from_be_bytes(bytes[3..11].try_into().ok()?);
+                let done = u64::from_be_bytes(bytes[11..Self::HEAD].try_into().ok()?);
+                (aversion, pinned, done, &bytes[Self::HEAD..])
             }
             _ => return None,
         };
         Some(Self {
             importance: flags >> 4,
             urgency: flags & 0x0f,
+            aversion,
             pinned,
             done,
             opens: okm_core::okm_value::Times::decode(rest)?,
@@ -1230,14 +1253,14 @@ impl PageMark {
     }
 }
 
-/// Which of the two numbers a write means. The daemon's `/set_rank` names it as a
-/// string; the store only ever sees this. The reader's rating used to be a third
-/// one and is gone: attention (how often a page is opened, whether it is ever
-/// finished) is measured, not asked for.
+/// Which of the rating axes a write means. The daemon's `/set_rank` names it as a
+/// string; the store only ever sees this. Importance and urgency are positive
+/// marks; aversion is the negative one (a rating range 0..=5 on each).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RankAxis {
     Importance,
     Urgency,
+    Aversion,
 }
 
 impl RankAxis {
@@ -1245,6 +1268,7 @@ impl RankAxis {
         match s {
             "importance" => Some(Self::Importance),
             "urgency" => Some(Self::Urgency),
+            "aversion" => Some(Self::Aversion),
             _ => None,
         }
     }
@@ -1621,13 +1645,14 @@ impl SkiffStore {
         Ok(())
     }
 
-    /// Write one of the page's two numbers (1..=5, 0 clears).
+    /// Write one of the page's rating numbers (1..=5, 0 clears).
     pub fn set_page_rank(&mut self, page: u64, axis: RankAxis, value: u8) -> StoreResult<()> {
         let value = value.min(5);
         let mut blob = self.page_state(page)?;
         match axis {
             RankAxis::Importance => blob.importance = value,
             RankAxis::Urgency => blob.urgency = value,
+            RankAxis::Aversion => blob.aversion = value,
         }
         self.put_state(page, &blob)?;
         Ok(())

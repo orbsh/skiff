@@ -1014,3 +1014,41 @@ fn ad_rules_enabled_is_the_extension_facing_list() {
     assert!(!s.ad_rule_delete_by_filter("||on-a.example^").unwrap());
     assert_eq!(s.ad_rules_enabled().unwrap(), vec!["||on-b.example^"]);
 }
+
+#[test]
+fn page_state_keeps_a_negative_rating_in_v3_and_reads_v2_as_zero() {
+    // A row with no aversion stays v2 so older readers still see its two positive axes.
+    let plain = PageStateBlob {
+        importance: 4,
+        urgency: 2,
+        ..Default::default()
+    };
+    let bytes = plain.encode();
+    assert_eq!(bytes[0], PageStateBlob::VERSION_V2);
+    assert_eq!(PageStateBlob::decode(&bytes), Some(plain));
+
+    // A negative rating moves the row to v3: flags stay in byte 1, aversion is byte 2.
+    let rated = PageStateBlob {
+        importance: 4,
+        urgency: 2,
+        aversion: 5,
+        pinned: 1234,
+        done: 5678,
+        ..Default::default()
+    };
+    let bytes = rated.encode();
+    assert_eq!(bytes[0], PageStateBlob::VERSION);
+    assert_eq!(bytes[2], 5);
+    assert_eq!(PageStateBlob::decode(&bytes), Some(rated));
+
+    // Store round-trip through set_page_rank / page_state.
+    let (_d, mut s) = open_tmp();
+    let page = 7;
+    s.set_page_rank(page, RankAxis::Aversion, 3).unwrap();
+    let state = s.page_state(page).unwrap();
+    assert_eq!(state.aversion, 3);
+    assert_eq!(state.importance, 0);
+    s.set_page_rank(page, RankAxis::Aversion, 0).unwrap();
+    assert_eq!(s.page_state(page).unwrap().aversion, 0);
+    assert_eq!(s.page_state(page).unwrap().encode()[0], PageStateBlob::VERSION_V2);
+}

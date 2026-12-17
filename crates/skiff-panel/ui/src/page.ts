@@ -42,7 +42,7 @@ export function mount(scope: Scope): View {
   let byId = new Map<number, Tag>();
   let filters = new Set<number>(Array.isArray(saved.filters) ? saved.filters : []);
   let collapsed = new Set<number>(Array.isArray(saved.collapsed) ? saved.collapsed : []);
-  let sortBy: "recent" | "importance" | "urgency" = saved.sortBy || "recent";
+  let sortBy: "recent" | "importance" | "urgency" | "aversion" = saved.sortBy || "recent";
   let sortDesc = saved.sortDesc !== false;
   let thrImp = Number(saved.thrImp) || 0;
   let thrUrg = Number(saved.thrUrg) || 0;
@@ -110,10 +110,11 @@ export function mount(scope: Scope): View {
     rowPad = rowPad === 1 ? 2 : rowPad === 2 ? 5 : 1;
     saveUi(); updateHeader(); renderTree();
   } }, "≡");
-  const sortBtns: { key: "recent" | "importance" | "urgency"; label: string; tint: string; glyph: SVGElement }[] = ([
+  const sortBtns: { key: "recent" | "importance" | "urgency" | "aversion"; label: string; tint: string; glyph: SVGElement }[] = ([
     { key: "recent" as const, label: "time", tint: "var(--sel)" },
     { key: "importance" as const, label: "importance", tint: "var(--on)" },
     { key: "urgency" as const, label: "urgency", tint: "oklch(0.546 0.203 28.7)" },
+    { key: "aversion" as const, label: "aversion", tint: "oklch(0.55 0.18 305)" },
   ]).map((s) => ({ ...s, glyph: sortSvg(s.key) }));
   const sortGroup = el("span", { class: "sortgrp", title: "what the tree is ordered by; the arrow is the direction" });
   const sortEls = sortBtns.map((s) => {
@@ -286,7 +287,10 @@ export function mount(scope: Scope): View {
     if (text && !`${p.title || ""} ${p.url || ""} ${p.ctx || ""}`.toLowerCase().includes(text)) return false;
     return true;
   };
-  const orderValue = (p: Page) => sortBy === "importance" ? (p.importance || 0) : sortBy === "urgency" ? (p.urgency || 0) : shownAt(p);
+  const orderValue = (p: Page) => sortBy === "importance" ? (p.importance || 0)
+    : sortBy === "urgency" ? (p.urgency || 0)
+    : sortBy === "aversion" ? (p.aversion || 0)
+    : shownAt(p);
   interface Node { p: Page; kids: Node[]; open: boolean; depth: number; }
   const buildTree = (): Node[] => {
     const visible = new Set(pages.filter(hit).map((p) => p.id));
@@ -528,6 +532,7 @@ export function mount(scope: Scope): View {
     for (const [axis, cls, label, val, tint] of [
       ["importance", "imp", "importance", p.importance || 0, "var(--on)"],
       ["urgency", "urg", "urgency", p.urgency || 0, "oklch(0.546 0.203 28.7)"],
+      ["aversion", "avr", "aversion", p.aversion || 0, "oklch(0.55 0.18 305)"],
     ] as [string, string, string, number, string][]) {
       row1.appendChild(rankFuse({
         kind: cls as any, label, chipClass: "rk", axisClass: cls, tint, horizontal: true, quick: false,
@@ -790,6 +795,10 @@ function sortSvg(kind: string): SVGElement {
   if (kind === "importance") {
     return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
       svg("path", { d: "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z", fill: "currentColor" }));
+  }
+  if (kind === "aversion") {
+    return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
+      svg("path", { d: "M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z", fill: "currentColor" }));
   }
   return svg("svg", { viewBox: "-6.5 -19 288 288", "aria-hidden": "true" },
     svg("path", { d: "M128 239C76 239 39 205 39 158c0-38 23-64 48-91 17-19 27-39 29-56 27 22 42 48 44 76 16-11 27-25 34-43 25 29 42 64 42 106 0 53-40 89-108 89Z", fill: "currentColor" }));

@@ -12,10 +12,15 @@ const STAR = "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 
 const HEART = "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5z";
 const FLAME = "M128 239C76 239 39 205 39 158c0-38 23-64 48-91 17-19 27-39 29-56 27 22 42 48 44 76 16-11 27-25 34-43 25 29 42 64 42 106 0 53-40 89-108 89Z";
 
+// Material "thumb_down", a single filled silhouette so the 8px number reads on top of it like
+// the star and flame. The negative mark is the third rating axis (`aversion`).
+const THUMBS_DOWN = "M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z";
+
 const GLYPH: Record<string, [string, string]> = {
   imp: ["0 0 24 24", STAR],
   rate: ["0 0 24 24", HEART],
   urg: [FLAME_VIEWBOX, FLAME],
+  avr: ["0 0 24 24", THUMBS_DOWN],
 };
 
 export function svgOf(viewBox: string, shapes: Record<string, any>[]): SVGElement {

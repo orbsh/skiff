@@ -34,7 +34,7 @@
 
   // ---- the bar's left cluster: one Solid app, mounted into a hole the bar leaves for it ------------
   // The bar knows how to talk to the daemon; this file knows how a mark, a rating and a capsule look.
-  // `state()` returns `{ read, pinned, importance, urgency, tags, tagIds }`, or null on an untracked page.
+  // `state()` returns `{ read, pinned, importance, urgency, aversion, tags, tagIds }`, or null on an untracked page.
   // ---- the tag pill --------------------------------------------------------------------------------
   // The console's row holds its tags in one pill: `.tags` is an 18px frame with 1px of padding, the
   // capsules inside wear no border of their own (a box in a box at this size reads as two tags), and
@@ -88,6 +88,12 @@
         tint: "oklch(0.63 0.19 28.7)", place: "up", hint: true,
         value: () => s().urgency || 0,
         onSet: (v) => props.onRank("urgency", v),
+      }),
+      RankFuse({
+        kind: "avr", label: "aversion", axisClass: "avr",
+        tint: "oklch(0.70 0.15 305)", place: "up", hint: true,
+        value: () => s().aversion || 0,
+        onSet: (v) => props.onRank("aversion", v),
       }),
     );
     createEffect(() => {

@@ -362,6 +362,25 @@ fn a_brief_files_itself_and_the_links_it_mentions() {
 }
 
 #[test]
+fn set_rank_accepts_the_negative_axis_and_page_rows_carry_it() {
+    let daemon = Daemon::start();
+    let opened = daemon.call(json!({"verb": "/page_open", "target_id": "w9", "url": "https://rank.example/"}));
+    assert_eq!(opened["ok"], json!(true), "{opened}");
+    let page = opened["page_id"].as_u64().expect("page id");
+    let set = daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "aversion", "value": 4}));
+    assert_eq!(set["ok"], json!(true), "{set}");
+    assert_eq!(set["value"], json!(4), "{set}");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": page}));
+    assert_eq!(got["page"]["aversion"], json!(4), "{got}");
+    let bad = daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "whine", "value": 1}));
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+    assert!(
+        bad["err"].as_str().unwrap_or_default().contains("aversion"),
+        "{bad}"
+    );
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

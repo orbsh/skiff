@@ -1,7 +1,7 @@
 // The page's status bar: a fixed strip at the bottom of every tracked page.
 //
 // Left-to-right: the page's title (or url), the hover/message slot, the tag pill, the action
-// cluster (read mark, pin, importance and urgency fuses), and the scroll position. The read mark is
+// cluster (read mark, pin, importance, urgency and aversion fuses), and the scroll position. The read mark is
 // unread/read only; pinning is its own control. Both write the same verbs the console rows use, so a
 // change made here lands in the console through the daemon's delta, and a change made there lands
 // here through `__skiff_page_delta`. A page the store does not track (an extension page) gets no
@@ -277,6 +277,7 @@
       pinned: !!page.pinned,
       importance: page.importance || 0,
       urgency: page.urgency || 0,
+      aversion: page.aversion || 0,
       tags: plain,
       tagIds: ids,
       leafOnly: !wantsFullPath(cfg.consoleRowTagPath),
@@ -461,7 +462,7 @@
       return
     }
     const st = stateForUi()
-    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.tagIds.join(','), st.leafOnly].join('|')
+    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.aversion, st.tagIds.join(','), st.leafOnly].join('|')
     if (nextSig === sig) return
     sig = nextSig
     if (ui) ui.set(st)
