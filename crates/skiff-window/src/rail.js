@@ -104,9 +104,18 @@
   function metrics(chips) {
     const gap = css(cfg.width)
     const max = css(cfg.length)
-    const view = window.innerHeight || max
     if (chips.length < 1) return { gap, heights: [] }
     const pages = chips.reduce((sum, chip) => sum + (chip.weight || 1), 0)
+    const view = window.innerHeight
+    // A hidden or not-yet-laid-out view reports innerHeight 0. Treating `length` (120) as the viewport
+    // height shrinks every chip to a few pixels ("a dot"); while the height is unknown, paint full
+    // length and let the resize/poke refresh settle the exact shares once the view has a size.
+    if (!(view > 0)) {
+      return {
+        gap,
+        heights: chips.map((chip) => Math.min(max, (chip.weight || 1) * max)),
+      }
+    }
     // Leave the edge and the gaps between chips out of the page space; pages themselves share what
     // is left, with a group counting as its internal page count (gap differences ignored).
     const space = Math.max(0, view - (chips.length + 1) * gap)
@@ -507,6 +516,9 @@
     document.documentElement.appendChild(host)
     ;(document.body || document.documentElement).appendChild(thumbHost)
     refresh()
+    // A tab created hidden has no viewport yet; its view gets its bounds when first shown, which
+    // fires resize. Recompute then instead of waiting for the 5 s floor with the hidden 0 height.
+    window.addEventListener('resize', refresh)
     setInterval(refresh, 5000)
   }
   if (document.readyState === 'loading') {
