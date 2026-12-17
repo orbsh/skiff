@@ -8,8 +8,9 @@ are ADR-0004's. Where this file and an ADR disagree, the ADR wins.
 
 **Status (2026-12-17):** the store tables, config parser, verb surface, induction child host
 (Stdio/Unix, 200 ms verdict gate, ask face), the loopback HTTP listener and the HTTP notification
-carrier are implemented. A dedicated page-text verb remains open in PLAN P4b (page text is reachable
-through `/exec_js`). This document is the contract those items implement.
+carrier are implemented. Page text is exported through `/exec_js` (`document.body.innerText` /
+`document.documentElement.outerHTML`), which returns JSON to any external script or runner. This
+document is the contract those items implement.
 
 > **Scope.** The extension plane and its authoring contract. Window-manager integration is the `wm`
 > seam (`crates/skiffd/src/wm.rs`); the collection layouts are `docs/SCHEMA.md` (ns 8 events, ns 9
@@ -193,7 +194,7 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
 | loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow |
 | `/exec_js` (`POST /exec_js {code, page_id?}` / socket) | implemented (2026-12-17): routed before the dispatcher lock on both carriers; daemon → browser control socket → page wrapper via `__skiff_invoke`; returns `{ok, result}` or `{ok:false, err}`; 10 s timeout; default target is the active page |
-| page-text export to a runner | not yet (P4b) |
+| page-text export to a runner | implemented (2026-12-17) through `/exec_js`: `POST /exec_js {"code":"document.body.innerText"}` (or `document.documentElement.outerHTML`) returns `{"ok":true,"result":"…"}` to a pipe/runner; no separate `/page_text` verb — one general extraction primitive instead of a one-purpose verb |
 | ad-rule enforcement (`OnBeforeResourceLoad` → `RV_CANCEL`) | implemented (2026-12-17) |
 
 Trust model: the local machine is the boundary, the same ruling as mudra's 8899 surface. Cross-node
