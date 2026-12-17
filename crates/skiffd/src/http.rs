@@ -39,6 +39,7 @@ pub fn spawn(
     port: u16,
     verbs: Arc<Mutex<Verbs>>,
     gate: Option<NavigateGate>,
+    exec_js: Option<crate::exec::ExecJs>,
 ) -> Result<u16, String> {
     let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
@@ -76,8 +77,9 @@ pub fn spawn(
                     };
                     let verbs = Arc::clone(&verbs);
                     let gate = gate.clone();
+                    let exec_js = exec_js.clone();
                     tokio::spawn(async move {
-                        let _ = handle(stream, verbs, gate).await;
+                        let _ = handle(stream, verbs, gate, exec_js).await;
                     });
                 }
             });
@@ -152,6 +154,7 @@ async fn handle(
     mut stream: TcpStream,
     verbs: Arc<Mutex<Verbs>>,
     gate: Option<NavigateGate>,
+    exec_js: Option<crate::exec::ExecJs>,
 ) -> Result<(), String> {
     let Some(head) = read_head(&mut stream).await? else {
         return Ok(());
@@ -225,7 +228,22 @@ async fn handle(
         }
     };
     let request_text = request.to_string();
-    let answer = if crate::gate::is_request(&request_text) {
+    let answer = if crate::exec::is_request(&request_text) {
+        // The browser round trip blocks while a page evaluates; keep it off the HTTP runtime thread.
+        match exec_js {
+            Some(exec) => {
+                let request = request_text.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::exec::answer(&request, Some(&exec)).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    json!({ "ok": false, "err": format!("exec_js task: {e}") }).to_string()
+                })
+            }
+            None => crate::exec::answer(&request_text, None).unwrap_or_default(),
+        }
+    } else if crate::gate::is_request(&request_text) {
         match gate {
             // The gate's sync runtime block would panic on the HTTP runtime thread; run it on a
             // blocking worker instead (the 200 ms budget stays the same).

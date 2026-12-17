@@ -331,6 +331,14 @@ fn answer(request: &Value) -> Value {
                 Err(why) => json!({ "ok": false, "err": why }),
             }
         }
+        // Evaluate JavaScript in a live page on behalf of the daemon (`/exec_js`).
+        "/exec_js" => {
+            let Some(code) = request.get("code").and_then(Value::as_str) else {
+                return json!({ "ok": false, "err": "code required" });
+            };
+            let page_id = request.get("page_id").and_then(Value::as_u64);
+            crate::app::exec_js_on_ui(code, page_id)
+        }
         // What "is a browser process running" means, and the pid `ps` should show: one process, however
         // many windows it is showing.
         "/host_status" => json!({

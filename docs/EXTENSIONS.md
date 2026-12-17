@@ -174,7 +174,8 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
 | `skiff:fill_password` ask face and `rbw` guest | not yet (P4b) |
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
-| loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow; `/exec_js` still open |
+| loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow |
+| `/exec_js` (`POST /exec_js {code, page_id?}` / socket) | implemented (2026-12-17): routed before the dispatcher lock on both carriers; daemon → browser control socket → page wrapper via `__skiff_invoke`; returns `{ok, result}` or `{ok:false, err}`; 10 s timeout; default target is the active page |
 | page-text export to a runner | not yet (P4b) |
 | ad-rule enforcement (`OnBeforeResourceLoad` → `RV_CANCEL`) | implemented (2026-12-17) |
 

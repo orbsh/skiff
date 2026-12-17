@@ -689,7 +689,14 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     let _lock = platform().lock_singleton(&data_dir()?)?;
     let inventory = Inventory::new();
     let verbs = Arc::new(Mutex::new(
-        Verbs::new(open_store()?, cfg, data_dir()?).with_inventory(Arc::clone(&inventory)),
+        Verbs::new(open_store()?, cfg, data_dir()?)
+            .with_inventory(Arc::clone(&inventory))
+            .with_socket(path.clone()),
+    ));
+    // `/exec_js` runs in a live page, not in the store's dispatcher: read/write pages may call back
+    // into the daemon while evaluating, so the carrier answers it before taking `Verbs`' lock.
+    let exec_js: Option<skiffd::exec::ExecJs> = Some(skiffd::exec::closure(
+        skiffd::exec::browser_socket(&path),
     ));
     // The extension host: declared guests are spawned and fed events from their own cursor; the
     // handle stays alive for the daemon's lifetime. Inductive host is Unix-only today.
@@ -765,7 +772,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // The loopback HTTP/JSON listener (ADR-0004) is optional and never on the critical path: an
     // occupied port or `server { port "off" }` leaves the socket carrier alone.
     if let Some(port) = http {
-        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone()) {
+        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone(), exec_js.clone()) {
             Ok(bound) => println!("http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"),
             Err(e) => eprintln!("http: disabled ({e})"),
         }
@@ -778,8 +785,9 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         let verbs = Arc::clone(&verbs);
         let inventory = Arc::clone(&inventory);
         let gate = gate.clone();
+        let exec_js = exec_js.clone();
         std::thread::spawn(move || {
-            let _ = serve(&mut s, &verbs, &inventory, gate.as_ref());
+            let _ = serve(&mut s, &verbs, &inventory, gate.as_ref(), exec_js.as_ref());
         });
     }
 }
@@ -800,6 +808,7 @@ fn serve(
     verbs: &Mutex<Verbs>,
     inventory: &Arc<Inventory>,
     gate: Option<&skiffd::gate::NavigateGate>,
+    exec_js: Option<&skiffd::exec::ExecJs>,
 ) -> Result<(), String> {
     let reader = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     let mut lines = Lines { reader };
@@ -808,6 +817,13 @@ fn serve(
     };
     if let Some(pid) = register_pid(&first) {
         return registered(s, lines, verbs, inventory, pid);
+    }
+    // `/exec_js` runs in the browser process and can take seconds; answer it before the store lock
+    // so a page's evaluation calling back into the daemon cannot deadlock on it.
+    if let Some(answer) = skiffd::exec::answer(&first, exec_js) {
+        let mut text = answer;
+        text.push('\n');
+        return s.write_all(text.as_bytes()).map_err(|e| e.to_string());
     }
     if let Some(answer) = skiffd::gate::answer(&first, gate) {
         let mut text = answer;

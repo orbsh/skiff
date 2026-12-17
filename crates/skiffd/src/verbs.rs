@@ -48,6 +48,9 @@ pub struct Verbs {
     /// Page ids whose thumbnail capture is already running in a background child; one capture per
     /// page, not one per hover/activation.
     capturing: Arc<Mutex<std::collections::HashSet<u64>>>,
+    /// The endpoint this daemon actually bound (`--socket` wins over config); used to find the
+    /// browser process control socket beside it for `/exec_js` and shared-profile captures.
+    daemon_socket: Option<std::path::PathBuf>,
 }
 
 impl Verbs {
@@ -60,6 +63,7 @@ impl Verbs {
             instance: None,
             inventory: None,
             capturing: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            daemon_socket: None,
         };
         // Store overrides are part of the config, not a second view of it: apply them before the
         // first request so `/config` and every reader agree from the start.
@@ -132,6 +136,13 @@ impl Verbs {
     /// registrations on the socket, `window` with the strips this process owns.
     pub fn with_inventory(mut self, inventory: Arc<Inventory>) -> Self {
         self.inventory = Some(inventory);
+        self
+    }
+
+    /// Record the endpoint the daemon actually bound. `/exec_js` and shared-profile captures need to
+    /// find the browser process's control socket next to it, even when `--socket` beat the config.
+    pub fn with_socket(mut self, socket: std::path::PathBuf) -> Self {
+        self.daemon_socket = Some(socket);
         self
     }
 
@@ -1456,18 +1467,13 @@ impl Verbs {
         }
     }
 
-    /// The browser process's control socket, for captures that must share its profile/session.
+    /// The browser process's control socket, for captures and `/exec_js` that must share its
+    /// profile/session.
     fn control_socket(&self) -> Option<std::path::PathBuf> {
-        #[cfg(feature = "window")]
-        {
-            crate::client::socket_path(&self.config, None)
-                .ok()
-                .map(|s| skiff_window::host::socket_path(&s))
-        }
-        #[cfg(not(feature = "window"))]
-        {
-            None
-        }
+        let daemon = self.daemon_socket.clone().or_else(|| {
+            crate::client::socket_path(&self.config, None).ok()
+        })?;
+        Some(crate::exec::browser_socket(&daemon))
     }
 
     /// Capture a page's thumbnail and palette once, off this thread, when they are absent.

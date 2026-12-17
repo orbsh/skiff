@@ -26,7 +26,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
@@ -3332,6 +3332,179 @@ pub fn active_pages() -> String {
     let order = RECENT.with(|recent| mru_order(&ids, &recent.borrow()));
     let pages: Vec<Value> = order.into_iter().map(|i| found[i].1.clone()).collect();
     json!({ "ok": true, "pages": pages }).to_string()
+}
+
+/// How long `/exec_js` waits for a page's answer. The page wrapper's promise can be asynchronous, but
+/// an evaluation that never settles must not hold an outside caller's HTTP/socket request forever.
+const EXEC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The request id in the page wrapper and the sender waiting for its `/exec_js_result` reply.
+static EXEC_SEQ: AtomicU64 = AtomicU64::new(1);
+static EXEC_PENDING: OnceLock<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>> =
+    OnceLock::new();
+
+fn exec_pending() -> &'static Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>> {
+    EXEC_PENDING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The page `/exec_js` should run in: an explicit `page_id`, else the active page, else the visible
+/// pane (usually the console). Called on CEF's UI thread.
+fn exec_frame(page_id: Option<u64>) -> Option<Frame> {
+    let explicit = page_id;
+    let wanted = explicit.or_else(|| {
+        let id = ACTIVE_PAGE.with(|active| active.get());
+        (id != 0).then_some(id)
+    });
+    STRIPS.with(|strips| {
+        let strips = strips.borrow();
+        if let Some(id) = wanted {
+            for strip in strips.iter() {
+                let tabs = strip.tabs.borrow();
+                for tab in tabs.iter() {
+                    for pane in tab.panes.iter() {
+                        if pane.page_id.get() == id
+                            && let Some(frame) = pane.browser().and_then(|b| b.main_frame())
+                        {
+                            return Some(frame);
+                        }
+                    }
+                }
+            }
+            if explicit.is_some() {
+                return None;
+            }
+        }
+        for strip in strips.iter() {
+            let tabs = strip.tabs.borrow();
+            if let Some(tab) = tabs.get(strip.active.get())
+                && let Some(frame) = tab.pane().browser().and_then(|b| b.main_frame())
+            {
+                return Some(frame);
+            }
+        }
+        None
+    })
+}
+
+/// The wrapper injected into the page: evaluate the code, await a returned promise, serialise the
+/// value to JSON and send it back through the page's own `__skiff_invoke` channel. A thrown error
+/// or a rejected promise becomes `{"ok":false,"error":…}`; a value JSON cannot represent falls
+/// back to `String(value)` instead of silently dropping the answer.
+pub fn exec_js_script(id: u64, code: &str) -> String {
+    let quoted = serde_json::to_string(code).unwrap_or_else(|_| "\"\"".to_string());
+    let mut script = String::with_capacity(code.len() + 640);
+    script.push_str("(function () {\n");
+    script.push_str(&format!("  var __id = {id};\n"));
+    script.push_str("  var __done = function (payload) {\n");
+    script.push_str("    try {\n");
+    script.push_str("      payload.verb = \"/exec_js_result\";\n");
+    script.push_str("      payload.id = __id;\n");
+    script.push_str("      if (typeof window.__skiff_invoke === \"function\") window.__skiff_invoke(0, JSON.stringify(payload));\n");
+    script.push_str("    } catch (e) {}\n");
+    script.push_str("  };\n");
+    script.push_str("  var __value;\n");
+    script.push_str("  try { __value = (0, eval)(");
+    script.push_str(&quoted);
+    script.push_str("); } catch (e) { __done({ ok: false, error: String((e && e.stack) || e) }); return; }\n");
+    script.push_str("  Promise.resolve(__value).then(function (value) {\n");
+    script.push_str("    var kind = \"json\", json;\n");
+    script.push_str("    try {\n");
+    script.push_str("      json = JSON.stringify(value);\n");
+    script.push_str("      if (json === undefined) { kind = \"undefined\"; json = null; }\n");
+    script.push_str("    } catch (e) {\n");
+    script.push_str("      kind = \"string\";\n");
+    script.push_str("      try { json = String(value); } catch (e2) { json = \"[unserializable]\"; }\n");
+    script.push_str("    }\n");
+    script.push_str("    __done({ ok: true, kind: kind, value: json });\n");
+    script.push_str("  }, function (err) {\n");
+    script.push_str("    __done({ ok: false, error: String((err && err.stack) || err) });\n");
+    script.push_str("  });\n");
+    script.push_str("})();");
+    script
+}
+
+wrap_task! {
+    struct ExecJs {
+        id: u64,
+        code: String,
+        page_id: Option<u64>,
+        reply: std::sync::mpsc::Sender<Value>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(frame) = exec_frame(self.page_id) else {
+                let err = match self.page_id {
+                    Some(id) => format!("no open page {id} to evaluate in"),
+                    None => "no active page to evaluate in".to_string(),
+                };
+                let _ = self.reply.send(json!({ "ok": false, "err": err }));
+                return;
+            };
+            let script = exec_js_script(self.id, &self.code);
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+        }
+    }
+}
+
+/// `/exec_js {code, page_id?}` on the control socket: run the code in a live page and wait for its
+/// value. Blocks the calling (control-socket) thread, never CEF's UI thread — the UI task only
+/// injects the wrapper, and the page answers asynchronously through `/exec_js_result`.
+pub fn exec_js_on_ui(code: &str, page_id: Option<u64>) -> Value {
+    let id = EXEC_SEQ.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    exec_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, tx.clone());
+    let mut task = ExecJs::new(id, code.to_string(), page_id, tx);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+    let result = rx.recv_timeout(EXEC_TIMEOUT);
+    // `complete_exec_js` removes the entry when a page answers; the UI task's own early refusal
+    // (no page) and a timeout leave it here, so always drop it once the wait ends.
+    exec_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
+    match result {
+        Ok(value) => value,
+        Err(_) => json!({ "ok": false, "err": format!("exec_js timed out after {EXEC_TIMEOUT:?}") }),
+    }
+}
+
+/// A page's `/exec_js_result`: hand the value to the waiting `/exec_js` caller.
+pub fn complete_exec_js(value: &Value) -> String {
+    let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let payload = if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("json");
+        let raw = value.get("value").cloned().unwrap_or(Value::Null);
+        let result = match kind {
+            "undefined" => Value::Null,
+            "string" => raw,
+            _ => raw
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(raw),
+        };
+        let mut answer = json!({ "ok": true, "result": result });
+        if kind == "undefined" {
+            answer["undefined"] = json!(true);
+        }
+        answer
+    } else {
+        json!({
+            "ok": false,
+            "err": value.get("error").and_then(Value::as_str).unwrap_or("exec_js failed"),
+        })
+    };
+    let waiter = exec_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
+    if let Some(tx) = waiter {
+        let _ = tx.send(payload);
+    }
+    r#"{"ok":true}"#.to_string()
 }
 
 /// What the rail should draw: one entry per tab, in strip order, plus the geometry the config asks for.

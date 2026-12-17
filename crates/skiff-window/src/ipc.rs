@@ -272,6 +272,9 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             }
             Some(r#"{"ok":true}"#.to_string())
         }
+        // The result of an `/exec_js` wrapper running in a page: hand it to the waiting caller in
+        // this process; it never needs the daemon or the store.
+        "/exec_js_result" => Some(crate::app::complete_exec_js(&value)),
         // A write moved the config, and the chrome is drawn from it: every tab re-reads its numbers.
         "/chrome_changed" => {
             crate::app::chrome_changed();

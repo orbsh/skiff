@@ -172,6 +172,48 @@ fn open_over_http_routes_tab_open_to_the_registered_window() {
     assert_eq!(frame["url"], json!("https://example.org/open"), "{frame}");
 }
 
+#[test]
+fn exec_js_forwards_to_the_browser_process_and_returns_its_answer() {
+    let daemon = Daemon::start();
+    let host_socket = skiffd::exec::browser_socket(&daemon.socket);
+    let listener = skiff_ipc::Listener::bind(&host_socket).expect("bind fake browser socket");
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(mut stream) = listener.accept() else {
+                return;
+            };
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            reader.read_line(&mut line).expect("read exec request");
+            let request: Value = serde_json::from_str(&line).expect("request json");
+            assert_eq!(request["verb"], json!("/exec_js"), "{request}");
+            assert_eq!(request["code"], json!("6 * 7"), "{request}");
+            assert_eq!(request["page_id"], json!(12), "{request}");
+            writeln!(stream, "{}", json!({"ok": true, "result": 42})).expect("write answer");
+        }
+    });
+
+    let (status, answered) = daemon.post("/exec_js", Some(&json!({"code": "6 * 7", "page_id": 12})));
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(answered["ok"], json!(true), "{answered}");
+    assert_eq!(answered["result"], json!(42), "{answered}");
+
+    // The same verb over the unix socket takes the identical path.
+    let mut socket = skiff_ipc::Stream::connect(&daemon.socket).expect("connect daemon");
+    socket.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    writeln!(
+        socket,
+        "{}",
+        json!({"verb": "/exec_js", "code": "6 * 7", "page_id": 12})
+    )
+    .expect("write socket exec_js");
+    let mut line = String::new();
+    BufReader::new(socket).read_line(&mut line).expect("read socket answer");
+    let value: Value = serde_json::from_str(&line).expect("answer json");
+    assert_eq!(value["ok"], json!(true), "{value}");
+    assert_eq!(value["result"], json!(42), "{value}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_streams_new_event_rows() {
     use futures_util::StreamExt;
