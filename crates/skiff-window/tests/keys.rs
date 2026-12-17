@@ -6,7 +6,7 @@
 //! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
 //! is what was wrong.
 use skiff_window::app::{
-    Action, Move, Yank, action_for_name, closable, closes_window, session, shortcut, take, yank,
+    Action, Move, Yank, action_for_name, closable, closes_window, next_tab_index, session, shortcut, take, yank,
 };
 
 #[test]
@@ -168,6 +168,20 @@ fn z_closes_and_shift_z_closes_without_marking_read() {
     assert_eq!(shortcut(b'b', false), Some(Action::FillPassword));
     // `?` is the keymap help overlay now (Shift+/ on a US layout).
     assert_eq!(shortcut(b'?', false), Some(Action::Help));
+}
+
+#[test]
+fn closing_the_active_tab_lands_on_the_next_tab_not_the_index() {
+    // Strip order: [console, p1, p2]. `z` on p1 (active index 1) shows p2, which slides into index 1.
+    assert_eq!(next_tab_index(1, 1, 2), 1);
+    // `z` on the last page (index 2) shows the previous tab p1.
+    assert_eq!(next_tab_index(2, 2, 2), 1);
+    // Only the console is left after closing the last page.
+    assert_eq!(next_tab_index(1, 1, 1), 0);
+    // Closing a tab left of the active one shifts the active index down.
+    assert_eq!(next_tab_index(3, 1, 4), 2);
+    // Closing a tab right of the active one leaves it where it was.
+    assert_eq!(next_tab_index(1, 3, 3), 1);
 }
 
 #[test]

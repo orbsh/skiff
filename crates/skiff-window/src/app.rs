@@ -2210,6 +2210,30 @@ wrap_load_handler! {
     }
 }
 
+/// Which tab index becomes visible after `removed` leaves a strip of `remaining` tabs.
+///
+/// `z` stays in the reading flow: closing the active tab shows the next tab (the one after it in
+/// strip order), or the previous tab when it was the last. Closing a tab left of the active one
+/// shifts the active index down; closing one right of it changes nothing. The console is only the
+/// fallback when no page tab remains, never the default landing spot.
+pub fn next_tab_index(active: usize, removed: usize, remaining: usize) -> usize {
+    if remaining == 0 {
+        return 0;
+    }
+    let next = if removed < active {
+        active - 1
+    } else if removed == active {
+        if removed < remaining {
+            removed
+        } else {
+            removed - 1
+        }
+    } else {
+        active
+    };
+    next.min(remaining - 1)
+}
+
 /// Remove a browser's pane (or whole tab) from its strip and show the neighbour.
 ///
 /// Split out of `on_before_close` because a tab close is initiated by `do_close` (return 1, detach the
@@ -2241,9 +2265,7 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     }
     let gone = tabs[index].pane().page_id.get();
     let removed = tabs.remove(index);
-    let active = strip.active.get();
-    let next = if index <= active && active > 0 { active - 1 } else { active };
-    let next = next.min(tabs.len().saturating_sub(1));
+    let next = next_tab_index(strip.active.get(), index, tabs.len());
     let remaining = tabs.len();
     let window = strip.window.borrow().is_some();
     strip.active.set(next);
