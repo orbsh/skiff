@@ -1950,6 +1950,10 @@ impl Verbs {
                     .unwrap_or((Value::Null, Value::Null, Value::Null));
                 let options = crate::config::choices_of(info.key)
                     .map(|values| json!(values))
+                    .or_else(|| {
+                        crate::config::bool_labels_of(info.key)
+                            .map(|(off, on)| json!([off, on]))
+                    })
                     .unwrap_or(Value::Null);
                 json!({
                     "group": info.group,

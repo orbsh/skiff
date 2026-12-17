@@ -1,10 +1,10 @@
 // Settings — the console's view of the keys a running extension can change.
 //
 // One section per config.kdl group, one row per key. The control is the type:
-// colour panel, slider, number, switch, or text. There is no Save button — every
-// edit goes to `/setting_set` as it happens. `/setting_ls` seeds the rows; a
-// refused write (or a successful section reset) pulls once so the screen stops
-// showing a value the store does not hold.
+// colour panel, slider, number, two-sided capsule switch, or text. There is no
+// Save button — every edit goes to `/setting_set` as it happens. `/setting_ls`
+// seeds the rows; a refused write (or a successful section reset) pulls once so
+// the screen stops showing a value the store does not hold.
 
 import type { Scope } from "./api.js";
 import type { View } from "./view.js";
@@ -309,6 +309,33 @@ function errorText(e: any): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// A two-sided capsule: both labels sit in one pill and the filled knob slides to the chosen side.
+// Clicking anywhere flips it to the other end — the whole pill is the hit target, not a checkbox.
+function segmented(labels: string[], initial: number, onPick: (index: number) => void): HTMLElement {
+  const [at, setAt] = createSignal(initial === 1 ? 1 : 0);
+  const knob = el("span", { class: "seg-knob" });
+  const track = el(
+    "button",
+    {
+      type: "button",
+      class: "seg",
+      role: "switch",
+      "aria-checked": () => (at() === 1 ? "true" : "false"),
+      onClick: () => {
+        const next = at() === 0 ? 1 : 0;
+        setAt(next);
+        onPick(next);
+      },
+    },
+    knob,
+    labels.map((label, i) => el("span", { class: () => "seg-opt" + (at() === i ? " on" : "") }, label)),
+  );
+  createEffect(() => {
+    knob.style.transform = at() === 1 ? "translateX(100%)" : "translateX(0%)";
+  });
+  return track;
+}
+
 function crowRow(
   label: string,
   max: number,
@@ -581,46 +608,44 @@ export function mount(scope: Scope): View {
         }),
       );
     } else if (control === "bool") {
-      const initial = raw === "true" || raw === "1";
-      const [v, setV] = createSignal(initial);
+      const labels = Array.isArray(row.options) && row.options.length === 2 ? row.options : ["off", "on"];
+      const initial = raw === "true" || raw === "1" ? 1 : 0;
       body = el(
         "div",
         { class: "set-slot" },
-        el("span", { class: "set-val" }, txt(() => (v() ? "on" : "off"))),
-        el("input", {
-          class: "inplace check",
-          type: "checkbox",
-          checked: initial,
-          onChange: (ev: Event) => {
-            const on = (ev.currentTarget as HTMLInputElement).checked;
-            setV(on);
-            save(String(on));
-          },
-        }),
+        segmented(labels, initial, (i) => save(String(i === 1))),
       );
     } else if (control === "choice") {
       const options = Array.isArray(row.options) && row.options.length ? row.options : [raw];
-      const initial = options.includes(raw) ? raw : options[0];
-      const [v, setV] = createSignal(initial);
-      body = el(
-        "div",
-        { class: "set-slot" },
-        el("span", { class: "set-val" }, txt(() => v())),
-        el(
-          "select",
-          {
-            class: "inplace text",
-            onChange: (ev: Event) => {
-              const val = (ev.currentTarget as HTMLSelectElement).value;
-              setV(val);
-              save(val);
+      const initial = Math.max(0, options.indexOf(raw));
+      if (options.length === 2) {
+        body = el(
+          "div",
+          { class: "set-slot" },
+          segmented(options, initial, (i) => save(options[i])),
+        );
+      } else {
+        const [v, setV] = createSignal(options[initial] ?? raw);
+        body = el(
+          "div",
+          { class: "set-slot" },
+          el("span", { class: "set-val" }, txt(() => v())),
+          el(
+            "select",
+            {
+              class: "inplace text",
+              onChange: (ev: Event) => {
+                const val = (ev.currentTarget as HTMLSelectElement).value;
+                setV(val);
+                save(val);
+              },
             },
-          },
-          ...options.map((o) =>
-            el("option", { value: o, selected: o === initial }, o),
+            ...options.map((o) =>
+              el("option", { value: o, selected: o === (options[initial] ?? raw) }, o),
+            ),
           ),
-        ),
-      );
+        );
+      }
     } else {
       // text, colour lists, and anything the colour field could not read
       const [v, setV] = createSignal(raw);

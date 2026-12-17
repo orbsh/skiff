@@ -611,6 +611,27 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .inplace.num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .inplace.text { right: 0; }
 .inplace.check { top: 2px; transform: none; left: 0; }
+
+/* Two-sided capsule switch: a pill with the two labels and a knob sliding behind the chosen end.
+   The knob is the show; the whole capsule is the button. */
+.seg {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center;
+  min-width: 136px; width: max-content; height: 22px; padding: 2px; margin: 0;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--chip);
+  color: var(--muted); cursor: pointer; font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px; line-height: 1; overflow: hidden;
+}
+.seg:hover { border-color: var(--sel); }
+.seg-knob {
+  position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px);
+  border-radius: 999px; background: var(--sel); transition: transform 140ms ease;
+  pointer-events: none;
+}
+.seg-opt {
+  position: relative; z-index: 1; padding: 0 9px; text-align: center;
+  white-space: nowrap; pointer-events: none; transition: color 120ms ease;
+}
+.seg-opt.on { color: var(--bg); }
 /* Hover opens the in-place editor only where the editor REPLACES the value. A
    slider row's number box belongs to a double-click, otherwise it lies on top of
    the track it is supposed to sit beside. */

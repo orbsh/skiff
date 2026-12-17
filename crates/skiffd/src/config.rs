@@ -236,6 +236,27 @@ pub fn choices_of(key: &str) -> Option<&'static [&'static str]> {
     CHOICES.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
 }
 
+/// Labels for a boolean whose two states read as named alternatives rather than
+/// off/on: (key, false label, true label). The settings row draws these as a
+/// two-sided capsule switch; the stored value stays the boolean spelling.
+const BOOL_LABELS: &[(&str, &str, &str)] = &[
+    ("thumbnails", "off", "on"),
+    ("hintTextUpper", "lower", "upper"),
+    ("stripCorner", "square", "round"),
+    ("stripGradient", "solid", "gradient"),
+    ("statusActions", "chip", "strip"),
+    ("consoleTagPath", "name", "path"),
+    ("consoleRowTagPath", "name", "path"),
+];
+
+/// (false label, true label) for a boolean control with named sides.
+pub fn bool_labels_of(key: &str) -> Option<(&'static str, &'static str)> {
+    BOOL_LABELS
+        .iter()
+        .find(|(k, _, _)| *k == key)
+        .map(|(_, off, on)| (*off, *on))
+}
+
 /// Sliders: (key, min, max, step). A number with a known useful range is dragged,
 /// not typed — the panel is the place to feel an opacity, not to calculate one.
 const RANGES: &[(&str, f64, f64, f64)] = &[
@@ -967,6 +988,8 @@ mod tests {
         assert_eq!(control_of("stripActive"), "choice");
         assert_eq!(choices_of("stripActive"), Some(&["highlight", "extend"][..]));
         assert_eq!(kind_of("stripActive"), Some(Kind::Text));
+        assert_eq!(bool_labels_of("stripGradient"), Some(("solid", "gradient")));
+        assert_eq!(bool_labels_of("stripCorner"), Some(("square", "round")));
         let cfg = parse("default {\n    strip {\n        active \"extend\"\n    }\n}\n").unwrap();
         assert_eq!(cfg["stripActive"], json!("extend"));
         let mut merged = parse("strip {\n    active \"highlight\"\n}\n").unwrap();
