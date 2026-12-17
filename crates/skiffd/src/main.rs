@@ -282,11 +282,44 @@ fn browse() -> Result<(), String> {
     client::probe(&socket)?;
     // The daemon folds the store's setting overrides over the file layers; ask it for the merged
     // config before CEF boots so the very first keypress sees the configured keymap.
-    if let Ok(answer) = client::call(&socket, r#"{"verb":"/config"}"#)
+    if let Ok(answer) = client::call(&socket, r#"{ "verb": "/config" }"#)
         && let Ok(value) = serde_json::from_str::<Value>(&answer)
         && let Some(merged) = value.get("config")
     {
         skiff_window::set_keybindings(merged);
+    }
+    // The navigation gate: CEF's OnBeforeBrowse asks the daemon before every top-level http(s)
+    // navigation; the daemon runs the extension host's 200 ms verdict budget and fails open. The
+    // client budget is slightly larger than the host's so a busy daemon still gets its answer in.
+    {
+        let gate_socket = socket.clone();
+        skiff_window::set_navigation_gate(Arc::new(move |url: &str, ctx: &str| {
+            let request = json!({ "verb": "/before_navigate", "url": url, "ctx": ctx }).to_string();
+            let Ok(answer) =
+                client::call_within(&gate_socket, &request, std::time::Duration::from_millis(250))
+            else {
+                return skiff_window::NavVerdict::Allow;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+                return skiff_window::NavVerdict::Allow;
+            };
+            match value.get("verdict").and_then(Value::as_str) {
+                Some("deny") => skiff_window::NavVerdict::Deny {
+                    by: value
+                        .get("by")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                },
+                Some("redirect") => match value.get("to").and_then(Value::as_str) {
+                    Some(to) if !to.is_empty() => {
+                        skiff_window::NavVerdict::Redirect(to.to_string())
+                    }
+                    _ => skiff_window::NavVerdict::Allow,
+                },
+                _ => skiff_window::NavVerdict::Allow,
+            }
+        }));
     }
     let control = skiff_window::host::socket_path(&socket);
     // One browser process per data directory, enforced by the OS. Not a nicety: chromium's
@@ -676,6 +709,45 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
             None
         }
     };
+    // The navigation gate: one closure over the extension host, shared by both carriers. Without a
+    // host (or on non-Unix builds) it is absent and `/before_navigate` answers allow (fail-open).
+    let gate: Option<skiffd::gate::NavigateGate> = {
+        #[cfg(unix)]
+        {
+            _host.as_ref().map(|host| {
+                let host = Arc::clone(host);
+                let f = move |url: &str, ctx: &str| -> String {
+                    let (verdict, by) = host.before_navigate(url, ctx);
+                    match verdict {
+                        skiffd::host::Verdict::Allow => {
+                            json!({ "ok": true, "verdict": "allow", "url": url }).to_string()
+                        }
+                        skiffd::host::Verdict::Deny => json!({
+                            "ok": true,
+                            "verdict": "deny",
+                            "blocked": true,
+                            "url": url,
+                            "by": by,
+                        })
+                        .to_string(),
+                        skiffd::host::Verdict::Redirect(to) => json!({
+                            "ok": true,
+                            "verdict": "redirect",
+                            "url": url,
+                            "to": to,
+                            "by": by,
+                        })
+                        .to_string(),
+                    }
+                };
+                Arc::new(f) as skiffd::gate::NavigateGate
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    };
     // Bind after the lock: a stale endpoint is removed by `Listener::bind` only when nobody answers
     // on it, and an endpoint that answers is the running daemon this lock already ruled out.
     let listener = match Listener::bind(&path) {
@@ -693,7 +765,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // The loopback HTTP/JSON listener (ADR-0004) is optional and never on the critical path: an
     // occupied port or `server { port "off" }` leaves the socket carrier alone.
     if let Some(port) = http {
-        match skiffd::http::spawn(port, Arc::clone(&verbs)) {
+        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone()) {
             Ok(bound) => println!("http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"),
             Err(e) => eprintln!("http: disabled ({e})"),
         }
@@ -705,8 +777,9 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         let mut s = listener.accept().map_err(|e| e.to_string())?;
         let verbs = Arc::clone(&verbs);
         let inventory = Arc::clone(&inventory);
+        let gate = gate.clone();
         std::thread::spawn(move || {
-            let _ = serve(&mut s, &verbs, &inventory);
+            let _ = serve(&mut s, &verbs, &inventory, gate.as_ref());
         });
     }
 }
@@ -722,7 +795,12 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
 /// `/window_open`) which the window hands to the same dispatcher a page's verb goes through. What a
 /// registration adds is only *duration*: the connection ends when the window does, which is also how
 /// the daemon learns the window is gone.
-fn serve(s: &mut Stream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -> Result<(), String> {
+fn serve(
+    s: &mut Stream,
+    verbs: &Mutex<Verbs>,
+    inventory: &Arc<Inventory>,
+    gate: Option<&skiffd::gate::NavigateGate>,
+) -> Result<(), String> {
     let reader = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     let mut lines = Lines { reader };
     let Some(first) = lines.next()? else {
@@ -730,6 +808,11 @@ fn serve(s: &mut Stream, verbs: &Mutex<Verbs>, inventory: &Arc<Inventory>) -> Re
     };
     if let Some(pid) = register_pid(&first) {
         return registered(s, lines, verbs, inventory, pid);
+    }
+    if let Some(answer) = skiffd::gate::answer(&first, gate) {
+        let mut text = answer;
+        text.push('\n');
+        return s.write_all(text.as_bytes()).map_err(|e| e.to_string());
     }
     let mut text = verbs
         .lock()

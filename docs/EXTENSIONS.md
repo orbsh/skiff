@@ -170,7 +170,7 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 |---|---|
 | `config.kdl` `extensions { }` parsing (name, cmd, idle_ttl, resident) | parsed into `/config` |
 | Event / Hook / AdRule / ExtractRule / Setting tables and their verbs | implemented (copied from mudra) |
-| `skiff:before_navigate` verdict gate | host side implemented (2026-12-17): 200 ms budget, fail-open, `Registry`/`HostHandle::before_navigate`; CEF `OnBeforeBrowse` wiring still open |
+| `skiff:before_navigate` verdict gate | implemented (2026-12-17): host 200 ms fail-open verdict, `/before_navigate` on both carriers before the dispatcher lock, CEF `OnBeforeBrowse` (main-frame http(s) only, non-redirect; deny cancels, redirect rewrites the request url) |
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
 | `skiff:fill_password` ask face and `rbw` guest | not yet (P4b) |
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |

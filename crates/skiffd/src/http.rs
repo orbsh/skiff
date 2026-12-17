@@ -24,6 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use crate::gate::NavigateGate;
 use crate::verbs::Verbs;
 
 const MAX_HEADER: usize = 64 * 1024;
@@ -34,7 +35,11 @@ const WS_POLL: Duration = Duration::from_millis(200);
 /// Bind `127.0.0.1:port` and serve the verb table on a background thread. Returns the bound port
 /// (useful when the caller passed 0). Binding happens on the caller's thread so an occupied port is
 /// an immediate error the daemon can report and continue past.
-pub fn spawn(port: u16, verbs: Arc<Mutex<Verbs>>) -> Result<u16, String> {
+pub fn spawn(
+    port: u16,
+    verbs: Arc<Mutex<Verbs>>,
+    gate: Option<NavigateGate>,
+) -> Result<u16, String> {
     let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     let bound = std_listener
@@ -70,8 +75,9 @@ pub fn spawn(port: u16, verbs: Arc<Mutex<Verbs>>) -> Result<u16, String> {
                         continue;
                     };
                     let verbs = Arc::clone(&verbs);
+                    let gate = gate.clone();
                     tokio::spawn(async move {
-                        let _ = handle(stream, verbs).await;
+                        let _ = handle(stream, verbs, gate).await;
                     });
                 }
             });
@@ -142,7 +148,11 @@ async fn read_head(stream: &mut TcpStream) -> Result<Option<Head>, String> {
     }))
 }
 
-async fn handle(mut stream: TcpStream, verbs: Arc<Mutex<Verbs>>) -> Result<(), String> {
+async fn handle(
+    mut stream: TcpStream,
+    verbs: Arc<Mutex<Verbs>>,
+    gate: Option<NavigateGate>,
+) -> Result<(), String> {
     let Some(head) = read_head(&mut stream).await? else {
         return Ok(());
     };
@@ -214,7 +224,23 @@ async fn handle(mut stream: TcpStream, verbs: Arc<Mutex<Verbs>>) -> Result<(), S
             }
         }
     };
-    let answer = dispatch(&verbs, &request.to_string());
+    let request_text = request.to_string();
+    let answer = if crate::gate::is_request(&request_text) {
+        match gate {
+            // The gate's sync runtime block would panic on the HTTP runtime thread; run it on a
+            // blocking worker instead (the 200 ms budget stays the same).
+            Some(gate) => {
+                tokio::task::spawn_blocking(move || {
+                    crate::gate::answer(&request_text, Some(&gate)).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "err": format!("gate task: {e}") }).to_string())
+            }
+            None => crate::gate::answer(&request_text, None).unwrap_or_default(),
+        }
+    } else {
+        dispatch(&verbs, &request_text)
+    };
     let value: Value = serde_json::from_str(&answer).unwrap_or_else(|_| json!({ "ok": true, "answer": answer }));
     write_json(&mut stream, 200, &value).await
 }

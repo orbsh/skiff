@@ -16,6 +16,7 @@ pub mod client;
 pub mod config;
 pub mod delta;
 pub mod export;
+pub mod gate;
 #[cfg(unix)]
 pub mod host;
 pub mod http;

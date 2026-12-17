@@ -251,5 +251,9 @@ epoch: there is one writer and it is the notifier.
   (`{"type":"events","events":[…],"head":N}`; `?since=N` starts from an earlier cursor, otherwise
   the current head). Same verbs, same payloads, one dispatch; it is never on the daemon's critical
   path (an occupied port only logs `http: disabled`).
+- `/before_navigate {url, ctx?}` is the one request both carriers answer before locking the verb
+  dispatcher, because the 200 ms extension verdict may be running a guest that calls a verb back
+  through `host:invoke`. It answers `{ok, verdict: "allow"|"deny"|"redirect", url, to?, by?}` and
+  fails open when no host is installed.
 - The console never speaks okm's byte layer; it reads shapes the daemon answers (`/forest`,
   `/ctx_pages`, `/config`, …) and treats namespace ids and key layouts as this document defines them.

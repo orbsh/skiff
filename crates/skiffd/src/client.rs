@@ -69,9 +69,15 @@ fn nobody_there(socket: &Path, why: &dyn std::fmt::Display) -> String {
 /// here, because the request was delivered and answered. Only "nobody is there" and "the connection
 /// broke" come back as errors.
 pub fn call(socket: &Path, request: &str) -> Result<String, String> {
+    call_within(socket, request, CALL_TIMEOUT)
+}
+
+/// `call` with an explicit budget: the navigation gate uses this so a wedged daemon fails open in
+/// the 200 ms budget instead of stalling the CEF UI thread for [`CALL_TIMEOUT`].
+pub fn call_within(socket: &Path, request: &str, timeout: Duration) -> Result<String, String> {
     let mut stream = Stream::connect(socket).map_err(|e| nobody_there(socket, &e))?;
-    stream.set_read_timeout(Some(CALL_TIMEOUT)).ok();
-    stream.set_write_timeout(Some(CALL_TIMEOUT)).ok();
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
     write_line(&mut stream, request).map_err(|e| {
         format!(
             "skiffd on {} would not take the request: {e}",

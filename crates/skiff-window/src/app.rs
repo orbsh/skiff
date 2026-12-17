@@ -2395,12 +2395,73 @@ fn dnr_resource_type(kind: &ResourceType) -> &'static str {
     }
 }
 
+/// What the extension gate wants done with a navigation. Fails open: no gate installed means Allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavVerdict {
+    Allow,
+    Deny { by: String },
+    Redirect(String),
+}
+
+type NavGate = Arc<dyn Fn(&str, &str) -> NavVerdict + Send + Sync>;
+
+/// Installed once before CEF boots (`skiffd browse`): asks the daemon's `/before_navigate` gate.
+static NAVIGATE_GATE: OnceLock<NavGate> = OnceLock::new();
+
+pub fn set_navigation_gate(gate: NavGate) {
+    let _ = NAVIGATE_GATE.set(gate);
+}
+
+pub(crate) fn navigation_verdict(url: &str, ctx: &str) -> NavVerdict {
+    match NAVIGATE_GATE.get() {
+        Some(gate) => gate(url, ctx),
+        None => NavVerdict::Allow,
+    }
+}
+
 // Ad filtering: every browser this process owns gets a request handler; resource requests are
 // checked against the compiled rule set before they leave the browser process (ADR-0004 Decision 3).
 wrap_request_handler! {
     struct AdGuard;
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>,
+            _user_gesture: i32,
+            is_redirect: i32,
+        ) -> i32 {
+            // Only top-level, non-redirect http(s) navigations are gated: subframes and redirects are
+            // the page's own business, and internal schemes never reach an extension.
+            if is_redirect != 0 {
+                return 0;
+            }
+            let (Some(frame), Some(request)) = (frame, request) else {
+                return 0;
+            };
+            if frame.is_main() == 0 {
+                return 0;
+            }
+            let url = crate::ipc::userfree_to_string(&request.url());
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return 0;
+            }
+            match crate::app::navigation_verdict(&url, "") {
+                NavVerdict::Allow => 0,
+                NavVerdict::Deny { by } => {
+                    crate::trace(&format!("navigate: denied {url} (by {by})"));
+                    1
+                }
+                NavVerdict::Redirect(to) => {
+                    crate::trace(&format!("navigate: {url} -> {to}"));
+                    request.set_url(Some(&CefString::from(to.as_str())));
+                    0
+                }
+            }
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut cef::Browser>,

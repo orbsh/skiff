@@ -262,7 +262,7 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 pub mod app;
 mod adblock;
 /// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
-pub use app::{gone, lost, set_adblock_rules, set_keybindings};
+pub use app::{NavVerdict, gone, lost, set_adblock_rules, set_keybindings, set_navigation_gate};
 mod batch;
 mod collect;
 pub mod host;
