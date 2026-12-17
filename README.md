@@ -46,6 +46,9 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0009-tiling-blocked.md` — a tab split into panes, and the geometry CEF will not give us.
 - `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
+- `docs/SCHEMA.md` — the okm/fjall store layout (namespaces, indexes, state slots, history ranking), adapted from mudra's schema contract.
+- `docs/KEYS.md` — the keymap and config reference: destinations, default keys, key sequences, the omnibar, config layers and groups.
+- `docs/EXTENSIONS.md` — extension carriers (stdio decides, HTTP notifies, the store carries standing policy), hooks and ad rules; status table marks which P4b pieces are open.
 - `docs/WINDOWS.md` — the Windows handoff: the scope restriction for the Windows agent, the platform seams (`skiff-ipc`, `os/windows.rs`), and the debugging checklist.
 
 ## Build

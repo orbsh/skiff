@@ -1,0 +1,181 @@
+# skiff keys and configuration
+
+The keymap is data (`crates/skiff-keys`): one declaration of default bindings read by the browser
+process (key handling and its tests), the daemon (`/keymap`) and the page-side `?` overlay. Every
+consumer describes the same bindings. Copied from mudra's `docs/KEYS.md`; the implementation moved
+from a Chrome content script to CEF's pre-key handler and page-injected scripts, so the transport
+notes are skiff's.
+
+## What a key press goes through
+
+CEF calls the browser process's `OnPreKeyEvent` before the page sees a key. Only `RAWKEYDOWN`
+(the pre-IME press) is considered; `CHAR` is left to the page. The handler computes:
+
+- `alt` from the event modifiers; `shift` is folded into the character (`Shift+z` arrives as `z` +
+  `SHIFT_DOWN` on Linux, so lowercase ASCII is uppercased before lookup — that is why `Z`, `S`, `O`,
+  `D`, `E`, `G` are plain table rows).
+- **Ctrl and Meta are never taken**: a press carrying either is the page's or the compositor's.
+- **Two claims stop the table**: a page session is open (hints, omnibar, help overlay — the
+  `SESSION_OPEN` flag, cleared by the page's `/session_done`), or the focused element takes text (the
+  `editable.js` report through `/editable`). Alt does not escape either claim: while a field is
+  being typed into, the keyboard is the field's.
+- A `y` waiting for its second key consumes the next press (see "key sequences"); any other key
+  acts as if the sequence never started, so nothing is swallowed.
+
+A key that carries no text (`Home`, `End`, arrows, `Esc`, `Tab`) arrives with character `0` and is not
+in the table: what it already does (browser scrolling, leaving a field, closing an overlay) is right.
+
+## Destinations: two families, three places
+
+Hints (`s`) point at something already drawn; the omnibar (`o`) takes a name you type. Both share
+one destination rule — plain is here, Shift is a new tab of this window, Alt is a window of its own:
+
+| | this tab | new tab, this window | swarm window |
+| --- | --- | --- | --- |
+| hint | `s` | `S` | `Alt+s` |
+| omnibar | `o` | `O` | `Alt+o` |
+
+`q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
+swap moved `a` to the index toggle and `Alt+a` to the console surface menu). Background forms
+(`Alt+Shift`…) are not bound yet: `/tab_open` already accepts `background`, and no key sends it.
+
+On the console page (which never navigates — ADR-0006) an in-place hint or omnibar session is moved
+beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
+
+## Default keys (all can be overridden by `keys { }`)
+
+| key | command | behaviour |
+| --- | --- | --- |
+| `a` | `index` | toggle the index tab: from a page to the console, from the index back to the page that was showing |
+| `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, hook, adblock, event, extractor, setting, keys, about) |
+| `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the nest/swarm marker |
+| `:` | `command` | the blank omnibar command line |
+| `s` / `S` / `Alt+s` | `hint` / `hintTab` / `hintWindow` | hint here / new tab / swarm window |
+| `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / swarm window |
+| `i` | `insert` | put the caret in the page's first text field |
+| `?` | `help` | keymap overlay (`help.js` reads `/keymap`, shows effective keys by group) |
+| `c` / `Alt+j` | `nextTab` | next tab, walking this window's tabs in MRU order (wrapping) |
+| `x` / `Alt+k` | `prevTab` | previous tab, same MRU walk |
+| `e` / `E` | `halfUp` / `pageUp` | scroll up half a viewport / a whole viewport |
+| `d` / `D` / `Space` | `halfDown` / `pageDown` | scroll down half a viewport / a whole viewport (whole page keeps `scroll { overlapPercent }`, default 20%) |
+| `k` / `j` | `lineUp` / `lineDown` | scroll one line up / down (`scroll { stepLines }`) |
+| `h` / `l` | `columnLeft` / `columnRight` | scroll one column left / right |
+| `g` / `G` | `top` / `bottom` | top / bottom of the page |
+| `w` / `r` | `historyBack` / `historyForward` | back / forward in the page's own history |
+| `f` | `reload` | reload (an error page with a remembered failed url retries that url) |
+| `m` | `exportMd` | export the page as markdown (ADR-0008) |
+| `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
+| `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a swarm window closes the window |
+| `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index (a swarm window closes and raises another window's console) |
+
+The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
+(`e`/`E`, `d`/`D`, with `Space` as page-down's second spelling). The arithmetic is the page's
+(`scroll.js`): a key press says what moved, never how much, because only the page knows its line
+height and viewport. A page-scroll move leaves a page-break marker on the old boundary
+(`scroll { markColor }`, default amber; hard edge 1px at the old boundary, gradient fading toward the
+new content; full for 0.7s then fades over 0.42s).
+
+`x`/`c` (and `Alt+j`/`Alt+k`) walk this window's tabs in **MRU order** — most recently viewed first,
+unseen tabs in strip order, the console last; the walk does not promote the landing tab. `p` lists the
+same order across windows.
+
+## The omnibar
+
+The omnibar is one field over `commandline.js` (command registry, parser, async completion,
+preview, placeholder) with built-in commands:
+
+- `open` / `new` — a typed address or a search (`browser { search }`); rows are typed text, live
+  pages, and open history. `o`/`q` prefill `open `, `O`/`Q` and `Alt+o` prefill `new `; the
+  destination is the key's destination.
+- `console` — the console's surfaces in the fixed order; picking one switches the console tab and
+  view. `Alt+a` prefills it.
+- `pages` — the open pages across all windows, with the nest/swarm marker; picking focuses the page.
+  `p` prefills it.
+- `q` — close the current page (`/close_self`; refused on the console).
+- `gh` and any top-level `commands { }` entry — a URL template with `{q}` filled URL-encoded, a
+  description, placeholder and destination (`here` / `tab` / `window`).
+
+Alt+digit takes the numbered row directly. A bare command name followed by Enter fills `name `.
+The field is a plain `<input type="text" autocomplete="off">` placed by ratios (top third, half the
+viewport wide, at most a third tall); the list scrolls inside the panel.
+
+## Key sequences and the help overlay
+
+`y` opens a one-key sequence: the status bar shows a small menu (`y y` copy url, `y t` copy title)
+and waits `sequence { timeout }` (default 1200 ms). Esc cancels; any other key is passed through as
+if the sequence never started. Copy uses `navigator.clipboard.writeText` with a hidden-textarea +
+`execCommand('copy')` fallback; success or failure is shown in the status bar (`copied url: …` /
+`copy failed`).
+
+`?` shows the overlay from `/keymap`: every binding with its effective keys, label, help and group,
+in the declared group order (Modes, Tabs, Move, Page). Esc or `?` closes it and reports
+`/session_done`.
+
+## Configuration
+
+Values live in KDL, merged in three layers, later wins:
+
+    config.kdl `default { }` ← ~/.config/skiff/local.kdl ← the store's overridden keys
+
+`config.kdl` is the shipped default (in the repo, compiled into `skiffd` as `DEFAULT_CONFIG`);
+`local.kdl` is the machine layer (git-ignored, for values this machine only should have); the store
+holds what the console changes at runtime. `/config` serves the merged result flattened by key name
+(`hintOpacity`, `statusBg`, `stripWidth` …). A key that decides a launch (`browser { proxy }`, the
+extract rules, the extension table) stays in the file and never enters the store. Editing the files
+is a restart; the store is the live layer, pushed to every open window as `/config_changed`.
+
+Named groups and flat keys (`config.rs::GROUP_TABLES`):
+
+- `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
+  `/config`); `search` is the address-line search template (`browserSearch`).
+- `strip { width inset length corner gradient }` — the gutter: one line for indicator and
+  scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N times,
+  capped); `corner` rounds ends; `gradient` paints chips from the page palette.
+- `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
+  when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
+  luminance; alpha lives in the colour.
+- `hint { fg bg borderColor borderWidth blur chars fontSize opacity textUpper }` — hint labels
+  (`chars` is the assignment pool in order; `textUpper` draws capitals).
+- `console { bg fg panel chip line muted }` — the console's palette.
+- `scroll { stepLines overlapPercent markColor }` — scroll keys and the page-break marker.
+- `command { bg fg opacity scrollbar }` — the omnibar's panel colours and candidate scrollbar width.
+- `progress { height colors }` — the page-load bar; one flat colour at a time, walking the stops.
+- `sequence { timeout }` — milliseconds a sequence opener waits for its second key.
+- `title { thumbnails thumbWidth thumbQuality indent rowTagPath }` — hover preview and the page
+  tree (`thumbWidth`/`thumbQuality` are daemon-side capture numbers).
+- `actions { tagPath }` — console filter strip: whole tag path or leaf name.
+- `rail { }` — reserved group for the console's rail switches.
+
+Writing settings: `/setting_set`, `/setting_reset` (a group or one key), `/setting_ls`; the console's
+settings page edits the same store rows. A write reloads the merged config and pushes
+`/config_changed` to every registered window: console theme, rail geometry, hints, omnibar, scroll and
+status bar all re-read without a reload.
+
+Key bindings in the file use the `keys { }` group (child name = key, argument = command name):
+
+```kdl
+keys {
+    u "pageUp"        // rebind: the action uses only its override keys
+}
+```
+
+An overridden action uses its override keys instead of its defaults, so a rebind moves an action
+rather than leaving both active. Only well-formed key specs count (ASCII, optional `Alt+`, `Space`
+spelled out). `keybindings` also merges per key across layers (an override in `local.kdl` does not
+erase another key from the file), and the store keeps `keybindings` overrides as a JSON object keyed
+the same way.
+
+`extract { }`, `extensions { }`, `pages { exclude }`, `commands { }` and `server { port }` are
+launch/setup groups (extraction rules and the server table are also mirrored as store rows — see
+`docs/SCHEMA.md`).
+
+## Deliberately unbound
+
+| key | why not |
+| --- | --- |
+| `t` | mudra's tag prompt: tags are the console's, and `a` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
+| `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
+| `b` | password fill: no page-side fill exists in skiff yet |
+| `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
+| `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
+| `Alt+Shift`… | background hint/omnibar forms: `/tab_open` has the flag, no key presses it yet |
