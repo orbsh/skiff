@@ -294,10 +294,10 @@ function errorText(e) {
 // Clicking anywhere flips it to the other end — the whole pill is the hit target, not a checkbox.
 function segmented(labels, initial, onPick) {
     const [at, setAt] = createSignal(initial === 1 ? 1 : 0);
-    const knob = el("span", { class: "seg-knob" });
+    const knob = el("span", { class: "set-seg-knob" });
     const track = el("button", {
         type: "button",
-        class: "seg",
+        class: "set-seg",
         role: "switch",
         "aria-checked": () => (at() === 1 ? "true" : "false"),
         onClick: () => {
@@ -305,7 +305,7 @@ function segmented(labels, initial, onPick) {
             setAt(next);
             onPick(next);
         },
-    }, knob, labels.map((label, i) => el("span", { class: () => "seg-opt" + (at() === i ? " on" : "") }, label)));
+    }, knob, labels.map((label, i) => el("span", { class: () => "set-seg-opt" + (at() === i ? " on" : "") }, label)));
     createEffect(() => {
         knob.style.transform = at() === 1 ? "translateX(100%)" : "translateX(0%)";
     });

@@ -137,6 +137,13 @@ wrap_resource_handler! {
                     Some(&CefString::from("*")),
                     1,
                 );
+                // The console's assets are embedded in the binary: a new build must be read fresh,
+                // never answered from Chromium's disk cache after a browser restart.
+                response.set_header_by_name(
+                    Some(&CefString::from("Cache-Control")),
+                    Some(&CefString::from("no-store")),
+                    1,
+                );
             }
             if let Some(length) = response_length {
                 *length = self.body.len() as i64;
