@@ -167,7 +167,7 @@
 /* The rank readout has no frame of its own: the frame belongs to the popup card, which draws one
    overall ring around the head and the ladder when it opens (console row rank vs the popup card). */
 .skiff-ui .thr { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto;
-  height: 16px; box-sizing: border-box; padding: 0 5px; cursor: pointer;
+  height: 16px; box-sizing: border-box; padding: 0 1.5px; cursor: pointer;
   color: var(--m-muted); background: none; border: 0; border-radius: 5px; }
 .skiff-ui .thr:hover { color: inherit; }
 .skiff-ui .thr.on { color: var(--tint); background: none; }
@@ -197,9 +197,9 @@
    options are a vertical column above the head; no gap separates the head from the first pick. */
 .skiff-ui .fuse-card.up { flex-direction: column-reverse; padding: 3px 0 0; }
 .skiff-ui .fuse-card.up > .thr { border-radius: 0 0 6px 6px; }
-.skiff-ui .fuse-card.up > .fuse-list { flex-direction: column-reverse; padding: 0 0 0 5px; margin-bottom: -1.5px; }
+.skiff-ui .fuse-card.up > .fuse-list { flex-direction: column-reverse; padding: 0 1.5px; margin-bottom: -1.5px; }
 .skiff-ui .fuse-list { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start;
-  padding: 0 0 0 5px; }
+  padding: 0 1.5px; }
 /* no padding and no gap: the marks touch, so the lit run reads as one bar of ink */
 .skiff-ui .fuse-pick { position: relative; background: none; border: none; padding: 0; cursor: pointer;
   color: var(--m-muted); display: flex; justify-content: center; }
