@@ -130,7 +130,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
     let value: serde_json::Value = serde_json::from_str(request).ok()?;
     match value.get("verb")?.as_str()? {
         "/session_done" => {
-            crate::app::hint_done();
+            let browser_id = browser.map(|b| b.identifier()).unwrap_or(0);
+            crate::app::hint_done(browser_id);
             Some(r#"{"ok":true}"#.to_string())
         }
         // A window of its own: swarm mode, one page, no strip. `page_id` is present when the daemon
@@ -189,7 +190,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // answer repeats what the window now holds, so a report can be seen to have landed.
         "/editable" => {
             let value = value.get("value")?.as_bool()?;
-            Some(json!({ "ok": true, "editable": crate::app::set_editable(value) }).to_string())
+            let browser_id = browser.map(|b| b.identifier()).unwrap_or(0);
+            Some(json!({ "ok": true, "editable": crate::app::set_editable(browser_id, value) }).to_string())
         }
         // A page reporting the colour it thinks it is.
         "/page_color" => {

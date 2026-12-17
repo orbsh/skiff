@@ -523,6 +523,9 @@
 
   function teardown() {
     if (!open) return
+    // Drop focus before removing the field: a removed focused input may fire no focusout, and the
+    // editable report would then keep the page's keys off for the life of the page.
+    if (open.field && typeof open.field.blur === 'function') open.field.blur()
     document.removeEventListener('mousedown', open.away, true)
     document.removeEventListener('keydown', open.onKey, true)
     clearTimeout(open.timer)

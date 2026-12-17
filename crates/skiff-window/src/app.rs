@@ -26,7 +26,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
@@ -51,12 +51,47 @@ pub fn live_windows() -> usize {
 /// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
 /// (`s`, `d`, `e`) belong to the page until the page says the session ended. Cleared by `/session_done`,
 /// by a load, or by the next session.
-static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
+///
+/// Tracked per browser (CEF's browser identifier), not one global flag: hiding a tab with the index
+/// (or opening the omnibar on the console) must not keep the keys from another tab forever.
+static SESSION_OPEN: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex::new(None);
 
 /// The focused element takes text (`/editable`, reported by `editable.js`): the page keeps the keys, so
-/// `d` types instead of scrolling. Kept as a flag because the browser process cannot see a renderer's
-/// focus, and a pre-key event has no time to ask.
-static EDITABLE: AtomicBool = AtomicBool::new(false);
+/// `d` types instead of scrolling. Kept per browser for the same reason as `SESSION_OPEN`: a focused
+/// console filter or an input left behind in a hidden tab is not this page's focus.
+static EDITABLE: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex::new(None);
+
+fn flag(map: &Mutex<Option<std::collections::HashMap<i32, bool>>>, browser: i32) -> bool {
+    map.lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|m| m.get(&browser).copied()))
+        .unwrap_or(false)
+}
+
+fn set_flag(map: &Mutex<Option<std::collections::HashMap<i32, bool>>>, browser: i32, value: bool) {
+    if let Ok(mut guard) = map.lock() {
+        guard
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(browser, value);
+    }
+}
+
+fn session_open(browser: i32) -> bool {
+    flag(&SESSION_OPEN, browser)
+}
+
+fn set_session_open(browser: i32, value: bool) {
+    set_flag(&SESSION_OPEN, browser, value);
+}
+
+fn editable(browser: i32) -> bool {
+    flag(&EDITABLE, browser)
+}
+
+fn set_editable_flag(browser: i32, value: bool) -> bool {
+    set_flag(&EDITABLE, browser, value);
+    value
+}
 
 // Effective keymap overrides from config `keybindings`, installed at browser start and on every
 // `/config_changed` push. `None` means "not installed yet": the pure default table answers.
@@ -377,6 +412,15 @@ impl Strip {
                 if let Some(frame) = browser.main_frame() {
                     let code = CefString::from(CONSOLE_BLUR);
                     frame.execute_java_script(Some(&code), None, 0);
+                    // The console's active row is pushed on every page change, but a hidden tab may
+                    // miss pushes; showing it is the moment to hand it the current mark (and poke
+                    // the scroll/return hook) so the highlight can never stay on the previous page.
+                    let active = ACTIVE_PAGE.with(|active| active.get());
+                    let sync = format!(
+                        "window.__skiff_set_active && window.__skiff_set_active({active}); \
+                         window.dispatchEvent(new Event('skiff-console-shown'))"
+                    );
+                    frame.execute_java_script(Some(&CefString::from(sync.as_str())), None, 0);
                 }
             }
             if let Some(host) = browser.host() {
@@ -910,9 +954,11 @@ wrap_keyboard_handler! {
             }
             // Two claims the page can have on the keyboard, both read here rather than asked for: hints
             // up (their labels are the page's to read, so `s`, `d` and `e` must reach the listener
-            // choosing a link), and a caret in a text field (where `d` is a letter).
-            let claimed = SESSION_OPEN.load(Ordering::Relaxed);
-            let typing = EDITABLE.load(Ordering::Relaxed);
+            // choosing a link), and a caret in a text field (where `d` is a letter). Both are per
+            // browser: a flag left on a hidden tab must not silence the page being shown.
+            let browser_id = browser.as_ref().map(|b| b.identifier()).unwrap_or(0);
+            let claimed = session_open(browser_id);
+            let typing = editable(browser_id);
             let mut key = event.character as u8;
             // CEF's Linux pre-key event carries the unshifted character for RAWKEYDOWN while still
             // reporting SHIFT_DOWN (`Shift+z` arrived as char 122, mods=2, winvk=90). Restore the
@@ -1273,7 +1319,7 @@ fn help(browser: Option<&mut Browser>) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    SESSION_OPEN.store(true, Ordering::Relaxed);
+    set_session_open(browser.identifier(), true);
     frame.execute_java_script(Some(&CefString::from(HELP_CALL)), None, 0);
     true
 }
@@ -1303,7 +1349,7 @@ fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    SESSION_OPEN.store(true, Ordering::Relaxed);
+    set_session_open(browser.identifier(), true);
     frame.execute_java_script(Some(&CefString::from(kind.call())), None, 0);
     true
 }
@@ -1347,16 +1393,15 @@ fn menu(browser: Option<&mut Browser>) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    SESSION_OPEN.store(true, Ordering::Relaxed);
+    set_session_open(browser.identifier(), true);
     frame.execute_java_script(Some(&CefString::from(CONSOLE_OMNIBAR_CALL)), None, 0);
     true
 }
 
 /// The page's report on its focus (`/editable`). Answers with what the window now holds, so a report can
 /// be seen to have landed.
-pub fn set_editable(value: bool) -> bool {
-    EDITABLE.store(value, Ordering::Relaxed);
-    value
+pub fn set_editable(browser_id: i32, value: bool) -> bool {
+    set_editable_flag(browser_id, value)
 }
 
 fn step_tab(browser: Option<&mut Browser>, by: isize) -> bool {
@@ -1370,8 +1415,8 @@ fn step_tab(browser: Option<&mut Browser>, by: isize) -> bool {
 }
 
 /// The page says its hint session ended (a link was taken, or Escape).
-pub fn hint_done() {
-    SESSION_OPEN.store(false, Ordering::Relaxed);
+pub fn hint_done(browser_id: i32) {
+    set_session_open(browser_id, false);
 }
 
 /// Tell the daemon about this browser's page. The target id is CEF's own browser identifier: unique
@@ -2004,15 +2049,15 @@ wrap_load_handler! {
         ) {
             // Neither claim outlives the page that made it: a hint session was drawn on it, and a
             // focused field was in it — the next document reports its own focus, but the key that
-            // arrives first would be a key stolen from it.
-            SESSION_OPEN.store(false, Ordering::Relaxed);
-            EDITABLE.store(false, Ordering::Relaxed);
-            // A page row is written when the page starts: a navigation in this window is a page
-            // the console must be able to name, and the title arrives later (on_title_change).
+            // arrives first would be a key stolen from it. Only the browser that navigated resets:
+            // a subframe loading in another tab must not clear the reader's current page.
             let (Some(browser), Some(frame)) = (browser, frame) else { return };
             if frame.is_main() != 1 {
                 return;
             }
+            let browser_id = browser.identifier();
+            set_session_open(browser_id, false);
+            set_editable_flag(browser_id, false);
             let url = crate::ipc::userfree_to_string(&frame.url());
             // A real navigation means the pane is no longer showing an error page; keep no stale
             // retry target. The error document is itself loaded as a `data:` page and must not clear it.
@@ -3529,6 +3574,19 @@ mod tests {
         assert!(!html.contains("f reloads this page"), "{html}");
         assert!(!html.contains("z closes this page"), "{html}");
         set_keybindings(&json!({}));
+    }
+
+    #[test]
+    fn key_claim_flags_are_per_browser() {
+        set_editable(9001, true);
+        set_editable(9002, false);
+        assert!(editable(9001), "the focused console tab reports itself editable");
+        assert!(!editable(9002), "a page in another tab keeps its keys");
+        set_editable(9001, false);
+        set_session_open(9003, true);
+        assert!(session_open(9003));
+        assert!(!session_open(9004));
+        set_session_open(9003, false);
     }
 
     #[test]
