@@ -250,6 +250,7 @@ impl Verbs {
             "/extract_for" => self.extract_for(req),
             // File a link without opening it: a row now, a picture from a child process.
             "/collect" => self.collect_link(req),
+            "/brief" => self.brief(req),
             "/export" => self.export_history(req),
             "/import" => self.import_history(req),
             "/setting_ls" => self.setting_ls(),
@@ -1201,6 +1202,84 @@ impl Verbs {
         // The answer is the page's state, not the ask: a pinned page keeps its own mark.
         let st = self.store.page_state(pk.id).map_err(err)?;
         Ok(json!({ "page_id": pk.id, "done_at": st.done, "pinned": st.is_pinned() }))
+    }
+
+    /// An agent's digest: the markdown becomes a file (under `<data>/md` by title, or at `path`), a
+    /// closed page row of its own (no picture — there is nothing to look at), and every http(s) link
+    /// it mentions a child row through `parent_id`. A link the store already holds is reused rather
+    /// than copied, and keeps the parent it had.
+    fn brief(&mut self, req: &Value) -> Result<Value, String> {
+        let markdown = req.get("markdown").and_then(Value::as_str).unwrap_or("");
+        if markdown.trim().is_empty() {
+            return Err("brief: empty markdown".into());
+        }
+        if markdown.len() > 16 * 1024 * 1024 {
+            return Err("brief: markdown too large".into());
+        }
+        let title = req
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return Err("brief: need a title".into());
+        }
+        let inst = self.instance()?;
+        let want = req
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                crate::interchange::resolve_path(p, &self.data_dir)
+                    .unwrap_or_else(|_| std::path::PathBuf::from(p))
+            });
+        let (path, display) =
+            crate::export::write_document(&self.data_dir, &title, markdown, want.as_deref())?;
+        let url = format!("file://{}", path.display());
+        let ts = now_ms();
+        let page = self.store.collect_page(inst, &url, ts).map_err(err)?;
+        self.store.set_page_title(page, &title).map_err(err)?;
+        // One scan, then a lookup per link: a brief may name forty of them, and forty scans over a
+        // store of thousands is the wrong shape.
+        let existing: std::collections::HashMap<String, u64> = self
+            .store
+            .pages_of_instance(inst, false)
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, p)| (p.url, k.id))
+            .collect();
+        let parent = PageKey { id: page };
+        let (mut children, mut reused) = (0u32, 0u32);
+        for (text, link) in crate::export::links_in(markdown) {
+            if link == url {
+                continue;
+            }
+            match existing.get(&link) {
+                Some(_) => reused += 1,
+                None => {
+                    let id = self.store.collect_page(inst, &link, ts).map_err(err)?;
+                    if !text.is_empty() {
+                        self.store.set_page_title(id, &text).map_err(err)?;
+                    }
+                    if id != page {
+                        let child = PageKey { id };
+                        self.store.set_parent_once(&child, &parent).map_err(err)?;
+                    }
+                }
+            }
+            children += 1;
+        }
+        Ok(json!({
+            "page_id": page,
+            "title": title,
+            "url": url,
+            "path": path.display().to_string(),
+            "display": display,
+            "children": children,
+            "reused": reused,
+        }))
     }
 
     /// A digest is dismissed as a whole: the page and the pages it opened.

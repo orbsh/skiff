@@ -131,6 +131,186 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Write a standalone markdown document (a brief: `title`, body) into the export directory, or to an
+/// explicit `path`. The document is the file itself; the store row is added by the caller.
+pub fn write_document(
+    data_dir: &Path,
+    title: &str,
+    text: &str,
+    path: Option<&Path>,
+) -> Result<(PathBuf, String), String> {
+    let body = format!("{}\n", text.trim_end());
+    if let Some(p) = path {
+        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("{}: not a file name", p.display()))?;
+        let tmp = p.with_file_name(format!(".{name}.tmp"));
+        std::fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))?;
+        return Ok((p.to_path_buf(), crate::interchange::display_path(p)));
+    }
+    let dir = data_dir.join(SUBDIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stem = slug(title, "");
+    let path = dir.join(format!("{stem}.md"));
+    let tmp = path.with_file_name(format!(".{stem}.md.tmp"));
+    std::fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let display = path.to_string_lossy().into_owned();
+    Ok((path, display))
+}
+
+/// Every http(s) link a markdown document mentions, with its link text, in order, deduplicated:
+/// markdown links `[text](url)`, angle links `<https://…>` and bare URLs, excluding code fences and
+/// inline code spans. The brief's child rows come from this list.
+pub fn links_in(markdown: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let bytes = markdown.as_bytes();
+    let code = code_mask(markdown);
+    let mut i = 0;
+    while i < bytes.len() {
+        // `i` walks characters, not bytes: a link scan that stepped by byte would slice inside a
+        // Chinese character and panic.
+        let step = markdown[i..].chars().next().map_or(1, char::len_utf8);
+        if code[i] {
+            i += step;
+            continue;
+        }
+        let rest = &markdown[i..];
+        if bytes[i] == b'[' {
+            if let Some((text, url, used)) = md_link(rest) {
+                push_link(&mut out, &mut seen, &text, &url);
+                i += used;
+                continue;
+            }
+        } else if bytes[i] == b'<' {
+            if let Some((url, used)) = angle_link(rest) {
+                push_link(&mut out, &mut seen, "", &url);
+                i += used;
+                continue;
+            }
+        } else if rest.starts_with("http://") || rest.starts_with("https://") {
+            let (url, used) = bare_link(rest);
+            push_link(&mut out, &mut seen, "", &url);
+            i += used;
+            continue;
+        }
+        i += step;
+    }
+    out
+}
+
+/// Where the code is: fenced blocks (``` or ~~~, closed by the same run) and backtick spans.
+fn code_mask(md: &str) -> Vec<bool> {
+    let b = md.as_bytes();
+    let mut mask = vec![false; b.len()];
+    let mut fence: Option<(u8, usize)> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let at_line_start = i == 0 || b[i - 1] == b'\n';
+        if at_line_start && (b[i] == b'`' || b[i] == b'~') {
+            let run = b[i..].iter().take_while(|c| **c == b[i]).count();
+            if run >= 3 {
+                match fence {
+                    Some((ch, n)) if ch == b[i] && n == run => fence = None,
+                    Some(_) => {}
+                    None => fence = Some((b[i], run)),
+                }
+                for m in mask.iter_mut().take(i + run).skip(i) {
+                    *m = true;
+                }
+                i += run;
+                continue;
+            }
+        }
+        if fence.is_some() {
+            mask[i] = true;
+            i += 1;
+            continue;
+        }
+        if b[i] == b'`' {
+            let run = b[i..].iter().take_while(|c| **c == b'`').count();
+            let mut j = i + run;
+            let mut close = None;
+            while j < b.len() {
+                if b[j] == b'`' {
+                    let n = b[j..].iter().take_while(|c| **c == b'`').count();
+                    if n == run {
+                        close = Some(j);
+                        break;
+                    }
+                    j += n;
+                    continue;
+                }
+                j += 1;
+            }
+            if let Some(end) = close {
+                for m in mask.iter_mut().take(end + run).skip(i) {
+                    *m = true;
+                }
+                i = end + run;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    mask
+}
+
+fn push_link(
+    out: &mut Vec<(String, String)>,
+    seen: &mut std::collections::HashSet<String>,
+    text: &str,
+    url: &str,
+) {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    // A url that ends a sentence keeps the sentence's full stop out of the link.
+    let url = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
+    if url.len() < 8 || !seen.insert(url.to_string()) {
+        return;
+    }
+    out.push((text.trim().to_string(), url.to_string()));
+}
+
+/// `[text](url)` at the start of `s`; answers what was consumed.
+fn md_link(s: &str) -> Option<(String, String, usize)> {
+    let close = s.find("](")?;
+    let text = &s[1..close];
+    if text.contains('[') {
+        return None;
+    }
+    let rest = &s[close + 2..];
+    let end = rest.find(')')?;
+    // `](url "title")`: the title is not part of the url.
+    let url = rest[..end].split_whitespace().next().unwrap_or("");
+    Some((text.to_string(), url.to_string(), close + 2 + end + 1))
+}
+
+fn angle_link(s: &str) -> Option<(String, usize)> {
+    let end = s[1..].find('>')? + 1;
+    let inner = &s[1..end];
+    if inner.starts_with("http://") || inner.starts_with("https://") {
+        Some((inner.to_string(), end + 1))
+    } else {
+        None
+    }
+}
+
+fn bare_link(s: &str) -> (String, usize) {
+    let end = s
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | ')' | ']' | '(' | '['))
+        .unwrap_or(s.len());
+    (s[..end].to_string(), end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +329,35 @@ mod tests {
     fn the_stem_stops_at_a_length_a_file_manager_can_show() {
         let long = "x".repeat(MAX_STEM_CHARS + 40);
         assert_eq!(slug(&long, "").chars().count(), MAX_STEM_CHARS);
+    }
+
+    #[test]
+    fn links_are_found_outside_code_and_deduplicated() {
+        let md = "See [Example](https://example.test/a \"title\") and <https://example.test/b>.\n\
+                  Bare https://example.test/c, again https://example.test/a.\n\
+                  `https://example.test/code` and\n```\nhttps://example.test/fenced\n```";
+        let links = links_in(md);
+        assert_eq!(
+            links,
+            vec![
+                ("Example".to_string(), "https://example.test/a".to_string()),
+                (String::new(), "https://example.test/b".to_string()),
+                (String::new(), "https://example.test/c".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_brief_document_lands_under_md_by_title_or_at_its_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (path, _) = write_document(tmp.path(), "A Digest", "# body\n", None).expect("write");
+        assert_eq!(path, tmp.path().join("md").join("A-Digest.md"));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "# body\n");
+
+        let explicit = tmp.path().join("custom").join("note.md");
+        let (path, _) =
+            write_document(tmp.path(), "ignored", "text", Some(explicit.as_path())).expect("write");
+        assert_eq!(path, explicit);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "text\n");
     }
 }

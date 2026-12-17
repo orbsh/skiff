@@ -322,6 +322,46 @@ fn an_adblock_write_pushes_the_effective_rules_to_every_window() {
 }
 
 #[test]
+fn a_brief_files_itself_and_the_links_it_mentions() {
+    let daemon = Daemon::start();
+    let answer = daemon.call(json!({
+        "verb": "/brief",
+        "title": "Daily digest",
+        "markdown": "# Notes\n\n[One](https://example.org/brief-one) and <https://example.org/brief-two>\n",
+    }));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let page = answer["page_id"].as_u64().expect("page id");
+    assert_eq!(answer["children"], json!(2), "{answer}");
+    assert_eq!(answer["reused"], json!(0), "{answer}");
+    let path = std::path::PathBuf::from(answer["path"].as_str().expect("path"));
+    assert!(path.exists(), "{}", path.display());
+    assert!(answer["url"].as_str().unwrap_or_default().starts_with("file://"));
+
+    // The row and its child links are in the store.
+    let listed = daemon.call(json!({ "verb": "/page_get", "page_id": page }));
+    assert_eq!(listed["page"]["title"], json!("Daily digest"), "{listed}");
+    let all = daemon.call(json!({ "verb": "/ctx_pages" }));
+    let rows = all["pages"].as_array().cloned().unwrap_or_default();
+    let urls: Vec<&str> = rows.iter().filter_map(|r| r["url"].as_str()).collect();
+    assert!(urls.contains(&"https://example.org/brief-one"), "{all}");
+    assert!(urls.contains(&"https://example.org/brief-two"), "{all}");
+
+    // A second brief mentioning an existing link reuses it instead of copying it.
+    let again = daemon.call(json!({
+        "verb": "/brief",
+        "title": "Another digest",
+        "markdown": "see https://example.org/brief-one\n",
+    }));
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert_eq!(again["reused"], json!(1), "{again}");
+
+    // brief_done marks the brief and its children in one act.
+    let done = daemon.call(json!({ "verb": "/brief_done", "page_id": page }));
+    assert_eq!(done["ok"], json!(true), "{done}");
+    assert!(done["marked"].as_u64().unwrap_or(0) >= 3, "{done}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);
