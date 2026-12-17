@@ -1002,6 +1002,7 @@ wrap_keyboard_handler! {
                 Action::Reload => reload(browser),
                 Action::Focus => call(browser, FOCUS_FIELD),
                 Action::Export => call(browser, session::EXPORT_MD),
+                Action::FillPassword => call(browser, FILL_PASSWORD_CALL),
                 Action::Yank => {
                     YANK_AT.with(|at| at.set(Some(std::time::Instant::now())));
                     true
@@ -1031,6 +1032,8 @@ pub enum Action {
     Focus,
     /// Write the page out as markdown (`m`).
     Export,
+    /// Ask the extension host for this site's credentials and fill the login form (`b`).
+    FillPassword,
     /// `y`: the first key of a two-key sequence (`yy` address, `yt` title).
     Yank,
     /// `?`: the keymap help overlay.
@@ -1096,8 +1099,7 @@ impl Move {
 ///   or title.
 ///
 /// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `a` is the way
-/// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `b` (Bitwarden fill — no page-side fill exists
-/// yet), `M` (back to a markdown document's source — `markdown.js` does not keep it), and the digit
+/// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `M` (back to a markdown document's source — `markdown.js` does not keep it), and the digit
 /// prefix (`30g`), which needs a count that outlives one keypress. `t` for tiling is not mudra's `t` and
 /// stays unbound until the geometry works (ADR-0009).
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
@@ -1144,6 +1146,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'f', false) => Action::Reload,
         (b'i', false) => Action::Focus,
         (b'm', false) => Action::Export,
+        (b'b', false) => Action::FillPassword,
         (b'y', false) => Action::Yank,
         (b'z', false) => Action::Close,
         (b'Z', false) => Action::CloseUnread,
@@ -1209,6 +1212,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "historyForward" => Action::History(1),
         "reload" => Action::Reload,
         "exportMd" => Action::Export,
+        "fillPassword" => Action::FillPassword,
         "yank" => Action::Yank,
         "close" => Action::Close,
         "closeUnread" => Action::CloseUnread,
@@ -1317,6 +1321,10 @@ pub mod session {
 /// `i`: the caret in the page's first field. Installed with `editable.js`, which owns the judgement of
 /// what a field is, so `i` cannot focus something `take()` would not yield to.
 const FOCUS_FIELD: &str = "window.__skiff_focus_field && window.__skiff_focus_field()";
+
+/// `b`: the page asks `/fill_password` and fills the login form; the browser process runs the ask
+/// on a worker thread so the UI stays responsive while a password manager unlocks.
+const FILL_PASSWORD_CALL: &str = "window.__skiff_fill_password && window.__skiff_fill_password()";
 
 /// `?`: the page-side keymap overlay. Like hints, the session flag is held until the page's
 /// overlay says it closed (`/session_done`), so the keys it shows cannot scroll the page under it.
@@ -3345,6 +3353,57 @@ static EXEC_PENDING: OnceLock<Mutex<std::collections::HashMap<u64, std::sync::mp
 
 fn exec_pending() -> &'static Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>> {
     EXEC_PENDING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The frame of a browser by its CEF id, or `None` when that pane has gone away. Called on CEF's
+/// UI thread from a posted task.
+fn browser_frame(browser_id: i32) -> Option<Frame> {
+    if browser_id == 0 {
+        return None;
+    }
+    STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            let tabs = strip.tabs.borrow();
+            for tab in tabs.iter() {
+                for pane in tab.panes.iter() {
+                    if pane.has(browser_id)
+                        && let Some(frame) = pane.browser().and_then(|b| b.main_frame())
+                    {
+                        return Some(frame);
+                    }
+                }
+            }
+        }
+        None
+    })
+}
+
+wrap_task! {
+    struct ResolveCall {
+        browser_id: i32,
+        id: i32,
+        reply: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(frame) = browser_frame(self.browser_id) else {
+                return;
+            };
+            let script = format!(
+                "window.__skiff_resolve && window.__skiff_resolve({}, JSON.parse({}))",
+                self.id,
+                crate::ipc::js_literal(&self.reply)
+            );
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+        }
+    }
+}
+
+/// Resolve a page's pending `__skiff_invoke` promise from any thread: the script runs as a UI task.
+pub fn post_resolve_call(browser_id: i32, id: i32, reply: String) {
+    let mut task = ResolveCall::new(browser_id, id, reply);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
 }
 
 /// The page `/exec_js` should run in: an explicit `page_id`, else the active page, else the visible

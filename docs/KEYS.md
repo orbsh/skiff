@@ -64,6 +64,7 @@ beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
 | `w` / `r` | `historyBack` / `historyForward` | back / forward in the page's own history |
 | `f` | `reload` | reload (an error page with a remembered failed url retries that url) |
 | `m` | `exportMd` | export the page as markdown (ADR-0008) |
+| `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a swarm window closes the window |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index (a swarm window closes and raises another window's console) |
@@ -179,7 +180,6 @@ launch/setup groups: extraction rules are also mirrored as store rows (see `docs
 | --- | --- |
 | `t` | mudra's tag prompt: tags are the console's, and `a` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
-| `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
 | `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
 | `Alt+Shift`… | background hint/omnibar forms: `/tab_open` has the flag, no key presses it yet |

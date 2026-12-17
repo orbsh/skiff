@@ -173,6 +173,27 @@ fn open_over_http_routes_tab_open_to_the_registered_window() {
 }
 
 #[test]
+fn fill_password_fails_closed_without_a_declaring_guest() {
+    let daemon = Daemon::start();
+    let (status, answer) = daemon.post(
+        "/fill_password",
+        Some(&json!({"url": "https://example.org/login", "user_hint": "me"})),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    assert!(
+        answer["err"]
+            .as_str()
+            .unwrap_or("")
+            .contains("no extension declares skiff:fill_password"),
+        "{answer}"
+    );
+    let (_, missing) = daemon.post("/fill_password", Some(&json!({})));
+    assert_eq!(missing["ok"], json!(false), "{missing}");
+    assert!(missing["err"].as_str().unwrap_or("").contains("need url"), "{missing}");
+}
+
+#[test]
 fn exec_js_forwards_to_the_browser_process_and_returns_its_answer() {
     let daemon = Daemon::start();
     let host_socket = skiffd::exec::browser_socket(&daemon.socket);

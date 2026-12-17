@@ -160,11 +160,12 @@ fn z_closes_and_shift_z_closes_without_marking_read() {
     // worse than a free one, so they are named here rather than forgotten:
     //   `t` tag this page      — tags are the console's, and `a` is the way there
     //   `P` switch page        — the strip is that list
-    //   `b` fill a password    — no page-side fill exists in skiff yet
     //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url
-    for key in [b't', b'P', b'b', b'M'] {
+    for key in [b't', b'P', b'M'] {
         assert_eq!(shortcut(key, false), None, "{}", key as char);
     }
+    // `b` got its page half with `/fill_password`.
+    assert_eq!(shortcut(b'b', false), Some(Action::FillPassword));
     // `?` is the keymap help overlay now (Shift+/ on a US layout).
     assert_eq!(shortcut(b'?', false), Some(Action::Help));
 }

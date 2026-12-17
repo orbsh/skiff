@@ -25,6 +25,7 @@
 //! from `on_context_created` is kept in a thread local, which is one window's worth of state and says so.
 
 use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
 
 use cef::*;
 use serde_json::json;
@@ -74,6 +75,9 @@ pub const HELP: &str = include_str!("help.js");
 /// The page as markdown: the DOM half of the export (ADR-0007 — text needs no rendering).
 pub const MARKDOWN: &str = include_str!("markdown.js");
 
+/// The page's half of `b`: ask `/fill_password` and type the answer into the login form.
+pub const PASSWORDFILL: &str = include_str!("passwordfill.js");
+
 /// Whether the focused element takes text. Reported, never asked: a pre-key event cannot wait for a
 /// renderer, so the answer has to have arrived before the key does.
 pub const EDITABLE: &str = include_str!("editable.js");
@@ -120,6 +124,16 @@ pub const BARE_KEY: &str = "bare";
 /// Install the verb dispatcher. Called once, from the browser process, before CEF starts.
 pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
     INVOKE.with(|slot| *slot.borrow_mut() = Some(dispatcher));
+}
+
+/// A cloneable copy of the daemon dispatcher for slow asks (`/fill_password`): the browser process
+/// handles those on a worker thread so neither CEF's UI thread nor the page's key flow waits 15 s,
+/// and posts the answer back to the UI thread. The renderer-facing thread-local above is not
+/// reachable from a worker thread.
+static ASYNC_INVOKE: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
+
+pub fn set_async_invoke(dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync>) {
+    let _ = ASYNC_INVOKE.set(dispatcher);
 }
 
 /// Verbs the browser process must answer itself: a page cannot make a window, and only the browser
@@ -331,7 +345,7 @@ fn retain_frame(frame: &Frame) -> Frame {
 }
 
 /// Wraps an answer as a JS string literal, so `JSON.parse(<lit>)` sees exactly the bytes we sent.
-fn js_literal(text: &str) -> String {
+pub(crate) fn js_literal(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 
@@ -460,6 +474,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&help), None, 0);
             let markdown = CefString::from(MARKDOWN);
             frame.execute_java_script(Some(&markdown), None, 0);
+            let passwordfill = CefString::from(PASSWORDFILL);
+            frame.execute_java_script(Some(&passwordfill), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }
@@ -508,6 +524,25 @@ pub fn received(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>)
     let id = args.int(0);
     let request = userfree_to_string(&args.string(1));
     let browser = frame.browser();
+    // `/fill_password` may wait up to 15 s for a password manager; run the dispatcher on a worker
+    // thread and resolve the page promise when it answers, instead of blocking CEF's UI thread.
+    if serde_json::from_str::<serde_json::Value>(&request)
+        .ok()
+        .and_then(|value| value.get("verb").and_then(serde_json::Value::as_str).map(str::to_string))
+        .as_deref()
+        == Some("/fill_password")
+        && let Some(dispatcher) = ASYNC_INVOKE.get()
+        && let Some(browser) = browser.as_ref()
+    {
+        let browser_id = browser.identifier();
+        let dispatcher = Arc::clone(dispatcher);
+        let request = request.clone();
+        std::thread::spawn(move || {
+            let reply = dispatcher(&request);
+            crate::app::post_resolve_call(browser_id, id, reply);
+        });
+        return 1;
+    }
     let reply = browser_command(&request, browser.as_ref()).unwrap_or_else(|| answer(&request));
     let script = format!(
         "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",

@@ -1320,12 +1320,14 @@ scroll { stepLines 4 }
         assert!(cfg.get("port").is_none(), "server group must not leak");
         // the loopback HTTP port is parsed (config.kdl ships 8899; the daemon decides whether to bind).
         assert_eq!(cfg["server"]["port"], json!(8899));
-        // the guest declaration: a RELATIVE cmd (the host resolves it against
-        // this file's directory) and the block spelling's options
-        assert_eq!(
-            cfg["extensions"]["bwfill"]["cmd"],
-            json!("scripts/guests/bw_fill.py")
+        // the shipped default declares no guests: a default layer has no directory of
+        // its own, so a relative cmd would resolve against the daemon's cwd; machine
+        // guests belong in local.kdl with an absolute or `~/…` cmd.
+        assert!(
+            cfg["extensions"]
+                .as_object()
+                .is_none_or(|m| m.is_empty()),
+            "shipped config must not declare guests"
         );
-        assert_eq!(cfg["extensions"]["bwfill"]["idle_ttl"], json!(60));
     }
 }

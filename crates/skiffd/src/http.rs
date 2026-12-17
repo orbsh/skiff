@@ -40,6 +40,7 @@ pub fn spawn(
     verbs: Arc<Mutex<Verbs>>,
     gate: Option<NavigateGate>,
     exec_js: Option<crate::exec::ExecJs>,
+    fill_password: Option<crate::fill::FillPassword>,
 ) -> Result<u16, String> {
     let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
@@ -78,8 +79,9 @@ pub fn spawn(
                     let verbs = Arc::clone(&verbs);
                     let gate = gate.clone();
                     let exec_js = exec_js.clone();
+                    let fill_password = fill_password.clone();
                     tokio::spawn(async move {
-                        let _ = handle(stream, verbs, gate, exec_js).await;
+                        let _ = handle(stream, verbs, gate, exec_js, fill_password).await;
                     });
                 }
             });
@@ -155,6 +157,7 @@ async fn handle(
     verbs: Arc<Mutex<Verbs>>,
     gate: Option<NavigateGate>,
     exec_js: Option<crate::exec::ExecJs>,
+    fill_password: Option<crate::fill::FillPassword>,
 ) -> Result<(), String> {
     let Some(head) = read_head(&mut stream).await? else {
         return Ok(());
@@ -242,6 +245,21 @@ async fn handle(
                 })
             }
             None => crate::exec::answer(&request_text, None).unwrap_or_default(),
+        }
+    } else if crate::fill::is_request(&request_text) {
+        // The ask can wait 15 s for a password manager; keep it off the HTTP runtime thread.
+        match fill_password {
+            Some(fill) => {
+                let request = request_text.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::fill::answer(&request, Some(&fill)).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    json!({ "ok": false, "err": format!("fill_password task: {e}") }).to_string()
+                })
+            }
+            None => crate::fill::answer(&request_text, None).unwrap_or_default(),
         }
     } else if crate::gate::is_request(&request_text) {
         match gate {

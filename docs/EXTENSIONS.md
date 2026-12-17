@@ -6,10 +6,10 @@ and answers in the same frames. Copied from mudra's `docs/EXTENSIONS.md`; the br
 (Chrome extensions, CDP injection) are removed — skiff owns the renderer (ADR-0001), and the carriers
 are ADR-0004's. Where this file and an ADR disagree, the ADR wins.
 
-**Status (2026-12-17):** the store tables, config parser and verb surface exist; the guest host
-(induction child on stdio, the 200 ms verdict gate) and the loopback HTTP listener are still open in
-PLAN P4b. This document is the contract those items implement, not a description of a running
-feature.
+**Status (2026-12-17):** the store tables, config parser, verb surface, induction child host
+(Stdio/Unix, 200 ms verdict gate, ask face) and the loopback HTTP listener are implemented. The HTTP
+notification carrier for `config.kdl` extensions and a dedicated page-text verb remain open in PLAN
+P4b (page text is reachable through `/exec_js`). This document is the contract those items implement.
 
 > **Scope.** The extension plane and its authoring contract. Window-manager integration is the `wm`
 > seam (`crates/skiffd/src/wm.rs`); the collection layouts are `docs/SCHEMA.md` (ns 8 events, ns 9
@@ -50,7 +50,7 @@ spawning a process to tell someone something. Full reasoning in ADR-0004 Decisio
 
 ```kdl
 extensions {
-    bwfill "scripts/guests/bw_fill.py"        // short spelling
+    bwfill "~/world/skiff/scripts/guests/bw_fill.py"   // absolute or ~/…; relative resolves against this file's directory
     k10r {
         cmd "~/world/k10r/ext/k10r-guest"     // absolute, ~/…, or relative to the config's directory
         idle_ttl 300                          // seconds; 0 = never reap
@@ -172,7 +172,7 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | Event / Hook / AdRule / ExtractRule / Setting tables and their verbs | implemented (copied from mudra) |
 | `skiff:before_navigate` verdict gate | implemented (2026-12-17): host 200 ms fail-open verdict, `/before_navigate` on both carriers before the dispatcher lock, CEF `OnBeforeBrowse` (main-frame http(s) only, non-redirect; deny cancels, redirect rewrites the request url) |
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
-| `skiff:fill_password` ask face and `rbw` guest | not yet (P4b) |
+| `skiff:fill_password` ask face and `rbw` guest | implemented (2026-12-17): `/fill_password` on socket and HTTP before the dispatcher lock (15 s budget, fail-closed), `HostHandle::ask` cold-starts non-resident declarations and routes guest `result` frames by event row id, `b` in the page asks and fills the login form, `scripts/guests/bw_fill.py` answers from `rbw` |
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
 | loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow |
 | `/exec_js` (`POST /exec_js {code, page_id?}` / socket) | implemented (2026-12-17): routed before the dispatcher lock on both carriers; daemon → browser control socket → page wrapper via `__skiff_invoke`; returns `{ok, result}` or `{ok:false, err}`; 10 s timeout; default target is the active page |

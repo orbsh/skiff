@@ -77,10 +77,9 @@ extensions {
     // last one it reaps itself. `resident` is for a guest the 200ms navigation
     // verdict has to consult — that budget cannot pay for a cold start. A guest
     // that declares the verdict event is kept warm regardless.
-    bwfill {
-        cmd "scripts/guests/bw_fill.py"
-        idle_ttl 60
-    }
+    // `bwfill` (scripts/guests/bw_fill.py, answers `skiff:fill_password` via rbw) belongs in
+    // ~/.config/skiff/local.kdl with an absolute or ~/ path: the compiled default layer has no
+    // directory of its own, so a relative cmd would resolve against the process cwd.
 }
 
 server {

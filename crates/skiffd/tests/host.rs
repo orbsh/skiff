@@ -20,7 +20,7 @@ fn write_guest(dir: &std::path::Path, seen: &std::path::Path) -> std::path::Path
 import sys, json
 seen = {seen:?}
 sys.stdin.readline()
-print(json.dumps({{"type":"hello","name":"probe","schema":{{"on":["mudra:page_open","skiff:before_navigate"]}}}}), flush=True)
+print(json.dumps({{"type":"hello","name":"probe","schema":{{"on":["mudra:page_open","skiff:before_navigate","skiff:fill_password"]}}}}), flush=True)
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -40,6 +40,13 @@ for raw in sys.stdin:
             result = {{"verdict": "redirect", "url": "https://safe.test/"}}
         else:
             result = {{"verdict": "allow"}}
+        print(json.dumps({{"id": v.get("id"), "result": result}}), flush=True)
+    elif ev == "skiff:fill_password":
+        snap = (v.get("args") or {{}}).get("snapshot") or {{}}
+        if snap.get("url", "").startswith("https://vault.test"):
+            result = {{"ok": True, "user": "me", "password": "s3cret"}}
+        else:
+            result = {{"ok": False, "err": "no entry"}}
         print(json.dumps({{"id": v.get("id"), "result": result}}), flush=True)
     elif ev == "mudra:page_open":
         with open(seen, "a") as f:
@@ -119,6 +126,26 @@ fn a_resident_guest_handshakes_receives_events_answers_navigation_and_invokes_a_
         )
     );
 
+    // The ask face: a declared guest answers with the event row id; ambiguous or undeclared
+    // situations fail in the host, not by returning an empty credential.
+    let filled = host
+        .fill_password(&json!({"url": "https://vault.test/login", "user_hint": "me"}))
+        .expect("fill answer");
+    assert!(
+        filled["event_id"].as_u64().unwrap_or(0) > 0,
+        "{filled}"
+    );
+    assert_eq!(filled["answer"]["ok"], json!(true), "{filled}");
+    assert_eq!(filled["answer"]["password"], json!("s3cret"), "{filled}");
+    let refused = host
+        .fill_password(&json!({"url": "https://other.test/login"}))
+        .expect("fill answer");
+    assert_eq!(refused["answer"]["ok"], json!(false), "{refused}");
+    assert!(
+        host.fill_password(&json!({})).unwrap_err().contains("need url"),
+        "missing url must be rejected"
+    );
+
     // A new event reaches the session; the guest invokes a verb back through the host.
     {
         let mut v = verbs.lock().expect("lock");
@@ -158,4 +185,42 @@ fn a_resident_guest_handshakes_receives_events_answers_navigation_and_invokes_a_
     let reply = std::fs::read_to_string(&reply_path).expect("reply");
     let reply: Value = serde_json::from_str(reply.trim()).expect("reply json");
     assert!(reply["host_reply"].get("ok").is_some(), "{reply}");
+}
+
+#[test]
+fn fill_password_cold_starts_a_non_resident_guest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fill_guest.py");
+    let body = r#"#!/usr/bin/env python3
+import sys, json
+for line in sys.stdin:
+    try:
+        v = json.loads(line)
+    except Exception:
+        continue
+    if v.get("type") == "initialize":
+        print(json.dumps({"type":"hello","name":"fill","schema":{"on":["skiff:fill_password"]}}), flush=True)
+    elif v.get("kind") == "call" and v.get("event") == "skiff:fill_password":
+        print(json.dumps({"id": v.get("id"), "result": {"ok": True, "password": "cold"}}), flush=True)
+"#;
+    std::fs::write(&script, body).expect("write guest");
+    let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod");
+    let config = format!(
+        "extensions {{\n    fill {{\n        cmd \"{}\"\n        resident false\n    }}\n}}\n",
+        script.display()
+    );
+    let store = SkiffStore::open(&dir.path().join("store")).expect("store");
+    let verbs = Arc::new(Mutex::new(Verbs::new(
+        store,
+        serde_json::json!({}),
+        dir.path().to_path_buf(),
+    )));
+    let host = HostHandle::start(Arc::clone(&verbs), &config, None, None).expect("host");
+    assert!(!host.is_live("fill"), "nothing should be spawned before the ask");
+    let filled = host
+        .fill_password(&json!({"url": "https://example.org/login"}))
+        .expect("fill answer");
+    assert_eq!(filled["answer"]["password"], json!("cold"), "{filled}");
 }

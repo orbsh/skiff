@@ -336,9 +336,9 @@ fn browse() -> Result<(), String> {
         profile.display()
     );
     // Every verb a page sends travels the same socket a CLI call does: one line out, one line back.
-    let dispatcher = {
+    let dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync> = {
         let socket = socket.clone();
-        Box::new(move |request: &str| match client::call(&socket, request) {
+        Arc::new(move |request: &str| match client::call(&socket, request) {
             Ok(answer) => answer,
             Err(e) => json!({ "ok": false, "err": e }).to_string(),
         })
@@ -755,6 +755,28 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
             None
         }
     };
+    // `/fill_password` is the ask face of the same host: the 15 s wait cannot run under the store
+    // lock, and a guest answering it may call `host:invoke`. Both carriers call this closure
+    // before acquiring `Verbs`.
+    let fill_password: Option<skiffd::fill::FillPassword> = {
+        #[cfg(unix)]
+        {
+            _host.as_ref().map(|host| {
+                let host = Arc::clone(host);
+                let f: skiffd::fill::FillPassword = Arc::new(move |req: &Value| {
+                    match host.fill_password(req) {
+                        Ok(value) => value.to_string(),
+                        Err(e) => json!({ "ok": false, "err": e }).to_string(),
+                    }
+                });
+                f
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    };
     // Bind after the lock: a stale endpoint is removed by `Listener::bind` only when nobody answers
     // on it, and an endpoint that answers is the running daemon this lock already ruled out.
     let listener = match Listener::bind(&path) {
@@ -772,7 +794,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // The loopback HTTP/JSON listener (ADR-0004) is optional and never on the critical path: an
     // occupied port or `server { port "off" }` leaves the socket carrier alone.
     if let Some(port) = http {
-        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone(), exec_js.clone()) {
+        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone(), exec_js.clone(), fill_password.clone()) {
             Ok(bound) => println!("http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"),
             Err(e) => eprintln!("http: disabled ({e})"),
         }
@@ -786,8 +808,16 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         let inventory = Arc::clone(&inventory);
         let gate = gate.clone();
         let exec_js = exec_js.clone();
+        let fill_password = fill_password.clone();
         std::thread::spawn(move || {
-            let _ = serve(&mut s, &verbs, &inventory, gate.as_ref(), exec_js.as_ref());
+            let _ = serve(
+                &mut s,
+                &verbs,
+                &inventory,
+                gate.as_ref(),
+                exec_js.as_ref(),
+                fill_password.as_ref(),
+            );
         });
     }
 }
@@ -809,6 +839,7 @@ fn serve(
     inventory: &Arc<Inventory>,
     gate: Option<&skiffd::gate::NavigateGate>,
     exec_js: Option<&skiffd::exec::ExecJs>,
+    fill_password: Option<&skiffd::fill::FillPassword>,
 ) -> Result<(), String> {
     let reader = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
     let mut lines = Lines { reader };
@@ -821,6 +852,13 @@ fn serve(
     // `/exec_js` runs in the browser process and can take seconds; answer it before the store lock
     // so a page's evaluation calling back into the daemon cannot deadlock on it.
     if let Some(answer) = skiffd::exec::answer(&first, exec_js) {
+        let mut text = answer;
+        text.push('\n');
+        return s.write_all(text.as_bytes()).map_err(|e| e.to_string());
+    }
+    // `/fill_password` waits up to 15 s for a guest answer; keep it off the store lock and the UI
+    // thread for the same reason as `/before_navigate` (the guest can call `host:invoke` back).
+    if let Some(answer) = skiffd::fill::answer(&first, fill_password) {
         let mut text = answer;
         text.push('\n');
         return s.write_all(text.as_bytes()).map_err(|e| e.to_string());

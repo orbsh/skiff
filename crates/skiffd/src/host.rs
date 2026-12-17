@@ -38,6 +38,11 @@ const EVENT_POLL: Duration = Duration::from_millis(100);
 
 /// The intercept event name (docs/EXTENSIONS.md §4).
 pub const BEFORE_NAVIGATE: &str = "skiff:before_navigate";
+/// The ask event: a page asks a declared guest for this site's credentials (docs/EXTENSIONS.md §3).
+pub const FILL_PASSWORD: &str = "skiff:fill_password";
+/// The ask budget: a password manager may need to unlock or query a local database; unlike a
+/// navigation verdict there is nothing to lose by waiting (wrong credentials are worse than none).
+const ASK_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -57,6 +62,12 @@ pub fn parse_verdict(result: &Value) -> Verdict {
         },
         _ => Verdict::Allow,
     }
+}
+
+/// What `answer_for` produced: a value already in hand, or a receiver to await.
+enum Answer {
+    Ready(Value),
+    Pending(oneshot::Receiver<Value>),
 }
 
 pub struct HotCall {
@@ -160,6 +171,12 @@ pub struct Registry {
     decls: Mutex<Vec<Decl>>,
     spawning: Mutex<std::collections::HashSet<String>>,
     next_id: AtomicU64,
+    /// Event row ids a caller is waiting on for an ask answer; a result frame whose id is neither
+    /// a pending Hot call nor here is dropped (the guest answered something nobody asked for).
+    answers: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    /// Answers that arrived before the waiter registered (the row id comes from the store write,
+    /// so a fast guest can answer between that write and `answer_for`).
+    late: Mutex<HashMap<u64, Value>>,
 }
 
 impl Registry {
@@ -202,6 +219,62 @@ impl Registry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Declarations that are not resident: the candidates an ask must cold-start when nobody live
+    /// declares its event yet (their schema is only known after the handshake).
+    fn non_resident(&self) -> Vec<Decl> {
+        self.decls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|d| !d.resident)
+            .cloned()
+            .collect()
+    }
+
+    /// Where the answer to event row `id` lands. A value that arrived before this call is handed
+    /// straight back — the waiter registers only after the store assigned the id.
+    fn answer_for(&self, id: u64) -> Answer {
+        if let Some(v) = self
+            .late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+        {
+            return Answer::Ready(v);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, tx);
+        Answer::Pending(rx)
+    }
+
+    /// Route one guest answer to its waiting ask. `false` = nobody asked yet; stash it briefly for
+    /// a waiter that is a moment late.
+    fn deliver(&self, id: u64, value: Value) -> bool {
+        if let Some(tx) = self
+            .answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+        {
+            let _ = tx.send(value);
+            return true;
+        }
+        let mut late = self
+            .late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if id < HOT_ID_BASE {
+            if late.len() >= 64 {
+                late.clear();
+            }
+            late.insert(id, value);
+        }
+        false
     }
 
     fn is_spawning(&self, name: &str) -> bool {
@@ -295,6 +368,29 @@ impl HostHandle {
         ensure(host, name).await
     }
 
+    /// `/fill_password {url, ctx?, user_hint?}`: cold-start candidate guests, write a
+    /// `skiff:fill_password` event row, and wait up to 15 s for a declared guest's answer. The row
+    /// id is the call id; failure is fail-closed (a wrong password is worse than none).
+    pub fn fill_password(self: &Arc<Self>, req: &Value) -> Result<Value, String> {
+        let url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .ok_or("need url")?;
+        let args = json!({
+            "kind": FILL_PASSWORD,
+            "url": url,
+            "ctx": req.get("ctx").cloned().unwrap_or(Value::Null),
+            "user_hint": req.get("user_hint").cloned().unwrap_or(Value::Null),
+        });
+        let host = Arc::clone(self);
+        let (event_id, answer) = self.runtime.block_on(async move {
+            ask(&host, FILL_PASSWORD, args, ASK_BUDGET).await
+        })?;
+        Ok(json!({ "event_id": event_id, "answer": answer }))
+    }
+
     /// The synchronous gate for the CEF UI thread: asks every live session declaring
     /// `skiff:before_navigate` and fails open on any timeout or error. The outer 200 ms budget is
     /// the same constant the per-session waits use — a verdict that misses it does not land.
@@ -312,6 +408,60 @@ impl HostHandle {
             }
         })
     }
+}
+
+/// Fire one ask event and wait for the first answer from a session declaring `kind`.
+///
+/// The store's event row id IS the call id: a guest answers with a `result` frame carrying it, so
+/// an event can return a value without a second protocol. Order is load-bearing — a session
+/// snapshots its cursor at handshake, so the guest must be live BEFORE the row is written, or it
+/// reads the row as history and never sees it.
+async fn ask(
+    host: &Arc<HostHandle>,
+    kind: &str,
+    args: Value,
+    budget: Duration,
+) -> Result<(u64, Value), String> {
+    let mut askers = host.registry.declaring(kind);
+    if askers.is_empty() {
+        // The schema arrives with the hello, so with nothing live the only way to find who declares
+        // this kind is to start the non-resident declarations; one that does not declare it reaps
+        // itself after its idle window.
+        for decl in host.registry.non_resident() {
+            ensure(host, &decl.name).await;
+        }
+        askers = host.registry.declaring(kind);
+    }
+    if askers.is_empty() {
+        return Err(format!("no extension declares {kind}"));
+    }
+    let id = {
+        let mut verbs = host
+            .verbs
+            .lock()
+            .map_err(|e| format!("verb dispatcher poisoned: {e}"))?;
+        verbs
+            .host_emit_event(kind, args.to_string(), now_ms())
+            .map_err(|e| format!("emit {kind}: {e}"))?
+    };
+    match host.registry.answer_for(id) {
+        Answer::Ready(v) => Ok((id, v)),
+        Answer::Pending(rx) => match tokio::time::timeout(budget, rx).await {
+            Ok(Ok(v)) => Ok((id, v)),
+            Ok(Err(_)) => Err(format!("{kind}: the answer channel dropped")),
+            Err(_) => Err(format!(
+                "{kind}: no answer within {}s",
+                budget.as_secs()
+            )),
+        },
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Drive `ensure` from synchronous callers.
@@ -537,12 +687,16 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
             }
             line = reader.next_frame() => {
                 let Some(line) = line else { break 'outer };
-                if let Some(GuestFrame::Result(r)) = parse_guest_line(&line)
-                    && let Some(id) = r.id.as_u64()
-                    && let Some(tx) = pending.remove(&id)
-                {
-                    let _ = tx.send(r.result);
-                    continue;
+                if let Some(GuestFrame::Result(r)) = parse_guest_line(&line) {
+                    if let Some(id) = r.id.as_u64() {
+                        if let Some(tx) = pending.remove(&id) {
+                            let _ = tx.send(r.result);
+                            continue;
+                        }
+                        if host.registry.deliver(id, r.result) {
+                            continue;
+                        }
+                    }
                 }
                 match route_line(&VerbOps { verbs: &host.verbs }, &line).await {
                     Routed::Reply(reply) => {
