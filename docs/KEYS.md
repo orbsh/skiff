@@ -132,8 +132,8 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   and scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N
   times, capped); `corner` rounds ends; `gradient` paints chips from the page palette; `active`
   picks how the current page chip is marked, independent of gradient: `highlight` (default) is
-  full opacity while the rest are half; `expand` is thicker by `inset` and flush on the page
-  edge (no left gap), with every chip at full opacity.
+  full opacity while the rest are half; `expand` keeps every chip at half opacity and marks
+  the active one by shape alone — thicker by `inset` and flush on the page edge (no left gap).
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour.

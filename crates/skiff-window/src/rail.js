@@ -369,7 +369,8 @@
       if (cur) showThumb(cur.page_id, cur.title || '', row)
     })
     row.addEventListener('mouseleave', () => {
-      el.style.opacity = node.chip && node.chip.active ? '1' : '0.5'
+      const expand = cfg.active === "expand" || cfg.active === "extend"
+      el.style.opacity = String(node.chip && !expand && node.chip.active ? '1' : '0.5')
       hideThumb()
     })
     row.addEventListener('mousedown', (event) => {
@@ -431,9 +432,11 @@
     }
     row.removeAttribute('title')
     // `active` chooses how the active chip is told apart from the rest, independent of gradient:
-    // highlight = full opacity vs half; expand = flush on the page edge, thicker by the inset
-    // (takes the left gap, keeping the right edge in line with the other chips).
-    const flush = (cfg.active === "expand" || cfg.active === "extend") && chip.active
+    // highlight = active at full opacity vs the rest half; expand = every chip stays half (hover
+    // still full), and the active one is told apart by shape alone: flush on the page edge,
+    // thicker by the inset (takes the left gap, keeping the right edge in line).
+    const expand = cfg.active === "expand" || cfg.active === "extend"
+    const flush = expand && chip.active
     const pad = flush ? 0 : css(cfg.inset)
     const thickness = css(cfg.width + (flush ? cfg.inset : 0))
     row.style.cssText =
@@ -446,7 +449,8 @@
     el.style.width = thickness + 'px'
     el.style.height = height + 'px'
     paintColour(el, chip.colour, chip.page_id)
-    el.style.opacity = String((cfg.active === "expand" || cfg.active === "extend") ? 1 : (chip.active || row.matches(':hover') ? 1 : 0.5))
+    const lit = row.matches(':hover') || (!expand && chip.active)
+    el.style.opacity = String(lit ? 1 : 0.5)
     el.style.borderRadius = radius()
     el.style.transition = 'opacity 120ms ease'
     const parts = chip.parts || []
@@ -455,7 +459,7 @@
         const sub = node.subs[j]
         if (!sub) return
         const current = chip.kind === 'panes' ? !!part.active : part.name === chip.view
-        const strength = chip.active && !current ? 0.5 : 1
+        const strength = expand ? 1 : chip.active && !current ? 0.5 : 1
         node.strengths[j] = strength
         sub.style.flex = '1 1 0'
         sub.style.minHeight = '0'

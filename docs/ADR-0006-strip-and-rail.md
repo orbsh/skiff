@@ -57,8 +57,8 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
   frames. How the active page reads is its own `strip { active }` choice, independent of gradient:
   `highlight` (default) is strength — full opacity against the others at half; `expand` is shape —
-  the active chip takes the left inset as thickness, sitting flush on the page edge and staying in
-  line on the right, while every chip keeps full opacity.
+  every chip stays at half opacity (hover still lights one up) and the active chip takes the left
+  inset as thickness, sitting flush on the page edge and staying in line on the right.
 - the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on
   the edge, so the gap is what separates one page from the next;
 - `length` is the **maximum height of one indicator** (not a total budget). No chip, group included,

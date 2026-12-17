@@ -356,7 +356,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripActive",
-        "how the active page chip is marked: highlight = full opacity while the rest are half; expand = flush on the page edge and thicker by the inset",
+        "how the active page chip is marked: highlight = full opacity while the rest are half; expand = every chip stays half and the active one is flush on the page edge, thicker by the inset",
     ),
 ];
 
