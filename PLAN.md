@@ -136,7 +136,7 @@
 - [ ] 对外面：一张处理表两个监听——`$XDG_RUNTIME_DIR/skiffd.sock`（CLI 与本地程序）与可关的
       `127.0.0.1:<port>` HTTP/JSON（事件流走 WS 升级）；动词 `/open`、`/brief`、`/exec_js` 两边同一实现
       （ADR-0004）
-- [ ] store 的 AdRule（ns 10）→ `OnBeforeResourceLoad` 内存匹配并 `RV_CANCEL`
+- [x] store 的 AdRule（ns 10）→ `OnBeforeResourceLoad` 内存匹配并 `RV_CANCEL` — 2026-12-17：① 新模块 `crates/skiff-window/src/adblock.rs` 实现 DNR `urlFilter` 子集（`||` 域锚、`|` 首尾锚、`*`、`^` 分隔符、`$script,image` 等 resource type 选项；`/regex/` 与不认识的选项整条跳过 = fail-open；大小写不敏感；只对 http/https/ws/wss 生效，`skiff://`/`data:`/`about:` 永不拦），含 7 个单测；② CEF `RequestHandler`/`ResourceRequestHandler` 挂到全部三种 Client（窗口、嵌入式 OSR、批导出）：`on_before_resource_load` 按 CEF `request.resource_type()` 映射成 DNR 名字后查规则，命中返回 `ReturnValue::CANCEL`（RV_CANCEL）；③ 规则来源：daemon `/adblock_list` 附带 `file`（`<config>/adblock.txt`，`config::adblock_filters`），浏览器进程在 `host()` 启动时 `app::load_adblock()` 拉一次（失败留空 fail-open）；`adblock_set`/`adblock_delete` 写后广播 `/adblock_changed {rules: [启用 store 规则 + file 去重]}`，`ipc.rs` 收到即 `set_adblock_rules` 热替换；④ 实测：`skiff-window --lib` 9/9（含 adblock 7/7）、`skiffd --test windows` 8/8（新增 `an_adblock_write_pushes_the_effective_rules_to_every_window` 覆盖 set/disable/delete 三次推送）；真实窗口里被拦请求的网络层效果未在本 shell 复测。
 - [ ] `rbw` 填密：按键 → 取当前 host 凭证 → 注入密码框
 
 ## P5 — 收尾

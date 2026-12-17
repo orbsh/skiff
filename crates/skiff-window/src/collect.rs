@@ -780,6 +780,9 @@ wrap_client! {
     struct ShotClient;
 
     impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(crate::app::request_handler())
+        }
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(Painter::new())
         }

@@ -64,6 +64,58 @@ thread_local! {
     static KEYMAP: RefCell<Option<Vec<((u8, bool), &'static str)>>> = const { RefCell::new(None) };
 }
 
+// Ad filters (store AdRule rows + `<config>/adblock.txt`), compiled and replaced whenever the daemon
+// pushes `/adblock_changed`. Read on CEF's IO thread (resource requests) and written on the UI thread
+// (startup / push), so the rules live behind a process-wide Mutex rather than a thread-local.
+static ADBLOCK: Mutex<Option<crate::adblock::Rules>> = Mutex::new(None);
+
+/// Replace the active ad-filter set. Called at browser start (from `/adblock_list`) and whenever the
+/// daemon pushes new rules.
+pub fn set_adblock_rules(filters: Vec<String>) {
+    let rules = crate::adblock::Rules::parse(&filters);
+    crate::trace(&format!("adblock: {} rule(s) active", rules.len()));
+    if let Ok(mut slot) = ADBLOCK.lock() {
+        *slot = Some(rules);
+    }
+}
+
+/// Fetch the effective rule list from the daemon once, at browser start: enabled `AdRule` rows first,
+/// then the hand-written `adblock.txt` lines. A missing daemon or malformed answer leaves the empty
+/// set (fail-open), which is the same default every other carrier has.
+pub fn load_adblock() {
+    let answer = crate::ipc::daemon(r#"{"verb":"/adblock_list"}"#);
+    let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+        return;
+    };
+    let mut filters: Vec<String> = Vec::new();
+    if let Some(rules) = value.get("rules").and_then(Value::as_array) {
+        for rule in rules {
+            let enabled = rule.get("enabled").and_then(Value::as_u64).unwrap_or(1) != 0;
+            if enabled {
+                if let Some(filter) = rule.get("filter").and_then(Value::as_str) {
+                    filters.push(filter.to_string());
+                }
+            }
+        }
+    }
+    if let Some(file) = value.get("file").and_then(Value::as_array) {
+        for filter in file {
+            if let Some(text) = filter.as_str() {
+                filters.push(text.to_string());
+            }
+        }
+    }
+    set_adblock_rules(filters);
+}
+
+/// Does the active rule set block `url` as `resource_type`?
+fn adblock_blocks(url: &str, resource_type: &str) -> bool {
+    let Ok(slot) = ADBLOCK.lock() else {
+        return false;
+    };
+    slot.as_ref().is_some_and(|rules| rules.blocks(url, resource_type))
+}
+
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
@@ -2315,6 +2367,87 @@ wrap_life_span_handler! {
     }
 }
 
+/// The DNR spelling of a CEF resource type (`request.resource_type()`).
+fn dnr_resource_type(kind: &ResourceType) -> &'static str {
+    let raw = *kind.as_ref();
+    if raw == *ResourceType::MAIN_FRAME.as_ref() {
+        "main_frame"
+    } else if raw == *ResourceType::SUB_FRAME.as_ref() {
+        "sub_frame"
+    } else if raw == *ResourceType::STYLESHEET.as_ref() {
+        "stylesheet"
+    } else if raw == *ResourceType::SCRIPT.as_ref() {
+        "script"
+    } else if raw == *ResourceType::IMAGE.as_ref() {
+        "image"
+    } else if raw == *ResourceType::FONT_RESOURCE.as_ref() {
+        "font"
+    } else if raw == *ResourceType::OBJECT.as_ref() {
+        "object"
+    } else if raw == *ResourceType::MEDIA.as_ref() {
+        "media"
+    } else if raw == *ResourceType::XHR.as_ref() {
+        "xmlhttprequest"
+    } else if raw == *ResourceType::PING.as_ref() {
+        "ping"
+    } else {
+        "other"
+    }
+}
+
+// Ad filtering: every browser this process owns gets a request handler; resource requests are
+// checked against the compiled rule set before they leave the browser process (ADR-0004 Decision 3).
+wrap_request_handler! {
+    struct AdGuard;
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut cef::Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(AdResource::new())
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct AdResource;
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else {
+                return ReturnValue::CONTINUE;
+            };
+            let url = crate::ipc::userfree_to_string(&request.url());
+            let kind = dnr_resource_type(&request.resource_type());
+            if adblock_blocks(&url, kind) {
+                crate::trace(&format!("adblock: cancelled {url} ({kind})"));
+                ReturnValue::CANCEL
+            } else {
+                ReturnValue::CONTINUE
+            }
+        }
+    }
+}
+
+/// The request handler every skiff browser gets: windows, embedded captures and batch exports alike,
+/// so a rule blocks the same request whichever browser the process owns.
+pub(crate) fn request_handler() -> RequestHandler {
+    AdGuard::new()
+}
+
 wrap_client! {
     struct SkiffClient {
         window: WindowSlot,
@@ -2324,6 +2457,9 @@ wrap_client! {
     }
 
     impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(crate::app::request_handler())
+        }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(Keys::new())
         }

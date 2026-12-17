@@ -369,6 +369,9 @@ wrap_client! {
     struct BatchClient {}
 
     impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(crate::app::request_handler())
+        }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(BatchLoad::new())
         }

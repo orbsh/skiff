@@ -178,8 +178,13 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
 - semantics: the managed half of the ad-filter list; the hand-written half is `<config>/adblock.txt`
   (`config::adblock_filters`, one DNR `urlFilter` per line, `#` comments, absent file = none).
   Verbs: `/adblock_set` (a bare host is refused with the `||host^` spelling rather than stored as a
-  rule that matches nothing), `/adblock_list`, `/adblock_delete`. Enforcement is a later P4b item
-  (`OnBeforeResourceLoad` → `RV_CANCEL`); today the list is data the console and CLI read and edit.
+  rule that matches nothing), `/adblock_list` (store rows + the `file` list), `/adblock_delete`.
+  Enforcement: the browser process compiles enabled store rules and the `file` list in memory at
+  start (`/adblock_list`) and cancels matching requests in `OnBeforeResourceLoad`; every
+  `/adblock_set`/`/adblock_delete` broadcasts `/adblock_changed` with the deduplicated effective
+  list, so a new rule applies to the next request without a reload. The matcher is a
+  declarativeNetRequest `urlFilter` subset (`||`, `|`, `*`, `^`, `$type` resource-type options);
+  `/regex/` and options it does not understand are skipped fail-open.
 
 ### PageState (ns 12)
 

@@ -236,6 +236,21 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::delta(delta);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // The daemon's ad-filter set changed: compile the new rules in place, no reload needed.
+        "/adblock_changed" => {
+            let rules: Vec<String> = value
+                .get("rules")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::set_adblock_rules(rules);
+            Some(r#"{"ok":true}"#.to_string())
+        }
         // A setting write moved the config: the console pages apply the new values and every
         // page's chrome re-reads what it draws.
         "/config_changed" => {

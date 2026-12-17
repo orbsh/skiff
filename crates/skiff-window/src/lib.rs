@@ -260,8 +260,9 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
 }
 
 pub mod app;
+mod adblock;
 /// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
-pub use app::{gone, lost, set_keybindings};
+pub use app::{gone, lost, set_adblock_rules, set_keybindings};
 mod batch;
 mod collect;
 pub mod host;
@@ -341,6 +342,9 @@ pub fn host(
     // The inventory the windows register with. Installed before CEF starts, because the first window
     // registers the moment it is created.
     app::attach_registry(registry);
+    // Ad filters are read from the daemon once, before the first page can request anything; the
+    // daemon pushes `/adblock_changed` afterwards. Fail-open when the daemon is unreachable.
+    app::load_adblock();
     // Before `initialize`: the listener starts at `on_context_initialized`, the first moment a request
     // could make a browser.
     host::listen_at(control);

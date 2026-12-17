@@ -157,9 +157,12 @@ Two halves that answer one question — *what does this machine block beyond the
 - **hand-written**: `~/.config/skiff/adblock.txt` — one DNR `urlFilter` per line, `#` for comments
   (`config::adblock_filters`) — for the list NixOS or a script owns; absent file = no user rules.
 
-Enforcement is open in PLAN P4b: the browser process will load the enabled rules into memory and
-answer `OnBeforeResourceLoad` with `RV_CANCEL` when a filter matches; today the list is data the
-console and CLI read and edit.
+Enforcement: the browser process loads the enabled rules and the `file` list into memory at start
+(`/adblock_list`) and answers `OnBeforeResourceLoad` with `RV_CANCEL` when a filter matches;
+`/adblock_set` and `/adblock_delete` push `/adblock_changed` with the deduplicated effective list, so
+a new rule reaches the next request without a reload. The matcher is the DNR `urlFilter` subset
+(`||`, `|`, `*`, `^`, `$type` resource-type options; `/regex/` and unknown options are skipped
+fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 
 ## 7. What is implemented in skiff today
 
@@ -173,6 +176,7 @@ console and CLI read and edit.
 | `host:invoke` | not yet (P4b) |
 | loopback HTTP carrier + WS event stream (`server { port }`) | not yet (P4b; `server` parses, unused) |
 | page-text export to a runner | not yet (P4b) |
+| ad-rule enforcement (`OnBeforeResourceLoad` → `RV_CANCEL`) | implemented (2026-12-17) |
 
 Trust model: the local machine is the boundary, the same ruling as mudra's 8899 surface. Cross-node
 identity, if it is ever wanted, belongs to a federation layer.

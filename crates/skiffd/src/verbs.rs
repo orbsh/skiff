@@ -99,6 +99,35 @@ impl Verbs {
         inventory.broadcast(&frame);
     }
 
+    /// The effective ad-filter list: enabled store rules first, then the hand-written
+    /// `<config>/adblock.txt` lines (`config::adblock_filters`), deduplicated.
+    fn effective_adblock(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(rules) = self.store.ad_rules_all() {
+            for (_, rule) in rules {
+                if rule.enabled != 0 && !out.contains(&rule.filter) {
+                    out.push(rule.filter);
+                }
+            }
+        }
+        for filter in crate::config::adblock_filters() {
+            if !out.contains(&filter) {
+                out.push(filter);
+            }
+        }
+        out
+    }
+
+    /// The browser process compiles the ad-filter set in memory and cancels matching requests: a
+    /// write to ns 10 is pushed to every window so the next request sees it without a reload.
+    fn publish_adblock(&self) {
+        let Some(inventory) = self.inventory.as_ref() else {
+            return;
+        };
+        let frame = json!({ "verb": "/adblock_changed", "rules": self.effective_adblock() }).to_string();
+        inventory.broadcast(&frame);
+    }
+
     /// Attach the window inventory. Called once, by whichever process has windows: `run` fills it from
     /// registrations on the socket, `window` with the strips this process owns.
     pub fn with_inventory(mut self, inventory: Arc<Inventory>) -> Self {
@@ -962,6 +991,7 @@ impl Verbs {
             .store
             .ad_rule_upsert(&filter, &note, enabled, now_ms())
             .map_err(err)?;
+        self.publish_adblock();
         Ok(
             json!({ "id": id, "created": created, "filter": filter, "enabled": enabled, "synced": 0 }),
         )
@@ -976,6 +1006,9 @@ impl Verbs {
             .ok_or("adblock_delete needs a filter")?
             .to_string();
         let deleted = self.store.ad_rule_delete_by_filter(&filter).map_err(err)?;
+        if deleted {
+            self.publish_adblock();
+        }
         Ok(json!({ "deleted": deleted, "filter": filter }))
     }
 }
@@ -1595,7 +1628,7 @@ impl Verbs {
                 json!({ "id": k.id, "filter": r.filter, "note": r.note, "enabled": r.enabled, "updated_at": r.updated_at })
             })
             .collect();
-        Ok(json!({ "rules": rules }))
+        Ok(json!({ "rules": rules, "file": crate::config::adblock_filters() }))
     }
 
     /// The effective keymap for the settings page and the `?` overlay: defaults from `skiff-keys`

@@ -289,6 +289,39 @@ fn a_setting_write_pushes_the_new_config_to_every_window() {
 }
 
 #[test]
+fn an_adblock_write_pushes_the_effective_rules_to_every_window() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 13);
+
+    let answer = daemon.call(json!({ "verb": "/adblock_set", "filter": "||ads.example^" }));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/adblock_changed"), "{frame}");
+    let rules: Vec<&str> = frame["rules"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(rules.contains(&"||ads.example^"), "{frame}");
+
+    // A disabled rule stays out of the effective list.
+    let answer = daemon.call(json!({ "verb": "/adblock_set", "filter": "||ads.example^", "enabled": 0 }));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/adblock_changed"), "{frame}");
+    let rules: Vec<&str> = frame["rules"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(!rules.contains(&"||ads.example^"), "{frame}");
+
+    // Delete pushes the list without the rule.
+    let answer = daemon.call(json!({ "verb": "/adblock_delete", "filter": "||ads.example^" }));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let frame = window.raw_frame();
+    assert_eq!(frame["verb"], json!("/adblock_changed"), "{frame}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);
