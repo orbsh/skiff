@@ -417,6 +417,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 }
 .menu-item { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--fg); padding: 6px 0; cursor: pointer; }
 .menu-item:hover { background: var(--hover); }
+/* Index title context menu: one item, minimal box (the .menu base supplies the frame). */
+.ctx-menu { z-index: 50; min-width: 120px; }
+.ctx-menu .menu-item { padding: 6px 10px; white-space: nowrap; }
 
 /* ---- window screenshot hover preview ---- */
 .shot { position: fixed; z-index: 30; border: 1px solid var(--sel); border-radius: 8px; overflow: hidden; box-shadow: 0 8px 30px var(--shadow); pointer-events: none; }

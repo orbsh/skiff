@@ -64,6 +64,7 @@ export function mount(scope: Scope): View {
   let hoverTimer = 0;
   let shotEl: HTMLElement | null = null;
   let logEl: HTMLElement | null = null;
+  let ctxMenu: HTMLElement | null = null;
   let treeLimitTimer = 0;
   let disposals: (() => void)[] = [];
   let userScrollAt = 0;
@@ -380,6 +381,54 @@ export function mount(scope: Scope): View {
     }, 250);
   };
 
+  // Right-click on an index title: a one-item menu that copies the link. The console is a page (not
+  // a native menu), so the menu is page chrome; the click is a real user gesture, which is why
+  // `execCommand('copy')` on a throwaway textarea works here without a permission prompt.
+  const copyLink = (url: string) => {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { /* denied */ }
+    ta.remove();
+    const flash = (window as any).__skiff_message;
+    if (typeof flash === "function") flash((ok ? "copied link: " : "copy failed: ") + url);
+  };
+  const hideCtxMenu = () => { ctxMenu?.remove(); ctxMenu = null; };
+  const showCtxMenu = (x: number, y: number, url: string) => {
+    hideCtxMenu();
+    const item = el("button", {
+      class: "menu-item",
+      onClick: (e: MouseEvent) => { e.stopPropagation(); copyLink(url); hideCtxMenu(); },
+    }, "复制链接");
+    ctxMenu = el("div", { class: "menu ctx-menu", style: `left:${x}px;top:${y}px` }, item);
+    document.documentElement.appendChild(ctxMenu);
+    const r = ctxMenu.getBoundingClientRect();
+    if (r.right > innerWidth - 4) ctxMenu.style.left = `${Math.max(4, innerWidth - r.width - 4)}px`;
+    if (r.bottom > innerHeight - 4) ctxMenu.style.top = `${Math.max(4, innerHeight - r.height - 4)}px`;
+  };
+  const onContextMenu = (e: MouseEvent) => {
+    const a = (e.target as Element | null)?.closest?.("a.link[href]");
+    if (!a) return;
+    const url = a.getAttribute("href") || "";
+    if (!url || url === "#") return;
+    e.preventDefault();
+    e.stopPropagation();
+    showCtxMenu(e.clientX, e.clientY, url);
+  };
+  const onDismissCtx = (e: Event) => {
+    if (!ctxMenu) return;
+    if (e.type === "mousedown" && ctxMenu.contains(e.target as Element)) return;
+    hideCtxMenu();
+  };
+  const onCtxKey = (e: KeyboardEvent) => { if (e.key === "Escape") hideCtxMenu(); };
+  document.addEventListener("contextmenu", onContextMenu);
+  document.addEventListener("mousedown", onDismissCtx, true);
+  document.addEventListener("keydown", onCtxKey);
+  window.addEventListener("blur", hideCtxMenu);
+
   const setTags = async (pageId: number, ids: number[]) => { await scope.verb("/set_tags", { page_id: pageId, tag_ids: ids }); };
   const setRank = async (pageId: number, axis: string, value: number) => { await scope.verb("/set_rank", { page_id: pageId, axis, value }); };
   const setState = async (pageId: number, state: string) => { await scope.verb("/set_state", { page_id: pageId, state }); };
@@ -390,21 +439,6 @@ export function mount(scope: Scope): View {
 
   const plainTagsOf = (p: Page) => (p.tag_ids || []).map((id: number) => byId.get(id))
     .filter((t: Tag) => t && !t.root && t.rank == null && t.rank_axis == null);
-
-  // What the console's bottom-right bar shows while a row is hovered: the page's state, never its
-  // raw link (a browser-native title tooltip used to leak the URL instead).
-  const stateSummary = (p: Page) => {
-    const parts: string[] = [];
-    if (p.closed) parts.push("closed");
-    parts.push(p.read ? "read" : "unread");
-    if (p.pinned) parts.push("pinned");
-    parts.push(`importance ${p.importance || 0}`);
-    parts.push(`urgency ${p.urgency || 0}`);
-    if (swarmPages.has(p.id)) parts.push("swarm");
-    const tags = plainTagsOf(p).map((t) => t.path || t.name);
-    if (tags.length) parts.push(tags.join(" › "));
-    return parts.join(" · ");
-  };
 
   const readGlyph = (p: Page) => {
     if (p.pinned) return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, [
@@ -423,7 +457,6 @@ export function mount(scope: Scope): View {
       class: "node" + (p.closed ? " closed" : "") + (activeId === p.id && !p.closed ? " on" : ""),
       style: `--depth: ${nd.depth}`,
       "data-page-id": String(p.id),
-      "data-hint": stateSummary(p),
     });
     const ncard = el("div", { class: "ncard" });
     const row1 = el("div", { class: "row1" });
@@ -479,7 +512,7 @@ export function mount(scope: Scope): View {
     row1.appendChild(stateBtn);
     // title link
     const link = el("a", {
-      class: "link", href: p.url || "#", title: p.title || "",
+      class: "link", href: p.url || "#",
       "data-skiff-page-id": String(p.id),
       onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); void openPage(p); },
       onMousemove: (e: MouseEvent) => hoverShot(p, e),
@@ -726,11 +759,15 @@ export function mount(scope: Scope): View {
     el: col,
     full: true,
     destroy() {
-      hideLog(); hideShot();
+      hideLog(); hideShot(); hideCtxMenu();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
       if (windowTimer) clearTimeout(windowTimer);
       if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
       if (returnTimer) clearTimeout(returnTimer);
+      document.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("mousedown", onDismissCtx, true);
+      document.removeEventListener("keydown", onCtxKey);
+      window.removeEventListener("blur", hideCtxMenu);
       window.removeEventListener("focus", onReturn);
       window.removeEventListener("pageshow", onReturn);
       window.removeEventListener("skiff-console-shown", onReturn);

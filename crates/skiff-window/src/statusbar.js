@@ -405,8 +405,17 @@
     consoleMsgEl = msg
     consoleScrollEl = scroll
     const hoverHint = (event) => {
-      const target = event.target && event.target.closest ? event.target.closest('[data-hint]') : null
-      const h = (target && target.dataset.hint) || ''
+      const node = event.target && event.target.closest ? event.target : null
+      const a = node ? node.closest('a[href]') : null
+      let h = ''
+      if (a && a.href && !a.href.startsWith('javascript:') && a.getAttribute('href') !== '#') {
+        // Titles carry their link: the state is already visible on the row itself, so hover says
+        // where the link goes.
+        h = a.getAttribute('href') || a.href
+      } else {
+        const target = node ? node.closest('[data-hint]') : null
+        h = (target && target.dataset.hint) || ''
+      }
       if (h === consoleHint) return
       consoleHint = h
       paintConsole()
