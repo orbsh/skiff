@@ -56,7 +56,7 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
   hollow border needs thickness to read, and a ring around the chips doubles the width of the thing it
   frames. How the active page reads is its own `strip { active }` choice, independent of gradient:
-  `highlight` (default) is strength — full opacity against the others at half; `extend` is shape —
+  `highlight` (default) is strength — full opacity against the others at half; `expand` is shape —
   the active chip takes the left inset as thickness, sitting flush on the page edge and staying in
   line on the right, while every chip keeps full opacity.
 - the gap between chips is `width` by default, and it is the strip's only air: the line itself sits on

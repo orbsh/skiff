@@ -229,7 +229,7 @@ const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 
 /// Keys with a fixed list of string values: the console draws a select, and
 /// `/setting_set` refuses anything outside the list.
-const CHOICES: &[(&str, &[&str])] = &[("stripActive", &["highlight", "extend"])];
+const CHOICES: &[(&str, &[&str])] = &[("stripActive", &["highlight", "expand"])];
 
 /// The allowed strings for a choice key, if it is one.
 pub fn choices_of(key: &str) -> Option<&'static [&'static str]> {
@@ -356,7 +356,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripActive",
-        "how the active page chip is marked: highlight = full opacity while the rest are half; extend = flush on the page edge and thicker by the inset",
+        "how the active page chip is marked: highlight = full opacity while the rest are half; expand = flush on the page edge and thicker by the inset",
     ),
 ];
 
@@ -986,12 +986,12 @@ mod tests {
     #[test]
     fn strip_active_is_a_choice_with_two_values() {
         assert_eq!(control_of("stripActive"), "choice");
-        assert_eq!(choices_of("stripActive"), Some(&["highlight", "extend"][..]));
+        assert_eq!(choices_of("stripActive"), Some(&["highlight", "expand"][..]));
         assert_eq!(kind_of("stripActive"), Some(Kind::Text));
         assert_eq!(bool_labels_of("stripGradient"), Some(("solid", "gradient")));
         assert_eq!(bool_labels_of("stripCorner"), Some(("square", "round")));
-        let cfg = parse("default {\n    strip {\n        active \"extend\"\n    }\n}\n").unwrap();
-        assert_eq!(cfg["stripActive"], json!("extend"));
+        let cfg = parse("default {\n    strip {\n        active \"expand\"\n    }\n}\n").unwrap();
+        assert_eq!(cfg["stripActive"], json!("expand"));
         let mut merged = parse("strip {\n    active \"highlight\"\n}\n").unwrap();
         let refused = apply_overrides(&mut merged, &[("stripActive".into(), "wobble".into())]);
         assert_eq!(refused, vec!["stripActive".to_string()]);

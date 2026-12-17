@@ -431,9 +431,9 @@
     }
     row.removeAttribute('title')
     // `active` chooses how the active chip is told apart from the rest, independent of gradient:
-    // highlight = full opacity vs half; extend = flush on the page edge, thicker by the inset
+    // highlight = full opacity vs half; expand = flush on the page edge, thicker by the inset
     // (takes the left gap, keeping the right edge in line with the other chips).
-    const flush = cfg.active === "extend" && chip.active
+    const flush = (cfg.active === "expand" || cfg.active === "extend") && chip.active
     const pad = flush ? 0 : css(cfg.inset)
     const thickness = css(cfg.width + (flush ? cfg.inset : 0))
     row.style.cssText =
@@ -446,7 +446,7 @@
     el.style.width = thickness + 'px'
     el.style.height = height + 'px'
     paintColour(el, chip.colour, chip.page_id)
-    el.style.opacity = String(cfg.active === "extend" ? 1 : (chip.active || row.matches(':hover') ? 1 : 0.5))
+    el.style.opacity = String((cfg.active === "expand" || cfg.active === "extend") ? 1 : (chip.active || row.matches(':hover') ? 1 : 0.5))
     el.style.borderRadius = radius()
     el.style.transition = 'opacity 120ms ease'
     const parts = chip.parts || []

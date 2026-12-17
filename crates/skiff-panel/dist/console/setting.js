@@ -340,6 +340,7 @@ function normalizeRows(answer) {
         min: typeof r?.min === "number" ? r.min : undefined,
         max: typeof r?.max === "number" ? r.max : undefined,
         step: typeof r?.step === "number" ? r.step : undefined,
+        options: Array.isArray(r?.options) ? r.options.filter((x) => typeof x === "string") : null,
         help: typeof r?.help === "string" ? r.help : undefined,
         value: r?.value,
         override: typeof r?.override === "string" ? r.override : undefined,
