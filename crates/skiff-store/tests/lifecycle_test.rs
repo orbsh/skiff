@@ -754,9 +754,9 @@ fn page_lifecycle_transitions_emit_the_snapshot_kinds() {
     assert_eq!(
         ev,
         vec![
-            ("mudra:page_open".to_string(), 1000),
-            ("mudra:page_open".to_string(), 1200),
-            ("mudra:page_close".to_string(), 1300),
+            ("skiff:page_open".to_string(), 1000),
+            ("skiff:page_open".to_string(), 1200),
+            ("skiff:page_close".to_string(), 1300),
         ]
     );
 
@@ -767,7 +767,7 @@ fn page_lifecycle_transitions_emit_the_snapshot_kinds() {
     s.mark_down(ik.id, 2500).unwrap();
     let new = s.events_since(0, 1000).unwrap()[before..].to_vec();
     assert_eq!(new.len(), 1);
-    assert_eq!(new[0].1.kind, "mudra:page_close");
+    assert_eq!(new[0].1.kind, "skiff:page_close");
 }
 
 #[test]
@@ -792,7 +792,7 @@ fn event_args_carry_the_self_describing_snapshot() {
         .unwrap();
     let (_, e) = &s.events_since(0, 1).unwrap()[0];
     let args: serde_json::Value = serde_json::from_str(&e.args).unwrap();
-    assert_eq!(args["kind"], "mudra:page_open");
+    assert_eq!(args["kind"], "skiff:page_open");
     assert_eq!(args["ctx"], "work");
     assert_eq!(args["url"], "https://a.test");
     assert_eq!(args["title"], "A");
@@ -828,7 +828,7 @@ fn event_args_carry_the_self_describing_snapshot() {
         .events_since(0, 100)
         .unwrap()
         .into_iter()
-        .filter(|(_, e)| e.kind == "mudra:tag_set")
+        .filter(|(_, e)| e.kind == "skiff:tag_set")
         .map(|(_, e)| serde_json::from_str(&e.args).unwrap())
         .collect();
     assert_eq!(tags.len(), 2);

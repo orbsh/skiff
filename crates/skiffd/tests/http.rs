@@ -246,7 +246,7 @@ async fn websocket_streams_new_event_rows() {
         .await
         .expect("ws connect");
 
-    // A page-open write emits `mudra:page_open` into the event log and wakes the stream.
+    // A page-open write emits `skiff:page_open` into the event log and wakes the stream.
     let socket = daemon.socket.clone();
     tokio::task::spawn_blocking(move || {
         let mut s = skiff_ipc::Stream::connect(&socket).expect("connect");
@@ -273,7 +273,7 @@ async fn websocket_streams_new_event_rows() {
         if value["type"] == json!("events") {
             let events = value["events"].as_array().cloned().unwrap_or_default();
             if events.iter().any(|e| {
-                e["kind"] == json!("mudra:page_open")
+                e["kind"] == json!("skiff:page_open")
                     && e["args"]["url"] == json!("https://example.org/event-test")
             }) {
                 found = true;

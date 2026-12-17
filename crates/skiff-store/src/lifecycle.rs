@@ -84,13 +84,13 @@ impl SkiffStore {
             None => String::new(),
         };
         let args = serde_json::json!({
-            "kind": "mudra:tag_set",
+            "kind": "skiff:tag_set",
             "page_id": page.id,
             "ctx": ctx,
             "url": p.url,
             "tag_ids": ids,
         });
-        self.emit_event("mudra:tag_set", args.to_string(), ts)?;
+        self.emit_event("skiff:tag_set", args.to_string(), ts)?;
         Ok(())
     }
 
@@ -297,7 +297,7 @@ impl SkiffStore {
                 // an instance dying closes its pages — the log must not
                 // lose that observation (the watcher will never deliver a
                 // destroyed event for a corpse).
-                self.emit_page_event("mudra:page_close", instance_id, pk.id, &p.url, &p.title, ts)?;
+                self.emit_page_event("skiff:page_close", instance_id, pk.id, &p.url, &p.title, ts)?;
                 changed = true;
             }
         }
@@ -475,7 +475,7 @@ impl SkiffStore {
                 }
                 if observe && (revived || navigated) {
                     self.emit_page_event(
-                        "mudra:page_open",
+                        "skiff:page_open",
                         instance_id,
                         k.id,
                         &info.url,
@@ -505,7 +505,7 @@ impl SkiffStore {
             // title-only change is metadata, not an event.
             if observe && navigated {
                 self.emit_page_event(
-                    "mudra:page_open",
+                    "skiff:page_open",
                     instance_id,
                     k.id,
                     &info.url,
@@ -533,7 +533,7 @@ impl SkiffStore {
             self.note_open(k.id, ts)?;
             if observe {
                 self.emit_page_event(
-                    "mudra:page_open",
+                    "skiff:page_open",
                     instance_id,
                     k.id,
                     &info.url,
@@ -570,7 +570,7 @@ impl SkiffStore {
         self.note_open(k.id, ts)?;
         if observe {
             self.emit_page_event(
-                "mudra:page_open",
+                "skiff:page_open",
                 instance_id,
                 k.id,
                 &info.url,
@@ -654,7 +654,7 @@ impl SkiffStore {
                 p.closed_at = ts;
                 self.pages.put(&k, &p)?;
                 self.touch_page(k.id);
-                self.emit_page_event("mudra:page_close", instance_id, k.id, &p.url, &p.title, ts)?;
+                self.emit_page_event("skiff:page_close", instance_id, k.id, &p.url, &p.title, ts)?;
                 Ok(true)
             }
             None => Ok(false),
@@ -925,7 +925,7 @@ impl SkiffStore {
         }
         self.touch_page(page.id);
         self.emit_page_event(
-            "mudra:page_close",
+            "skiff:page_close",
             p.instance_id,
             page.id,
             &p.url,

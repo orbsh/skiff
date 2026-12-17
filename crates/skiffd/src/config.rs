@@ -654,8 +654,25 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 } else {
                     let mut options = serde_json::Map::new();
                     for opt in children(child) {
-                        let Some(arg) = first_arg(opt) else { continue };
                         let key = opt.name().value().to_string();
+                        if key == "on" {
+                            // `on "skiff:page_open" "skiff:tag_set"` — one line reads as the
+                            // subscription list, like `pages { exclude "…" "…" }`.
+                            let mut list = Vec::new();
+                            for entry in opt.entries() {
+                                if entry.name().is_none() {
+                                    list.push(to_json(entry.value(), false));
+                                }
+                            }
+                            if list.is_empty()
+                                && let Some(arg) = first_arg(opt)
+                            {
+                                list.push(to_json(arg, false));
+                            }
+                            options.insert(key, Value::Array(list));
+                            continue;
+                        }
+                        let Some(arg) = first_arg(opt) else { continue };
                         options.insert(key.clone(), to_json(arg, INT_KEYS.contains(&key.as_str())));
                     }
                     Value::Object(options)
@@ -1328,6 +1345,22 @@ scroll { stepLines 4 }
                 .as_object()
                 .is_none_or(|m| m.is_empty()),
             "shipped config must not declare guests"
+        );
+    }
+
+    #[test]
+    fn extensions_http_carrier_parses_url_and_on_list() {
+        let parsed = parse(
+            "extensions {\n    hooky {\n        url \"http://127.0.0.1:7788/hook\"\n        on \"skiff:page_open\" \"skiff:tag_set\"\n    }\n}\n",
+        )
+        .expect("parse");
+        assert_eq!(
+            parsed["extensions"]["hooky"]["url"],
+            json!("http://127.0.0.1:7788/hook")
+        );
+        assert_eq!(
+            parsed["extensions"]["hooky"]["on"],
+            json!(["skiff:page_open", "skiff:tag_set"])
         );
     }
 }

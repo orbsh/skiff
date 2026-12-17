@@ -14,8 +14,10 @@
 //! ends the session rather than blocking the host.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,6 +35,12 @@ const EVENT_BATCH: usize = 256;
 const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(60);
 const HOT_ID_BASE: u64 = 1 << 62;
 const HOT_DEADLINE: Duration = Duration::from_millis(200);
+/// HTTP notification carrier (`url` + `on`): a small bounded queue and a fire-and-forget POST per
+/// event row; an endpoint that fails this many times in a row is disabled with one log line.
+const HTTP_QUEUE: usize = 64;
+const HTTP_POLL: Duration = Duration::from_millis(100);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
+const HTTP_MAX_FAILURES: u32 = 5;
 const HOT_QUEUE: usize = 4;
 const EVENT_POLL: Duration = Duration::from_millis(100);
 
@@ -96,7 +104,8 @@ impl Handle {
     }
 }
 
-/// One `extensions` entry: what to run and how long to keep it alive.
+/// One `extensions` entry: a stdio guest to run (`cmd`) or a loopback HTTP endpoint to notify
+/// (`url` + `on`), plus how long to keep a guest alive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decl {
     pub name: String,
@@ -104,6 +113,10 @@ pub struct Decl {
     pub resident: bool,
     pub idle_ttl: Option<Duration>,
     pub base: Option<PathBuf>,
+    /// HTTP notification carrier: POST each event row in `on` to this loopback URL. Answers are
+    /// never read; the source schema cannot be asked of a plain endpoint, so `on` lives in config.
+    pub url: Option<String>,
+    pub on: Vec<String>,
 }
 
 impl Decl {
@@ -114,22 +127,60 @@ impl Decl {
             resident: false,
             idle_ttl: None,
             base: None,
+            url: None,
+            on: Vec::new(),
         }
     }
 
     pub fn from_value(name: &str, v: &Value) -> Option<Self> {
         match v {
             Value::String(cmd) => Some(Self::new(name, cmd.clone())),
-            Value::Object(m) => Some(Self {
-                name: name.to_string(),
-                cmd: m.get("cmd").and_then(Value::as_str)?.to_string(),
-                resident: m.get("resident").and_then(Value::as_bool).unwrap_or(false),
-                idle_ttl: m
-                    .get("idle_ttl")
-                    .and_then(Value::as_u64)
-                    .map(Duration::from_secs),
-                base: None,
-            }),
+            Value::Object(m) => {
+                let cmd = m
+                    .get("cmd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let url = m
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                if cmd.is_some() && url.is_some() {
+                    return None;
+                }
+                if let Some(url) = url {
+                    let on = m
+                        .get("on")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Some(Self {
+                        name: name.to_string(),
+                        cmd: String::new(),
+                        resident: false,
+                        idle_ttl: None,
+                        base: None,
+                        url: Some(url.to_string()),
+                        on,
+                    });
+                }
+                Some(Self {
+                    name: name.to_string(),
+                    cmd: cmd?.to_string(),
+                    resident: m.get("resident").and_then(Value::as_bool).unwrap_or(false),
+                    idle_ttl: m
+                        .get("idle_ttl")
+                        .and_then(Value::as_u64)
+                        .map(Duration::from_secs),
+                    base: None,
+                    url: None,
+                    on: Vec::new(),
+                })
+            }
             _ => None,
         }
     }
@@ -326,9 +377,13 @@ impl HostHandle {
         local: Option<&Path>,
     ) -> Result<Arc<Self>, String> {
         let decls = load_decls(default_text, user, local);
-        let resident: Vec<Decl> = decls.iter().filter(|d| d.resident).cloned().collect();
+        let resident: Vec<Decl> = decls
+            .iter()
+            .filter(|d| d.resident && d.url.is_none())
+            .cloned()
+            .collect();
         let registry = Arc::new(Registry::default());
-        registry.set_decls(decls);
+        registry.set_decls(decls.clone());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -346,6 +401,34 @@ impl HostHandle {
                     session(Arc::clone(&h), decl.clone()).await;
                     tokio::time::sleep(RESPAWN_DELAY).await;
                 }
+            });
+        }
+        // Snapshot the cursor before spawning the pollers: an event dispatched right after
+        // `start` must be delivered, not skipped as history.
+        let http_decls: Vec<(Decl, u64)> = decls
+            .iter()
+            .filter(|d| d.url.is_some())
+            .filter_map(|d| {
+                let head = match host.verbs.lock() {
+                    Ok(v) => match v.host_event_head() {
+                        Ok(head) => head,
+                        Err(e) => {
+                            eprintln!("[host:{}] event head read failed: {e}; http route not started", d.name);
+                            return None;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("[host:{}] verb dispatcher poisoned: {e}; http route not started", d.name);
+                        return None;
+                    }
+                };
+                Some((d.clone(), head))
+            })
+            .collect();
+        for (decl, cursor) in http_decls {
+            let h = Arc::clone(&host);
+            host.runtime.spawn(async move {
+                http_notifications(h, decl, cursor).await;
             });
         }
         Ok(host)
@@ -578,6 +661,176 @@ impl HostOps for VerbOps<'_> {
     }
 }
 
+/// The HTTP notification carrier (ADR-0004 Decision 2): an endpoint declared with `url` and `on`
+/// receives every event row whose kind it lists as `POST {"event","event_id","at","args"}`. Answers
+/// are never read; a full queue drops the event; five consecutive failures disable the endpoint.
+///
+/// The cursor starts at the log head at host start, so a restart does not replay history (same rule
+/// as a stdio session). Polling every 100 ms matches the session's event loop and keeps all fan-out
+/// on one read path (`host_events_since`) rather than adding a broadcast channel.
+async fn http_notifications(host: Arc<HostHandle>, decl: Decl, mut cursor: u64) {
+    let name = decl.name.clone();
+    let Some(url) = decl.url.clone() else { return };
+    if decl.on.is_empty() {
+        eprintln!("[host:{name}] http {url}: needs `on \"<event>\" …`; not started");
+        return;
+    }
+    let Some(target) = parse_http_url(&url) else {
+        eprintln!("[host:{name}] http {url}: only a loopback http://127.0.0.1:port/… or http://localhost:port/… endpoint is supported");
+        return;
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(HTTP_QUEUE);
+    let enabled = Arc::new(AtomicBool::new(true));
+    let worker_enabled = Arc::clone(&enabled);
+    let worker_name = name.clone();
+    let worker_url = url.clone();
+    std::thread::spawn(move || {
+        http_worker(worker_name, worker_url, target, rx, worker_enabled);
+    });
+    eprintln!("[host:{name}] http ready (on: {:?}, url: {url})", decl.on);
+    let mut ticker = tokio::time::interval(HTTP_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        if !enabled.load(Ordering::Relaxed) {
+            break;
+        }
+        let rows = match host
+            .verbs
+            .lock()
+            .map_err(|e| format!("verb dispatcher poisoned: {e}"))
+            .and_then(|v| v.host_events_since(cursor, EVENT_BATCH))
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("[host:{name}] event poll failed: {e}");
+                continue;
+            }
+        };
+        for (id, kind, args, at) in rows {
+            cursor = id;
+            if !decl.on.iter().any(|e| e == &kind) {
+                continue;
+            }
+            let snapshot = serde_json::from_str::<Value>(&args).unwrap_or(Value::String(args));
+            let body = json!({
+                "event": kind,
+                "event_id": id,
+                "at": at,
+                "args": snapshot,
+            })
+            .to_string();
+            if tx.try_send(body).is_err() {
+                eprintln!("[host:{name}] http queue full; dropped {kind} {id}");
+            }
+        }
+    }
+}
+
+struct HttpTarget {
+    host: String,
+    port: u16,
+    authority: String,
+    path: String,
+}
+
+/// Parse a loopback `http://` endpoint. TLS is out of scope: a notification carrier is a
+/// local-machine hook (the same trust boundary as the daemon's own 127.0.0.1 listener).
+fn parse_http_url(url: &str) -> Option<HttpTarget> {
+    let rest = url.strip_prefix("http://")?;
+    let (hostport, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = if let Some(after) = hostport.strip_prefix('[') {
+        let (h, rest) = after.split_once(']')?;
+        let port = match rest.strip_prefix(':') {
+            Some(p) => p.parse::<u16>().ok()?,
+            None => 80,
+        };
+        (h.to_string(), port)
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (h.to_string(), p.parse::<u16>().ok()?)
+    } else {
+        (hostport.to_string(), 80)
+    };
+    if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return None;
+    }
+    if host.is_empty() || hostport.contains('@') {
+        return None;
+    }
+    Some(HttpTarget {
+        host,
+        port,
+        authority: hostport.to_string(),
+        path,
+    })
+}
+
+fn http_worker(
+    name: String,
+    url: String,
+    target: HttpTarget,
+    rx: std::sync::mpsc::Receiver<String>,
+    enabled: Arc<AtomicBool>,
+) {
+    let mut failures: u32 = 0;
+    while let Ok(body) = rx.recv() {
+        if post_notification(&target, &body) {
+            failures = 0;
+            continue;
+        }
+        failures += 1;
+        if failures >= HTTP_MAX_FAILURES {
+            eprintln!(
+                "[host:{name}] http {url} failed {failures} times; disabled"
+            );
+            enabled.store(false, Ordering::Relaxed);
+            break;
+        }
+    }
+}
+
+/// One bounded fire-and-forget POST. Only the status line is read: the answer is never used.
+fn post_notification(target: &HttpTarget, body: &str) -> bool {
+    let Ok(addrs) = (target.host.as_str(), target.port).to_socket_addrs() else {
+        return false;
+    };
+    let mut stream = None;
+    for addr in addrs {
+        if let Ok(s) = TcpStream::connect_timeout(&addr, HTTP_TIMEOUT) {
+            stream = Some(s);
+            break;
+        }
+    }
+    let Some(mut stream) = stream else { return false };
+    let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        target.path,
+        target.authority,
+        body.len()
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    // Half-close so a simple server that reads to EOF can answer; HTTP servers that read by
+    // Content-Length are unaffected by the FIN on the request side.
+    let _ = stream.shutdown(Shutdown::Write);
+    let mut buf = [0u8; 256];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let line = String::from_utf8_lossy(&buf[..n]);
+    let status: u16 = line
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (200..300).contains(&status)
+}
+
 /// One session: spawn, handshake, then select over the event-log poll, host-initiated calls and the
 /// child's stdout. Ends on child death, idle window, or a failed write; always unregisters.
 pub async fn session(host: Arc<HostHandle>, decl: Decl) {
@@ -735,7 +988,7 @@ fn load_decls(default_text: &str, user: Option<&Path>, local: Option<&Path>) -> 
         };
         for (name, value) in entries(text) {
             let Some(mut decl) = Decl::from_value(&name, &value) else {
-                eprintln!("[host] {name}: needs a `cmd` (string, or `cmd` in a block)");
+                eprintln!("[host] {name}: needs a `cmd` (stdio) or `url` + `on` (http)");
                 continue;
             };
             decl.base = base.map(Path::to_path_buf);

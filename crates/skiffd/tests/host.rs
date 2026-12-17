@@ -3,6 +3,8 @@
 //! with fail-open policy, and `host:invoke` routed to the same verb dispatcher.
 #![cfg(unix)]
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,7 +22,7 @@ fn write_guest(dir: &std::path::Path, seen: &std::path::Path) -> std::path::Path
 import sys, json
 seen = {seen:?}
 sys.stdin.readline()
-print(json.dumps({{"type":"hello","name":"probe","schema":{{"on":["mudra:page_open","skiff:before_navigate","skiff:fill_password"]}}}}), flush=True)
+print(json.dumps({{"type":"hello","name":"probe","schema":{{"on":["skiff:page_open","skiff:before_navigate","skiff:fill_password"]}}}}), flush=True)
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -48,7 +50,7 @@ for raw in sys.stdin:
         else:
             result = {{"ok": False, "err": "no entry"}}
         print(json.dumps({{"id": v.get("id"), "result": result}}), flush=True)
-    elif ev == "mudra:page_open":
+    elif ev == "skiff:page_open":
         with open(seen, "a") as f:
             f.write(raw + "\n")
         print(json.dumps({{"host": {{"type": "invoke", "verb": "/events", "args": {{"tail": 1}}}}}}), flush=True)
@@ -170,7 +172,7 @@ fn a_resident_guest_handshakes_receives_events_answers_navigation_and_invokes_a_
         "history must not be replayed: {received}"
     );
     let frame: Value = serde_json::from_str(received.lines().next().expect("line")).expect("json");
-    assert_eq!(frame["event"], json!("mudra:page_open"), "{frame}");
+    assert_eq!(frame["event"], json!("skiff:page_open"), "{frame}");
     assert_eq!(
         frame["args"]["snapshot"]["url"],
         json!("https://after.test"),
@@ -223,4 +225,66 @@ for line in sys.stdin:
         .fill_password(&json!({"url": "https://example.org/login"}))
         .expect("fill answer");
     assert_eq!(filled["answer"]["password"], json!("cold"), "{filled}");
+}
+
+#[test]
+fn http_carrier_posts_declared_events_to_a_loopback_endpoint() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut raw = Vec::new();
+            let _ = stream.read_to_end(&mut raw);
+            let text = String::from_utf8_lossy(&raw).to_string();
+            if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                sink.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(body.to_string());
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = format!(
+        "extensions {{\n    hooky {{\n        url \"http://{addr}/hook\"\n        on \"skiff:page_open\"\n    }}\n}}\n"
+    );
+    let store = SkiffStore::open(&dir.path().join("store")).expect("store");
+    let verbs = Arc::new(Mutex::new(Verbs::new(
+        store,
+        json!({}),
+        dir.path().to_path_buf(),
+    )));
+    let host = HostHandle::start(Arc::clone(&verbs), &config, None, None).expect("host");
+    {
+        let mut v = verbs.lock().expect("lock");
+        let request =
+            json!({"verb": "/page_open", "target_id": "t1", "url": "https://http.test/a"})
+                .to_string();
+        v.dispatch(&request);
+    }
+    assert!(
+        wait_until(
+            || {
+                !received
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+            },
+            5
+        ),
+        "the HTTP endpoint never received the page_open event"
+    );
+    let body = received
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+        .clone();
+    let value: Value = serde_json::from_str(body.trim()).expect("json body");
+    assert_eq!(value["event"], json!("skiff:page_open"), "{value}");
+    assert!(value["event_id"].as_u64().unwrap_or(0) > 0, "{value}");
+    assert_eq!(value["args"]["url"], json!("https://http.test/a"), "{value}");
+    drop(host);
 }

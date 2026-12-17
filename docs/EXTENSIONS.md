@@ -7,9 +7,9 @@ and answers in the same frames. Copied from mudra's `docs/EXTENSIONS.md`; the br
 are ADR-0004's. Where this file and an ADR disagree, the ADR wins.
 
 **Status (2026-12-17):** the store tables, config parser, verb surface, induction child host
-(Stdio/Unix, 200 ms verdict gate, ask face) and the loopback HTTP listener are implemented. The HTTP
-notification carrier for `config.kdl` extensions and a dedicated page-text verb remain open in PLAN
-P4b (page text is reachable through `/exec_js`). This document is the contract those items implement.
+(Stdio/Unix, 200 ms verdict gate, ask face), the loopback HTTP listener and the HTTP notification
+carrier are implemented. A dedicated page-text verb remains open in PLAN P4b (page text is reachable
+through `/exec_js`). This document is the contract those items implement.
 
 > **Scope.** The extension plane and its authoring contract. Window-manager integration is the `wm`
 > seam (`crates/skiffd/src/wm.rs`); the collection layouts are `docs/SCHEMA.md` (ns 8 events, ns 9
@@ -59,15 +59,31 @@ extensions {
 }
 ```
 
-The declaration says only **which process to run**. What it listens to is the script's own business:
-subscriptions are declared in the script's `interface_schema` in its hello, and the host fans out
-**only declared kinds** — no broadcast, no hidden dispatch. Names are free literal strings; this is a
-static declaration, not a capability negotiation.
+The same `extensions { }` registry also declares HTTP notification endpoints — the carrier is a
+configuration choice, not a second registry:
+
+```kdl
+extensions {
+    notes {
+        url "http://127.0.0.1:7788/hook"      // loopback http:// only; answers are never read
+        on "skiff:page_open" "skiff:tag_set"  // the event kinds this endpoint receives
+    }
+}
+```
+
+The declaration says only **which process to run** (stdio) or **where to post** and **which kinds**
+(http). What a guest listens to is the script's own business: subscriptions are declared in the
+script's `interface_schema` in its hello, and the host fans out **only declared kinds** — no
+broadcast, no hidden dispatch. Names are free literal strings; this is a static declaration, not a
+capability negotiation. An HTTP endpoint has no hello, so its `on` list lives in config.
 
 Residency is a budget: nothing starts at boot unless `resident true`; a delivery (an event row, a
 verdict call, an ask) starts the guest, hands it the session and registers it; `idle_ttl` (default
 60 s, `0` = never) reaps a quiet session, and the next delivery cold-starts it again. A guest that
-declares a Hot event is never reaped — a 200 ms verdict cannot pay for spawn + handshake.
+declares a Hot event is never reaped — a 200 ms verdict cannot pay for spawn + handshake. An HTTP
+declaration has no process to start or reap: a daemon-side poller sends each matching event row
+(`POST {"event","event_id","at","args"}`, `application/json`) through a bounded queue (64); a full
+queue drops the event, and five consecutive failures disable the endpoint with one log line.
 
 ## 3. The wire
 
@@ -173,6 +189,7 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | `skiff:before_navigate` verdict gate | implemented (2026-12-17): host 200 ms fail-open verdict, `/before_navigate` on both carriers before the dispatcher lock, CEF `OnBeforeBrowse` (main-frame http(s) only, non-redirect; deny cancels, redirect rewrites the request url) |
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
 | `skiff:fill_password` ask face and `rbw` guest | implemented (2026-12-17): `/fill_password` on socket and HTTP before the dispatcher lock (15 s budget, fail-closed), `HostHandle::ask` cold-starts non-resident declarations and routes guest `result` frames by event row id, `b` in the page asks and fills the login form, `scripts/guests/bw_fill.py` answers from `rbw` |
+| HTTP notification carrier (`url` + `on` in `extensions { }`) | implemented (2026-12-17): loopback `http://127.0.0.1:port/…` or `localhost` only, one poller per declaration starting at the log head (no history replay), `POST {"event","event_id","at","args"}` with a 64-event bounded queue, five consecutive failures disable it; store event kinds are `skiff:page_open` / `skiff:page_close` / `skiff:tag_set` |
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
 | loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow |
 | `/exec_js` (`POST /exec_js {code, page_id?}` / socket) | implemented (2026-12-17): routed before the dispatcher lock on both carriers; daemon → browser control socket → page wrapper via `__skiff_invoke`; returns `{ok, result}` or `{ok:false, err}`; 10 s timeout; default target is the active page |
