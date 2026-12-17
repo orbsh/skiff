@@ -100,7 +100,7 @@ export function mount(scope) {
     const filterIcon = (kind) => {
         if (kind === "all") {
             // The logical every symbol (∀), drawn as strokes: no font glyph, no glyph fallback.
-            return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" }, svg("path", { d: "M4.5 5 12 20 19.5 5" }), svg("path", { d: "M7.4 14h9.2" }));
+            return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" }, svg("path", { d: "M4.5 5 12 20 19.5 5" }), svg("path", { d: "M7.4 12h9.2" }));
         }
         if (kind === "unread") {
             return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" }));
