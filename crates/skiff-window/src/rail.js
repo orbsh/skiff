@@ -107,10 +107,9 @@
     const view = window.innerHeight || max
     if (chips.length < 1) return { gap, heights: [] }
     const pages = chips.reduce((sum, chip) => sum + (chip.weight || 1), 0)
-    // Leave the edge and the gaps between chips out of the page space, and in gradient mode the
-    // active chip's extra air as well (its colour is a palette gradient, so the gap is the cue).
-    const activeExtra = cfg.gradient && chips.some((chip) => chip.active) ? gap * 2 : 0
-    const space = Math.max(0, view - (chips.length + 1) * gap - activeExtra)
+    // Leave the edge and the gaps between chips out of the page space; pages themselves share what
+    // is left, with a group counting as its internal page count (gap differences ignored).
+    const space = Math.max(0, view - (chips.length + 1) * gap)
     const unit = pages > 0 ? Math.min(max, space / pages) : max
     return {
       gap,
@@ -422,18 +421,21 @@
       ;(chip.parts || []).forEach((part) => ensurePalette(part.page_id))
     }
     row.removeAttribute('title')
-    // In gradient mode the chip's colour is a moving palette, so the active chip cannot be read by
-    // colour alone: give it twice the ordinary air on both sides (the row is taller; the chip stays
-    // centred), making the active chip unmistakable by its gap from its neighbours.
-    const extra = cfg.gradient && chip.active ? gap * 2 : 0
+    // In gradient mode a chip's colour is a moving palette, so colour cannot say which chip is
+    // active. There the active chip becomes thicker and sits flush on the page edge: it takes the
+    // inset gap on its left, keeping its right edge in line with the other chips, so it reads by
+    // its width and lack of the left gap instead of by opacity.
+    const flush = cfg.gradient && chip.active
+    const pad = flush ? 0 : css(cfg.inset)
+    const thickness = css(cfg.width + (flush ? cfg.inset : 0))
     row.style.cssText =
-      `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap + extra)}px;` +
-      `padding-left:${css(cfg.inset)}px;display:flex;align-items:center;pointer-events:auto`
+      `flex:0 0 auto;box-sizing:border-box;width:100%;height:${css(height + gap)}px;` +
+      `padding-left:${pad}px;display:flex;align-items:center;pointer-events:auto`
     // A solid block, no outline: the active chip is at full strength and the rest are the same colour
     // at half — a carousel's dots, not a hollow frame. The chip's own ends, because it is one object.
     el.style.flex = '0 0 auto'
     el.style.boxSizing = 'border-box'
-    el.style.width = css(cfg.width) + 'px'
+    el.style.width = thickness + 'px'
     el.style.height = height + 'px'
     paintColour(el, chip.colour, chip.page_id)
     el.style.opacity = String(chip.active || row.matches(':hover') ? 1 : 0.5)

@@ -130,9 +130,9 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   `/config`); `search` is the address-line search template (`browserSearch`).
 - `strip { width inset length corner gradient }` — the gutter: one line for indicator and
   scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N times,
-  capped); `corner` rounds ends; `gradient` paints chips from the page palette and gives the active
-  chip extra air on both sides (twice the ordinary gap to its neighbours), since gradient colour
-  cannot signal which chip is active.
+  capped); `corner` rounds ends; `gradient` paints chips from the page palette; in gradient mode the
+  active chip is thicker by `inset` and sits flush on the page edge (no left gap), since gradient
+  colour cannot signal which chip is active.
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour.
