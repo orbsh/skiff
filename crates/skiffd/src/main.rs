@@ -35,6 +35,55 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum TagCmd {
+    /// Print the tag forest (with contexts and current ctx)
+    #[command(alias = "list", alias = "ls")]
+    Show,
+    /// Create a tag (`--parent -1` makes a root)
+    Add {
+        name: String,
+        #[arg(long, default_value_t = -1, allow_negative_numbers = true)]
+        parent: i64,
+    },
+    /// Rename a tag by id
+    Rename { tag_id: u32, name: String },
+    /// Delete a tag by id
+    #[command(alias = "delete", alias = "rm")]
+    Remove { tag_id: u32 },
+    /// Move a tag under another parent
+    #[command(alias = "mv")]
+    Move {
+        tag_id: u32,
+        #[arg(long, allow_negative_numbers = true)]
+        parent: i64,
+    },
+    /// Replace a page's tags with the given ids (empty clears them)
+    #[command(alias = "set")]
+    Assign {
+        page_id: u64,
+        tag_ids: Vec<u32>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdblockCmd {
+    /// Print the store's ad rules and the file list
+    #[command(alias = "ls")]
+    List,
+    /// Add or update one DNR `urlFilter` rule
+    Add {
+        filter: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// Remove one rule by its exact filter
+    #[command(alias = "delete", alias = "rm")]
+    Remove { filter: String },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Boot CEF and enter its message loop (no window — proves the renderer starts inside skiffd)
     #[cfg(feature = "window")]
@@ -105,6 +154,45 @@ enum Cmd {
     Check,
     /// Print this executable's path (the launcher compares it with the running daemon's `/status`)
     Exe,
+    /// Open a URL in the browser's current window (daemon `/open`)
+    Open {
+        /// The URL to open
+        url: String,
+        /// Attach the URL to an existing page row
+        #[arg(long)]
+        page_id: Option<u64>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Switch the console tab to one of its surfaces
+    ///
+    /// Surfaces: page, tag, hook, adblock, event, extractor, setting, keys, about.
+    Ui {
+        view: String,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// List the contexts, or switch the current one to a `situation` leaf
+    Ctx {
+        /// A leaf under `situation`; omitted = print the current context and the leaves
+        ctx: Option<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Read or edit the tag forest
+    Tag {
+        #[command(subcommand)]
+        cmd: TagCmd,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Read or edit ad-block filters
+    Adblock {
+        #[command(subcommand)]
+        cmd: AdblockCmd,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Send one verb to the daemon and print its answer (the CLI's half of the socket)
     Call {
         /// A request line: `{"verb":"/windows"}`
@@ -136,6 +224,11 @@ fn main() -> std::process::ExitCode {
             .map_err(|e| e.to_string())
             .map(|p| println!("{}", p.display())),
         Cmd::Call { request, socket } => call(&request, socket.as_deref()),
+        Cmd::Open { url, page_id, socket } => open_verb(&url, page_id, socket.as_deref()),
+        Cmd::Ui { view, socket } => ui_verb(&view, socket.as_deref()),
+        Cmd::Ctx { ctx, socket } => ctx_verb(ctx.as_deref(), socket.as_deref()),
+        Cmd::Tag { cmd, socket } => tag_cmd(cmd, socket.as_deref()),
+        Cmd::Adblock { cmd, socket } => adblock_cmd(cmd, socket.as_deref()),
         Cmd::Export { path } => history_export(path.as_deref()),
         Cmd::Import { path } => history_import(path.as_deref()),
         Cmd::Save { url, title, no_thumb, ctx } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
@@ -520,6 +613,106 @@ fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Re
     let control: Option<PathBuf> = None;
     let answer = skiffd::save::save(&mut store, &data_dir()?, url, title, no_thumb, ctx, control.as_deref())?;
     println!("{answer}");
+    Ok(())
+}
+
+/// Send one verb to the daemon and parse its answer. The CLI commands (`open`, `ui`, `ctx`,
+/// `tag`, `adblock`) are thin clients of the same socket `call` speaks (ADR-0002): `ok:false`
+/// becomes an error with the daemon's own sentence, so a refusal is a non-zero exit.
+fn daemon_call(request: &Value, socket: Option<&Path>) -> Result<Value, String> {
+    let cfg = load_config()?;
+    let path = client::socket_path(&cfg, socket)?;
+    let answer = client::call(&path, &request.to_string())?;
+    let value: Value = serde_json::from_str(&answer)
+        .map_err(|e| format!("daemon answered {answer:?}, which is not JSON: {e}"))?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(value
+            .get("err")
+            .and_then(Value::as_str)
+            .unwrap_or("daemon refused the request")
+            .to_string());
+    }
+    Ok(value)
+}
+
+fn open_verb(url: &str, page_id: Option<u64>, socket: Option<&Path>) -> Result<(), String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("open needs a url".into());
+    }
+    let mut request = json!({ "verb": "/open", "url": url });
+    if let Some(id) = page_id {
+        request["page_id"] = json!(id);
+    }
+    println!("{}", daemon_call(&request, socket)?);
+    Ok(())
+}
+
+fn ui_verb(view: &str, socket: Option<&Path>) -> Result<(), String> {
+    let view = view.trim();
+    if view.is_empty() {
+        return Err("ui needs a surface: page, tag, hook, adblock, event, extractor, setting, keys, about".into());
+    }
+    println!("{}", daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?);
+    Ok(())
+}
+
+fn ctx_verb(ctx: Option<&str>, socket: Option<&Path>) -> Result<(), String> {
+    match ctx {
+        Some(ctx) => {
+            let ctx = ctx.trim();
+            if ctx.is_empty() {
+                return Err("ctx needs a name, or no argument to list".into());
+            }
+            println!("{}", daemon_call(&json!({ "verb": "/ctx_set", "ctx": ctx }), socket)?);
+        }
+        None => {
+            let forest = daemon_call(&json!({ "verb": "/forest" }), socket)?;
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "current": forest.get("current").cloned().unwrap_or(Value::Null),
+                    "contexts": forest.get("contexts").cloned().unwrap_or(json!([])),
+                })
+            );
+        }
+    }
+    Ok(())
+}
+
+fn tag_cmd(cmd: TagCmd, socket: Option<&Path>) -> Result<(), String> {
+    let request = match cmd {
+        TagCmd::Show => json!({ "verb": "/forest" }),
+        TagCmd::Add { name, parent } => json!({ "verb": "/create_tag", "name": name, "parent_id": parent }),
+        TagCmd::Rename { tag_id, name } => json!({ "verb": "/tag_rename", "tag_id": tag_id, "name": name }),
+        TagCmd::Remove { tag_id } => json!({ "verb": "/tag_delete", "tag_id": tag_id }),
+        TagCmd::Move { tag_id, parent } => json!({ "verb": "/tag_move", "tag_id": tag_id, "parent_id": parent }),
+        TagCmd::Assign { page_id, tag_ids } => json!({ "verb": "/set_tags", "page_id": page_id, "tag_ids": tag_ids }),
+    };
+    println!("{}", daemon_call(&request, socket)?);
+    Ok(())
+}
+
+fn adblock_cmd(cmd: AdblockCmd, socket: Option<&Path>) -> Result<(), String> {
+    let request = match cmd {
+        AdblockCmd::List => json!({ "verb": "/adblock_list" }),
+        AdblockCmd::Add { filter, note, disabled } => {
+            let mut req = json!({
+                "verb": "/adblock_set",
+                "filter": filter,
+                "enabled": if disabled { 0 } else { 1 },
+            });
+            if let Some(note) = note {
+                req["note"] = json!(note);
+            } else {
+                req["note"] = json!(null);
+            }
+            req
+        }
+        AdblockCmd::Remove { filter } => json!({ "verb": "/adblock_delete", "filter": filter }),
+    };
+    println!("{}", daemon_call(&request, socket)?);
     Ok(())
 }
 

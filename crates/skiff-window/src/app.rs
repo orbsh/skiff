@@ -3694,9 +3694,32 @@ pub fn console_sections(browser: Option<&Browser>) -> String {
 }
 
 /// Show the console tab and switch it to `view`: what the omnibar's `console ` command picks.
+///
+/// `browser` is `Some` when the request came from a console page (`__skiff_invoke`), so its own
+/// strip is the one. A daemon frame (`/console_view` from the CLI) carries no browser: find the
+/// strip that holds the console tab instead.
 pub fn console_view(browser: Option<&Browser>, view: &str) -> String {
-    let Some(strip) = browser.and_then(strip_of) else {
-        return r#"{"ok":false,"err":"no strip"}"#.to_string();
+    let strip = match browser {
+        Some(browser) => match strip_of(browser) {
+            Some(strip) => strip,
+            None => return r#"{"ok":false,"err":"no strip"}"#.to_string(),
+        },
+        None => match STRIPS.with(|strips| {
+            strips
+                .borrow()
+                .iter()
+                .find(|strip| {
+                    strip
+                        .tabs
+                        .borrow()
+                        .iter()
+                        .any(|tab| tab.url().starts_with(CONSOLE))
+                })
+                .cloned()
+        }) {
+            Some(strip) => strip,
+            None => return r#"{"ok":false,"err":"no console window"}"#.to_string(),
+        },
     };
     let found = strip
         .tabs

@@ -204,6 +204,7 @@ impl Verbs {
             // the fan-out that used to follow a write (a notify to the runtime, hook re-injection into
             // live pages) — skiff has no runtime to notify yet, and a hook reaches a page when the page
             // loads (P4).
+            "/ctx_set" => self.ctx_set(req),
             "/create_tag" => self.create_tag(req),
             "/tag_rename" => self.tag_rename(req),
             "/tag_delete" => self.tag_delete(req),
@@ -232,6 +233,7 @@ impl Verbs {
             "/focus_page" => self.focus_page(req),
             "/reopen" => self.reopen(req),
             "/open" => self.open(req),
+            "/console_view" => self.console_view(req),
             // Hover fallback: make the page's thumbnail once and answer it inline.
             "/shot" => self.shot(req),
             // Read-only derived-artifact lookups for the rail: the sidecar palette and the thumbnail
@@ -736,6 +738,46 @@ fn err(e: impl std::fmt::Display) -> String {
 
 impl Verbs {
     // --- tags: the tree's own edit surface (create / rename / delete / drag) ---
+
+    fn ctx_set(&mut self, req: &Value) -> Result<Value, String> {
+        let ctx = req
+            .get("ctx")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .ok_or("/ctx_set needs a ctx")?;
+        let switched = self.store.set_context(ctx).map_err(err)?;
+        if !switched {
+            return Err(format!(
+                "no situation leaf named {ctx:?} (use `skiffd ctx` to list them)"
+            ));
+        }
+        Ok(json!({ "ctx": ctx }))
+    }
+
+    /// One more browser-side verb the daemon can route: switching the console tab's surface.
+    /// The console lives in the browser process, so the daemon delivers an ordinary frame to the
+    /// console window (the same path `/focus_page` and `/open` use) and answers once it is written.
+    fn console_view(&mut self, req: &Value) -> Result<Value, String> {
+        let view = req
+            .get("view")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or("/console_view needs a view")?;
+        let inventory = self.windows()?;
+        let windows = inventory.windows();
+        let target = windows
+            .iter()
+            .find(|w| w.console)
+            .or_else(|| windows.first())
+            .ok_or("no window is registered: open a window first")?;
+        let frame = json!({ "verb": "/console_view", "view": view });
+        inventory
+            .deliver(&target.id, &frame.to_string())
+            .map_err(|e| format!("window {}: {e}", target.id))?;
+        Ok(json!({ "view": view, "window": target.id }))
+    }
 
     /// `parent_id: -1` means "a root": the store says "no parent" with an id nothing else has.
     fn create_tag(&mut self, req: &Value) -> Result<Value, String> {
