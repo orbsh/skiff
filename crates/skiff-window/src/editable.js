@@ -185,7 +185,6 @@
       } catch (error) {
         // A `select()` the element does not offer is not a failure to focus it.
       }
-      if (window.__skiff_message) window.__skiff_message('insert mode')
       return true
     }
     if (window.__skiff_message) window.__skiff_message('no input on page')
@@ -204,7 +203,6 @@
     } catch (error) {
       // Same rule as `i`: a field without select is still focused.
     }
-    if (window.__skiff_message) window.__skiff_message('insert mode')
     return true
   }
 
