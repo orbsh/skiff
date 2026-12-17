@@ -127,7 +127,8 @@ default {
         inset 0                          // px between that line and the window's edge — both; 0 puts it on the edge
         length 120                       // px — maximum height of one indicator; pages share the window when short, a group with N pages counts N times (capped here)
         corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
-        gradient false                   // true paints chips with the page's palette gradient (needs a captured palette); the active chip then sits flush on the page edge and is thicker by inset
+        gradient false                   // true paints chips with the page's palette gradient (needs a captured palette)
+        active "highlight"               // how the active chip is marked: highlight = full opacity vs half; extend = flush on the page edge, thicker by inset (independent of gradient)
     }
 
     console {

@@ -910,6 +910,14 @@ impl Verbs {
         if crate::config::parse_value(kind, &text).is_none() {
             return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
         }
+        if let Some(choices) = crate::config::choices_of(key)
+            && !choices.contains(&text.as_str())
+        {
+            return Err(format!(
+                "setting: {key} must be one of {}",
+                choices.join(", ")
+            ));
+        }
         let (id, created) = self.store.setting_put(key, &text, now_ms()).map_err(err)?;
         if self.reload_config() {
             self.publish_config();
@@ -1940,6 +1948,9 @@ impl Verbs {
                 let (min, max, step) = crate::config::range_of(info.key)
                     .map(|(a, b, c)| (json!(a), json!(b), json!(c)))
                     .unwrap_or((Value::Null, Value::Null, Value::Null));
+                let options = crate::config::choices_of(info.key)
+                    .map(|values| json!(values))
+                    .unwrap_or(Value::Null);
                 json!({
                     "group": info.group,
                     "name": info.name,
@@ -1948,6 +1959,7 @@ impl Verbs {
                     "min": min,
                     "max": max,
                     "step": step,
+                    "options": options,
                     "help": crate::config::help_of(info.key),
                     "value": in_force,
                     "override": if stored.is_empty() { Value::Null } else { json!(stored) },

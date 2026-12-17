@@ -3380,6 +3380,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
             ("stripLength", "length"),
             ("stripCorner", "corner"),
             ("stripGradient", "gradient"),
+            ("stripActive", "active"),
         ] {
             if let Some(value) = keys.and_then(|k| k.get(key)) {
                 if !value.is_null() {

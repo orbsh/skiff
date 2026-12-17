@@ -490,6 +490,19 @@ export function mount(scope) {
                 },
             }));
         }
+        else if (control === "choice") {
+            const options = Array.isArray(row.options) && row.options.length ? row.options : [raw];
+            const initial = options.includes(raw) ? raw : options[0];
+            const [v, setV] = createSignal(initial);
+            body = el("div", { class: "set-slot" }, el("span", { class: "set-val" }, txt(() => v())), el("select", {
+                class: "inplace text",
+                onChange: (ev) => {
+                    const val = ev.currentTarget.value;
+                    setV(val);
+                    save(val);
+                },
+            }, ...options.map((o) => el("option", { value: o, selected: o === initial }, o))));
+        }
         else {
             // text, colour lists, and anything the colour field could not read
             const [v, setV] = createSignal(raw);

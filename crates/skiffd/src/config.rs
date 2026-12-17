@@ -36,6 +36,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("length", "stripLength"),
             ("corner", "stripCorner"),
             ("gradient", "stripGradient"),
+            ("active", "stripActive"),
         ],
     ),
     (
@@ -226,6 +227,15 @@ const COLOR_KEYS: &[&str] = &[
 /// control rather than a single swatch.
 const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 
+/// Keys with a fixed list of string values: the console draws a select, and
+/// `/setting_set` refuses anything outside the list.
+const CHOICES: &[(&str, &[&str])] = &[("stripActive", &["highlight", "extend"])];
+
+/// The allowed strings for a choice key, if it is one.
+pub fn choices_of(key: &str) -> Option<&'static [&'static str]> {
+    CHOICES.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
 /// Sliders: (key, min, max, step). A number with a known useful range is dragged,
 /// not typed — the panel is the place to feel an opacity, not to calculate one.
 const RANGES: &[(&str, f64, f64, f64)] = &[
@@ -321,7 +331,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripGradient",
-        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off); the active chip then sits flush on the page edge and is thicker by the inset",
+        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off)",
+    ),
+    (
+        "stripActive",
+        "how the active page chip is marked: highlight = full opacity while the rest are half; extend = flush on the page edge and thicker by the inset",
     ),
 ];
 
@@ -337,6 +351,8 @@ pub fn control_of(key: &str) -> &'static str {
         "color"
     } else if COLOR_LIST_KEYS.contains(&key) {
         "colors"
+    } else if choices_of(key).is_some() {
+        "choice"
     } else if BOOL_KEYS.contains(&key) {
         "bool"
     } else if RANGES.iter().any(|(k, ..)| *k == key) {
@@ -469,6 +485,12 @@ pub fn apply_overrides(cfg: &mut Value, overrides: &[(String, String)]) -> Vec<S
     };
     let mut refused = Vec::new();
     for (key, text) in overrides {
+        if let Some(choices) = choices_of(key)
+            && !choices.contains(&text.as_str())
+        {
+            refused.push(key.clone());
+            continue;
+        }
         match kind_of(key).and_then(|kind| parse_value(kind, text).map(|v| (kind, v))) {
             Some((Kind::Json, value)) => {
                 // A map merges per entry: the store row is one object and the
@@ -928,6 +950,7 @@ mod tests {
             if kind_of(k) == Some(Kind::Text)
                 && !COLOR_KEYS.contains(&k)
                 && !COLOR_LIST_KEYS.contains(&k)
+                && choices_of(k).is_none()
             {
                 assert_eq!(
                     control_of(k),
@@ -937,6 +960,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn strip_active_is_a_choice_with_two_values() {
+        assert_eq!(control_of("stripActive"), "choice");
+        assert_eq!(choices_of("stripActive"), Some(&["highlight", "extend"][..]));
+        assert_eq!(kind_of("stripActive"), Some(Kind::Text));
+        let cfg = parse("default {\n    strip {\n        active \"extend\"\n    }\n}\n").unwrap();
+        assert_eq!(cfg["stripActive"], json!("extend"));
+        let mut merged = parse("strip {\n    active \"highlight\"\n}\n").unwrap();
+        let refused = apply_overrides(&mut merged, &[("stripActive".into(), "wobble".into())]);
+        assert_eq!(refused, vec!["stripActive".to_string()]);
+        assert_eq!(merged["stripActive"], json!("highlight"));
     }
 
     #[test]

@@ -26,6 +26,7 @@ interface SettingRow {
   min?: number;
   max?: number;
   step?: number;
+  options?: string[] | null;
   help?: string;
   value?: any;
   override?: string;
@@ -596,6 +597,29 @@ export function mount(scope: Scope): View {
             save(String(on));
           },
         }),
+      );
+    } else if (control === "choice") {
+      const options = Array.isArray(row.options) && row.options.length ? row.options : [raw];
+      const initial = options.includes(raw) ? raw : options[0];
+      const [v, setV] = createSignal(initial);
+      body = el(
+        "div",
+        { class: "set-slot" },
+        el("span", { class: "set-val" }, txt(() => v())),
+        el(
+          "select",
+          {
+            class: "inplace text",
+            onChange: (ev: Event) => {
+              const val = (ev.currentTarget as HTMLSelectElement).value;
+              setV(val);
+              save(val);
+            },
+          },
+          ...options.map((o) =>
+            el("option", { value: o, selected: o === initial }, o),
+          ),
+        ),
       );
     } else {
       // text, colour lists, and anything the colour field could not read

@@ -128,11 +128,12 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
 - `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
   `/config`); `search` is the address-line search template (`browserSearch`).
-- `strip { width inset length corner gradient }` — the gutter: one line for indicator and
-  scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N times,
-  capped); `corner` rounds ends; `gradient` paints chips from the page palette; in gradient mode the
-  active chip is thicker by `inset` and sits flush on the page edge (no left gap), since gradient
-  colour cannot signal which chip is active.
+- `strip { width inset length corner gradient active }` — the gutter: one line for indicator
+  and scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N
+  times, capped); `corner` rounds ends; `gradient` paints chips from the page palette; `active`
+  picks how the current page chip is marked, independent of gradient: `highlight` (default) is
+  full opacity while the rest are half; `extend` is thicker by `inset` and flush on the page
+  edge (no left gap), with every chip at full opacity.
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour.

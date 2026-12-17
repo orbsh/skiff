@@ -30,7 +30,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 0, length: 120, corner: false, gradient: false }
+  const cfg = { width: 4, inset: 0, length: 120, corner: false, gradient: false, active: "highlight" }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -430,11 +430,10 @@
       ;(chip.parts || []).forEach((part) => ensurePalette(part.page_id))
     }
     row.removeAttribute('title')
-    // In gradient mode a chip's colour is a moving palette, so colour cannot say which chip is
-    // active. There the active chip becomes thicker and sits flush on the page edge: it takes the
-    // inset gap on its left, keeping its right edge in line with the other chips, so it reads by
-    // its width and lack of the left gap instead of by opacity.
-    const flush = cfg.gradient && chip.active
+    // `active` chooses how the active chip is told apart from the rest, independent of gradient:
+    // highlight = full opacity vs half; extend = flush on the page edge, thicker by the inset
+    // (takes the left gap, keeping the right edge in line with the other chips).
+    const flush = cfg.active === "extend" && chip.active
     const pad = flush ? 0 : css(cfg.inset)
     const thickness = css(cfg.width + (flush ? cfg.inset : 0))
     row.style.cssText =
@@ -447,7 +446,7 @@
     el.style.width = thickness + 'px'
     el.style.height = height + 'px'
     paintColour(el, chip.colour, chip.page_id)
-    el.style.opacity = String(chip.active || row.matches(':hover') ? 1 : 0.5)
+    el.style.opacity = String(cfg.active === "extend" ? 1 : (chip.active || row.matches(':hover') ? 1 : 0.5))
     el.style.borderRadius = radius()
     el.style.transition = 'opacity 120ms ease'
     const parts = chip.parts || []
