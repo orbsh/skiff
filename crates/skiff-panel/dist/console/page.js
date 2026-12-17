@@ -108,9 +108,9 @@ export function mount(scope) {
         return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }), svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }));
     };
     const pageFilters = [
-        { key: "all", label: "All", title: "show every page" },
-        { key: "unread", label: "unread", title: "show only unread pages" },
-        { key: "pin", label: "pin", title: "show only pinned pages" },
+        { key: "all", title: "show every page" },
+        { key: "unread", title: "show only unread pages" },
+        { key: "pin", title: "show only pinned pages" },
     ];
     const filterKnob = el("span", { class: "hdr-seg-knob" });
     const pageFilterEls = new Map();
@@ -123,8 +123,8 @@ export function mount(scope) {
         renderTree();
     };
     const pageFilterCtl = el("div", { class: "hdr-seg", role: "group", title: "page filter: All / unread / pin" }, filterKnob, ...pageFilters.map((f) => {
-        const b = el("button", { type: "button", class: "hdr-seg-opt", title: f.title, "aria-pressed": "false",
-            onClick: () => pickFilter(f.key) }, filterIcon(f.key), el("span", { class: "hdr-seg-label" }, f.label));
+        const b = el("button", { type: "button", class: "hdr-seg-opt", title: f.title, "aria-label": f.title, "aria-pressed": "false",
+            onClick: () => pickFilter(f.key) }, filterIcon(f.key));
         pageFilterEls.set(f.key, b);
         return b;
     }));
