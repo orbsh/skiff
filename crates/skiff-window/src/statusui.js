@@ -150,6 +150,13 @@
   --m-red: oklch(0.65 0.19 28);
   --m-green: oklch(0.75 0.13 140); }
 
+/* ---- scrollbars: a 4px thumb on a transparent track, the line style the page gutter uses ---- */
+.skiff-ui * { scrollbar-width: thin; scrollbar-color: var(--m-muted) transparent; }
+.skiff-ui *::-webkit-scrollbar { width: 4px; height: 4px; background: transparent; }
+.skiff-ui *::-webkit-scrollbar-track { background: transparent; border: none; }
+.skiff-ui *::-webkit-scrollbar-thumb { background: var(--m-muted); border: none; border-radius: 0; }
+.skiff-ui *::-webkit-scrollbar-corner { background: transparent; }
+
 /* ---- the tag pill: '.tags' in styles.css, 18px there, 16 here (the strip's own row) -------------- */
 .skiff-ui .tags-pill { display: inline-flex; align-items: center; gap: 1px; flex: 0 1 auto;
   min-width: 0; height: 16px; box-sizing: border-box; padding: 1px;

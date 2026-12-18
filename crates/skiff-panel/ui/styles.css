@@ -4,6 +4,14 @@
    + shell, event.ts / hook.ts = the operator surfaces); keep both sides
    in sync. */
 * { box-sizing: border-box; margin: 0; padding: 0; }
+/* Thin-line scrollbars: every scrolling surface keeps a 4px thumb on a transparent track, the
+   same line the page gutter draws, instead of the platform's framed bar. The tree, tagmap and
+   tag strip opt out with scrollbar-width:none below. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in oklch, var(--muted) 55%, transparent) transparent; }
+*::-webkit-scrollbar { width: 4px; height: 4px; background: transparent; }
+*::-webkit-scrollbar-track { background: transparent; border: none; }
+*::-webkit-scrollbar-thumb { background: color-mix(in oklch, var(--muted) 55%, transparent); border: none; border-radius: 0; }
+*::-webkit-scrollbar-corner { background: transparent; }
 /* gruvbox light: bg0 = the light-yellow page, bg1 = card, fg1 = body text.
    Accents are the light-theme variants — on bg0 the dark ones (aqua, blue,
    green) carry enough contrast on their own; the light theme's bright variants

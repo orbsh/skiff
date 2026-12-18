@@ -184,10 +184,10 @@
     'background:oklch(0 0 0 / 0.32)',
   ].join(';')
   const boxCss = [
-    'max-width:min(940px, 94vw)', 'max-height:86vh', 'overflow:auto',
-    'box-sizing:border-box', 'padding:14px 18px 16px', 'border-radius:6px',
+    'max-width:min(940px, 94vw)', 'max-height:94vh', 'overflow:auto',
+    'box-sizing:border-box', 'padding:8px 12px 10px', 'border-radius:6px',
     'background:oklch(0.2 0 0 / 0.94)', 'color:#e6eef7',
-    'font:12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+    'font:11.5px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace',
     'box-shadow:0 12px 40px oklch(0 0 0 / 0.45)',
   ].join(';')
   const tipCss = [
@@ -332,36 +332,41 @@
     if (tipEl) tipEl.style.display = 'none'
     const style = document.createElement('style')
     style.textContent = `
-      .kb-svg{display:block;width:100%;max-width:820px;height:auto;margin:0 auto 10px;user-select:none}
+      .kb-svg{display:block;width:100%;max-width:560px;height:auto;margin:0 auto 4px;user-select:none}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
+      .help-box{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
+      .help-box::-webkit-scrollbar{width:4px;height:4px;background:transparent}
+      .help-box::-webkit-scrollbar-track{background:transparent;border:none}
+      .help-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.28);border:none;border-radius:0}
+      .help-box::-webkit-scrollbar-corner{background:transparent}
       .help-table{display:flex;flex-direction:column}
-      .help-group{display:flex;align-items:center;gap:6px;margin:13px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
-      .help-group:first-child{margin-top:4px}
-      .help-dot{width:8px;height:8px;border-radius:2px;display:inline-block;flex:0 0 auto}
-      .help-group-reset{font:inherit;font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:#8fa0b3;background:transparent;border:1px solid rgba(255,255,255,.16);border-radius:3px;padding:1px 6px;cursor:pointer;margin-left:2px}
+      .help-group{display:flex;align-items:center;gap:5px;margin:7px 0 2px;color:#9fb0c2;font-weight:700;font-size:10px;line-height:1.2;letter-spacing:.06em;text-transform:uppercase}
+      .help-group:first-child{margin-top:2px}
+      .help-dot{width:7px;height:7px;border-radius:2px;display:inline-block;flex:0 0 auto}
+      .help-group-reset{font:inherit;font-size:9.5px;font-weight:400;line-height:1.35;letter-spacing:0;text-transform:none;color:#8fa0b3;background:transparent;border:1px solid rgba(255,255,255,.16);border-radius:3px;padding:0 5px;cursor:pointer;margin-left:2px}
       .help-group-reset:hover{color:#e6eef7;background:rgba(255,255,255,.08)}
-      .help-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px}
-      .help-cell{display:flex;align-items:center;gap:10px;padding:3px 6px;border-radius:4px;min-width:0}
+      .help-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px}
+      .help-cell{display:flex;align-items:center;gap:8px;padding:1px 5px;border-radius:4px;min-width:0}
       .help-cell.hot{background:rgba(255,255,255,.1)}
-      .help-keybox{flex:0 0 11.5em;display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
-      .help-key{display:inline-flex;align-items:center;color:#ffd479;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.24);border-radius:4px;padding:1px 6px;font:inherit;line-height:1.35;white-space:nowrap}
+      .help-keybox{flex:0 0 132px;display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-width:0}
+      .help-key{display:inline-flex;align-items:center;color:#ffd479;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.24);border-radius:4px;padding:0 5px;font:inherit;font-size:11px;line-height:1.25;white-space:nowrap}
       button.help-key{cursor:pointer}
       button.help-key:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45)}
       .help-key.changed{color:#ffb347;border-color:rgba(255,180,80,.55)}
       .help-key.arming{color:#fff;border-color:#fff;background:rgba(255,255,255,.14)}
-      .help-add{flex:0 0 auto;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;padding:0;color:#9fb0c2;background:transparent;border:1px solid rgba(255,255,255,.2);border-radius:4px;font:inherit;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
+      .help-add{flex:0 0 auto;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;padding:0;color:#9fb0c2;background:transparent;border:1px solid rgba(255,255,255,.2);border-radius:4px;font:inherit;font-size:11px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
       .help-cell:hover .help-add,.help-add:focus-visible{opacity:1}
       .help-add:hover{color:#fff;background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45)}
-      .help-label{color:#e6eef7;min-width:0}
-      .help-reset{font:inherit;font-size:11px;color:#e6eef7;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:2px 8px;cursor:pointer}
+      .help-label{color:#e6eef7;font-size:11.5px;line-height:1.3;min-width:0}
+      .help-reset{font:inherit;font-size:10px;color:#e6eef7;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:1px 6px;cursor:pointer}
       .help-reset:hover{background:rgba(255,255,255,.16)}
-      .help-status{color:#ff9b9b;font-size:11px}
+      .help-status{color:#ff9b9b;font-size:10px}
     `
     box.appendChild(style)
 
     const head = document.createElement('div')
-    head.style.cssText = 'display:flex;align-items:center;gap:10px;margin-bottom:8px;letter-spacing:.02em'
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:4px;letter-spacing:.02em;font-size:11px'
     const title = document.createElement('span')
     title.textContent = 'keyboard shortcuts — click a key to switch · hover + to add · Esc or ? to close'
     title.style.cssText = 'opacity:.65;flex:1 1 auto'
@@ -669,6 +674,7 @@
     overlay.style.cssText = panelCss
     overlay.addEventListener('click', onClick)
     const box = document.createElement('div')
+    box.className = 'help-box'
     box.style.cssText = boxCss
     overlay.appendChild(box)
     tipEl = document.createElement('div')
