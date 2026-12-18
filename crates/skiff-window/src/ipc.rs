@@ -37,9 +37,6 @@ thread_local! {
     /// skiffd's verbs, installed before `initialize`. The dispatcher takes the request JSON and returns
     /// the answer JSON; it runs on CEF's UI thread, which is the thread that opened the store.
     static INVOKE: RefCell<Option<Box<dyn Fn(&str) -> String>>> = const { RefCell::new(None) };
-
-    /// The renderer's frame, so the V8 handler can send upward. One window, one main frame.
-    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
 /// The hint script, compiled in. It is installed in every page context together with `__skiff_invoke`,
@@ -428,7 +425,9 @@ pub(crate) fn js_literal(text: &str) -> String {
 }
 
 wrap_v8_handler! {
-    struct Invoke;
+    struct Invoke {
+        frame: Frame,
+    }
 
     impl V8Handler {
         fn execute(
@@ -460,13 +459,12 @@ wrap_v8_handler! {
                 args.set_int(0, id);
                 args.set_string(1, Some(&CefString::from(request.as_str())));
             }
-            let sent = FRAME.with(|frame| {
-                frame.borrow_mut().as_mut().map(|frame| {
-                    frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
-                })
-            });
+            // Send through the frame this function was installed in. A renderer can hold several frames
+            // (a page and its iframes share the process), and each context builds its own handler; a
+            // process-wide frame slot would let a later iframe steal the main frame's channel.
+            self.frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
             // 1 when the call was taken; the answer arrives later through `__skiff_resolve`.
-            i32::from(sent.is_some())
+            1
         }
     }
 }
@@ -504,11 +502,11 @@ wrap_render_process_handler! {
                 .and_then(|id| BARE.lock().ok().and_then(|map| map.as_ref().and_then(|m| m.get(&id).copied())))
                 .unwrap_or(false);
             let (Some(frame), Some(context)) = (frame, context) else { return };
-            FRAME.with(|slot| *slot.borrow_mut() = Some(retain_frame(frame)));
+            let frame_ref = retain_frame(frame);
 
             let Some(global) = context.global() else { return };
             let name = CefString::from("__skiff_invoke");
-            let mut handler = Invoke::new();
+            let mut handler = Invoke::new(frame_ref);
             let Some(mut function) = v8_value_create_function(Some(&name), Some(&mut handler)) else {
                     return;
             };
