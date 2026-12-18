@@ -384,7 +384,12 @@
       dest = { kind: 'instance', instance: 0, explicit: false }
     }
     const els = clickable()
-    if (!els.length) return 'no clickable elements'
+    // No labels to draw is a finished session, not a claim on the keyboard: tell the browser so it
+    // can let the page's ordinary keys back in immediately.
+    if (!els.length) {
+      tell('/session_done', {})
+      return 'no clickable elements'
+    }
     const pool = poolFor(skin.chars, skin.hand)
     const list = codes(els.length, pool)
 
@@ -462,6 +467,7 @@
     session.onKey = onKey
     session.onClick = onClick
     session.onMove = onMove
+    tell('/session_ready', {})
     return 'ok'
   }
 

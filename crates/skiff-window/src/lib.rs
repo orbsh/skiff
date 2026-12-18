@@ -263,6 +263,12 @@ mod adblock;
 pub mod app;
 /// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
 pub use app::{NavVerdict, gone, lost, set_adblock_rules, set_keybindings, set_navigation_gate};
+
+/// Install the short-budget daemon dispatcher used by synchronous browser-side calls (see
+/// `ipc::set_fast_invoke`). A page's async requests keep the full budget.
+pub fn set_fast_invoke(dispatcher: std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>) {
+    ipc::set_fast_invoke(dispatcher);
+}
 mod batch;
 mod collect;
 pub mod host;

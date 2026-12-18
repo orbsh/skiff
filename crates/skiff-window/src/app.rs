@@ -57,6 +57,18 @@ pub fn live_windows() -> usize {
 /// (or opening the omnibar on the console) must not keep the keys from another tab forever.
 static SESSION_OPEN: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex::new(None);
 
+/// Whether the page's session script has reported that its UI actually exists (`/session_ready`).
+/// A start that never acks is cleared by [`SessionWatchdog`], so a missing or throwing page script
+/// can never leave the keyboard claimed for the life of the page.
+static SESSION_ACK: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex::new(None);
+
+/// Rail geometry taken from the last merged config the browser received (`/config` at boot,
+/// `/config_changed` after a write). `/rail_state` used to ask the daemon for `/config` on every
+/// rail refresh — a periodic synchronous round trip on the CEF UI thread, so a wedged daemon froze
+/// every window just by repainting its rail. The config is already pushed here; keep the derived
+/// strip fields so the read stays local.
+static RAIL_GEOMETRY: Mutex<Option<serde_json::Map<String, Value>>> = Mutex::new(None);
+
 /// The focused element takes text (`/editable`, reported by `editable.js`): the page keeps the keys, so
 /// `d` types instead of scrolling. Kept per browser for the same reason as `SESSION_OPEN`: a focused
 /// console filter or an input left behind in a hidden tab is not this page's focus.
@@ -83,6 +95,46 @@ fn session_open(browser: i32) -> bool {
 
 fn set_session_open(browser: i32, value: bool) {
     set_flag(&SESSION_OPEN, browser, value);
+}
+
+fn session_acked(browser: i32) -> bool {
+    flag(&SESSION_ACK, browser)
+}
+
+/// The page's session script (hint, omnibar, help) really drew its UI. Cancels the start watchdog.
+pub fn session_ready(browser: i32) {
+    set_flag(&SESSION_ACK, browser, true);
+}
+
+/// Claim a browser's keys and arm the watchdog; the page's `/session_ready` disarms it. Any later
+/// failure path that forgets `/session_done` still cannot trap the keyboard past the deadline.
+fn begin_session(browser: i32) {
+    set_session_open(browser, true);
+    set_flag(&SESSION_ACK, browser, false);
+    let mut task = SessionWatchdog::new(browser);
+    post_delayed_task(ThreadId::UI, Some(&mut task), SESSION_START_GRACE_MS);
+}
+
+/// How long a session start has to reach the page and report back. A page executing a normal start
+/// runs it synchronously in the same task the JS was posted to, so this is only a failure fence.
+const SESSION_START_GRACE_MS: i64 = 1500;
+
+wrap_task! {
+    struct SessionWatchdog {
+        browser: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if session_open(self.browser) && !session_acked(self.browser) {
+                set_session_open(self.browser, false);
+                crate::trace(&format!(
+                    "session watchdog cleared browser {} after a start that never became ready",
+                    self.browser
+                ));
+            }
+        }
+    }
 }
 
 fn editable(browser: i32) -> bool {
@@ -1020,6 +1072,13 @@ wrap_keyboard_handler! {
             let browser_id = browser.as_ref().map(|b| b.identifier()).unwrap_or(0);
             let claimed = session_open(browser_id);
             let typing = editable(browser_id);
+            // Escape is the last-resort way out of a claimed session: the page still receives it
+            // (so hints/omnibar/help close normally), but the claim is dropped first. A page script
+            // that died before closing can then never leave every shortcut dead.
+            if claimed && (event.windows_key_code & 0xff) == 27 {
+                set_session_open(browser_id, false);
+                set_editable_flag(browser_id, false);
+            }
             let mut key = event.character as u8;
             // CEF's Linux pre-key event carries the unshifted character for RAWKEYDOWN while still
             // reporting SHIFT_DOWN (`Shift+z` arrived as char 122, mods=2, winvk=90). Restore the
@@ -1255,10 +1314,34 @@ pub fn take(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action>
     shortcut(key, alt)
 }
 
+/// Derive the rail's strip fields from a merged config and cache them for `/rail_state`.
+fn cache_rail_geometry(config: &Value) {
+    let mut geometry = serde_json::Map::new();
+    for (key, into) in [
+        ("stripWidth", "width"),
+        ("stripInset", "inset"),
+        ("stripClearance", "clearance"),
+        ("stripLength", "length"),
+        ("stripCorner", "corner"),
+        ("stripGradient", "gradient"),
+        ("stripActive", "active"),
+    ] {
+        if let Some(value) = config.get(key)
+            && !value.is_null()
+        {
+            geometry.insert(into.to_string(), value.clone());
+        }
+    }
+    if let Ok(mut slot) = RAIL_GEOMETRY.lock() {
+        *slot = Some(geometry);
+    }
+}
+
 /// Install config `keybindings` overrides. Called before the message loop starts (from `/config`)
 /// and on every `/config_changed` push. An overridden action answers only its override keys; every
 /// other action keeps the defaults from `skiff-keys`.
 pub fn set_keybindings(config: &Value) {
+    cache_rail_geometry(config);
     let overrides = config
         .get("keybindings")
         .and_then(Value::as_object)
@@ -1526,7 +1609,7 @@ fn help(browser: Option<&mut Browser>) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    set_session_open(browser.identifier(), true);
+    begin_session(browser.identifier());
     frame.execute_java_script(Some(&CefString::from(HELP_CALL)), None, 0);
     true
 }
@@ -1543,7 +1626,7 @@ fn start_session(browser: &mut Browser, code: &str) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    set_session_open(browser.identifier(), true);
+    begin_session(browser.identifier());
     frame.execute_java_script(Some(&CefString::from(code)), None, 0);
     true
 }
@@ -1629,7 +1712,7 @@ fn menu(browser: Option<&mut Browser>) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    set_session_open(browser.identifier(), true);
+    begin_session(browser.identifier());
     frame.execute_java_script(Some(&CefString::from(CONSOLE_OMNIBAR_CALL)), None, 0);
     true
 }
@@ -3151,7 +3234,7 @@ wrap_client! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> i32 {
-            crate::ipc::received(frame, message)
+            crate::ipc::received_async(frame, message)
         }
     }
 }
@@ -4372,27 +4455,12 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
             })
         })
         .collect();
-    let mut geometry = serde_json::Map::new();
-    if let Ok(config) = serde_json::from_str::<Value>(&crate::ipc::daemon(r#"{"verb":"/config"}"#))
-    {
-        let keys = config.get("config");
-        for (key, into) in [
-            ("stripWidth", "width"),
-            ("stripInset", "inset"),
-            ("stripClearance", "clearance"),
-            ("stripLength", "length"),
-            ("stripCorner", "corner"),
-            ("stripGradient", "gradient"),
-            ("stripActive", "active"),
-        ] {
-            if let Some(value) = keys.and_then(|k| k.get(key)) {
-                if !value.is_null() {
-                    geometry.insert(into.to_string(), value.clone());
-                }
-            }
-        }
-    }
-    json!({ "ok": true, "tabs": tabs, "geometry": geometry }).to_string()
+    let geometry = RAIL_GEOMETRY
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .unwrap_or_default();
+    json!({ "ok": true, "tabs": tabs, "geometry": Value::Object(geometry) }).to_string()
 }
 
 /// The console's surfaces, for the omnibar's `console ` command: the list the console published in

@@ -213,7 +213,9 @@
   }
 
   function render() {
-    const { list, items } = open
+    const { list } = open
+    const items = Array.isArray(open.items) ? open.items.filter((it) => it && typeof it === 'object') : []
+    open.items = items
     open.sel = Math.min(open.sel, Math.max(0, items.length - 1))
     list.textContent = ''
     // Two columns when any row carries a description: the name pads to the widest one (monospace), so
@@ -400,14 +402,23 @@
     placeholder: () => 'open pages across windows',
     preview: (arg) => activePagesRows(arg),
     complete: async (arg) => {
-      const [answer, stored] = await Promise.all([ask('/active_pages'), ask('/ctx_pages', {})])
+      const [answer, stored] = await Promise.all([
+        ask('/active_pages'),
+        // Stored rows only enrich titles/urls; a slow or dead daemon must not hold the list (or
+        // the browser) hostage just to fill a title that the live tab already carries.
+        ask('/ctx_pages', {}, 400),
+      ])
       if (!answer || answer.ok === false) {
         if (activePagesCache) return activePagesRows(arg) || []
         return [{ label: `! ${(answer && answer.err) || 'no answer'}`, kind: 'error' }]
       }
       const details = new Map()
-      for (const row of (stored && stored.pages) || []) details.set(Number(row.id), row)
-      activePagesCache = (Array.isArray(answer.pages) ? answer.pages : []).map((p) => {
+      for (const row of stored && Array.isArray(stored.pages) ? stored.pages : []) {
+        if (row && typeof row === 'object') details.set(Number(row.id), row)
+      }
+      activePagesCache = (Array.isArray(answer.pages) ? answer.pages : [])
+        .filter((p) => p && typeof p === 'object')
+        .map((p) => {
         const row = details.get(Number(p.page_id))
         return {
           ...p,
@@ -415,7 +426,19 @@
           url: (row && row.url) || p.url || '',
         }
       })
-      return activePagesRows(arg) || []
+      const rows = activePagesRows(arg) || []
+      if (!rows.length) {
+        const q = String(arg || '').trim()
+        return [
+          {
+            label: q ? `! no open page matches "${q}"` : '! no open pages',
+            desc: '',
+            value: '',
+            kind: 'error',
+          },
+        ]
+      }
+      return rows
     },
     delay: 30,
     run: (_arg, item) => {
@@ -484,11 +507,17 @@
     open.items = Array.isArray(seen) ? seen : []
     render()
     const run = async () => {
-      const result = await commands.complete(text, ctx)
-      if (!open || token !== filterSeq) return
-      open.items = result && Array.isArray(result.items) ? result.items : []
-      if (result && result.placeholder) open.field.placeholder = result.placeholder
-      render()
+      try {
+        const result = await commands.complete(text, ctx)
+        if (!open || token !== filterSeq) return
+        open.items = result && Array.isArray(result.items) ? result.items : []
+        if (result && result.placeholder) open.field.placeholder = result.placeholder
+        render()
+      } catch (e) {
+        if (!open || token !== filterSeq) return
+        open.items = [{ label: `! ${e && e.message ? e.message : String(e)}`, desc: '', value: '', kind: 'error' }]
+        render()
+      }
     }
     const wait = commands.delay(text)
     if (wait > 0) open.timer = setTimeout(run, wait)
@@ -556,6 +585,21 @@
 
   function start(mode) {
     teardown()
+    try {
+      return startPanel(mode)
+    } catch (e) {
+      teardown()
+      document.getElementById('__skiff_omnibar')?.remove()
+      document.getElementById('__skiff_omnibar_scroll')?.remove()
+      tell('/session_done', {})
+      if (window.__skiff_message) {
+        window.__skiff_message(`omnibar failed: ${e && e.message ? e.message : String(e)}`)
+      }
+      return false
+    }
+  }
+
+  function startPanel(mode) {
     const invocations = {
       open: { destination: 'here', prefill: 'open ' },
       tab: { destination: 'tab', prefill: 'new ' },
@@ -698,6 +742,7 @@
       field.setSelectionRange(field.value.length, field.value.length)
     } catch (_) {}
     filter(field.value)
+    tell('/session_ready', {})
     return 'ok'
   }
 

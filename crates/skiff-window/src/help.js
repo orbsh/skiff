@@ -126,6 +126,9 @@
     window.addEventListener('keydown', onKey, true)
     render()
     if (!keymap) load()
+    if (window.__skiff_invoke) {
+      window.__skiff_invoke(0, JSON.stringify({ verb: '/session_ready' }))
+    }
   }
 
   window.__skiff_help = () => {

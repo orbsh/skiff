@@ -436,6 +436,19 @@ fn browse() -> Result<(), String> {
             Err(e) => json!({ "ok": false, "err": e }).to_string(),
         })
     };
+    // Synchronous browser-side checks (pin state, rail geometry, session hold) run on CEF's UI
+    // thread; a dead daemon must fail them open in a fraction of a second rather than freeze the
+    // entire window for the client's 60 s call budget.
+    let fast_dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync> = {
+        let socket = socket.clone();
+        Arc::new(move |request: &str| {
+            match client::call_within(&socket, request, std::time::Duration::from_millis(250)) {
+                Ok(answer) => answer,
+                Err(e) => json!({ "ok": false, "err": e }).to_string(),
+            }
+        })
+    };
+    skiff_window::set_fast_invoke(fast_dispatcher);
     // The registrations this process will take, one per window: each is a connection the daemon keeps, so
     // a click can be routed back here and nothing about the store crosses the wire.
     let registry = client::SocketRegistry::new(socket);

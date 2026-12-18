@@ -163,9 +163,16 @@ pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
 /// and posts the answer back to the UI thread. The renderer-facing thread-local above is not
 /// reachable from a worker thread.
 static ASYNC_INVOKE: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
+static FAST_INVOKE: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
 
 pub fn set_async_invoke(dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync>) {
     let _ = ASYNC_INVOKE.set(dispatcher);
+}
+
+/// The dispatcher for a daemon call made on a thread that must stay responsive (CEF's UI thread).
+/// It uses a short socket budget so a slow or wedged daemon fails open instead of freezing the window.
+pub fn set_fast_invoke(dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync>) {
+    let _ = FAST_INVOKE.set(dispatcher);
 }
 
 /// Verbs the browser process must answer itself: a page cannot make a window, and only the browser
@@ -178,6 +185,14 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/session_done" => {
             let browser_id = browser.map(|b| b.identifier()).unwrap_or(0);
             crate::app::hint_done(browser_id);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A script session (hint, omnibar, help) has actually put its UI on screen. The browser
+        // watchdog clears the key claim if this never arrives, so a script that failed to inject
+        // cannot leave the keyboard dead for the life of the page.
+        "/session_ready" => {
+            let browser_id = browser.map(|b| b.identifier()).unwrap_or(0);
+            crate::app::session_ready(browser_id);
             Some(r#"{"ok":true}"#.to_string())
         }
         // A window of its own: a sidecar instance (main when none exists). A page already live
@@ -366,8 +381,13 @@ pub fn tell(request: &str) -> String {
     }
 }
 
-/// The daemon's own verbs, for the browser side of the process.
+/// The daemon's own verbs, for the browser side of the process. Synchronous callers run on CEF's UI
+/// thread; use the short-budget dispatcher when one was installed so a wedged daemon cannot freeze
+/// every window. Bulk page requests go through `ASYNC_INVOKE` on a worker instead.
 pub fn daemon(request: &str) -> String {
+    if let Some(fast) = FAST_INVOKE.get() {
+        return fast(request);
+    }
     answer(request)
 }
 
@@ -570,7 +590,12 @@ pub fn render_handler() -> RenderProcessHandler {
     Renderer::new()
 }
 
-/// Handle a message on the browser side of a `Client`. Returns 1 when it was ours.
+/// Run a page's answered request through the browser itself and return the reply script. The
+/// `browser_command` verbs are local (window, session, delta, …) and run here; everything else is a
+/// daemon request and must never be sent while CEF's UI thread is the caller — a wedged daemon would
+/// freeze every window and shortcut for up to the client's call timeout. `received` keeps the
+/// synchronous form for hidden collection windows (which have their own reply channel); the visible
+/// Skiff browser uses [`received_async`] so the daemon round trip runs on a worker thread.
 pub fn received(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>) -> i32 {
     let (Some(frame), Some(message)) = (frame, message) else {
         return 0;
@@ -609,10 +634,49 @@ pub fn received(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>)
         return 1;
     }
     let reply = browser_command(&request, browser.as_ref()).unwrap_or_else(|| answer(&request));
+    resolve_in_frame(frame, id, &reply);
+    1
+}
+
+/// The same process-message handler for a visible skiff browser: local browser verbs stay on the UI
+/// thread, while daemon verbs are answered by a worker and posted back as a UI task. This is what
+/// keeps keyboard handling, paints and window control alive when the daemon is slow or wedged.
+pub fn received_async(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>) -> i32 {
+    let (Some(frame), Some(message)) = (frame, message) else {
+        return 0;
+    };
+    if userfree_to_string(&message.name()) != MESSAGE {
+        return 0;
+    }
+    let Some(args) = message.argument_list() else {
+        return 1;
+    };
+    let id = args.int(0);
+    let request = userfree_to_string(&args.string(1));
+    let browser = frame.browser();
+    if let Some(reply) = browser_command(&request, browser.as_ref()) {
+        resolve_in_frame(frame, id, &reply);
+        return 1;
+    }
+    if let (Some(dispatcher), Some(browser)) = (ASYNC_INVOKE.get(), browser.as_ref()) {
+        let browser_id = browser.identifier();
+        let dispatcher = Arc::clone(dispatcher);
+        let request = request.clone();
+        std::thread::spawn(move || {
+            let reply = dispatcher(&request);
+            crate::app::post_resolve_call(browser_id, id, reply);
+        });
+        return 1;
+    }
+    let reply = answer(&request);
+    resolve_in_frame(frame, id, &reply);
+    1
+}
+
+fn resolve_in_frame(frame: &mut Frame, id: i32, reply: &str) {
     let script = format!(
         "window.__skiff_resolve && window.__skiff_resolve({id}, JSON.parse({}))",
-        js_literal(&reply)
+        js_literal(reply)
     );
     frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
-    1
 }
