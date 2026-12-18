@@ -272,7 +272,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    rows below repeat the ancestor guide, so it runs unbroken until the next sibling. */
 .guide { position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none;
   left: calc(var(--indent) * var(--gd, 0) + 8px); background: var(--line); }
-.guide.own { top: calc(var(--rowpad, 2px) + 12.5px); }
+.guide.own { top: calc(var(--rowpad, 2px) + 14.5px); }
 /* Row height is the row's own padding, and the padding is a view setting (three steps, the
    `--rowpad` written on the tree by the header's ≡ button). */
 .ncard { padding: var(--rowpad, 2px) 0; cursor: pointer; }
@@ -283,7 +283,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .row1 { line-height: 19px; display: flex; align-items: center; gap: 2px; min-width: 0; }
 .tw { background: none; border: none; color: var(--muted); width: 16px; height: 19px; padding: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .tw:hover { color: var(--fg); }
-.link { position: relative; padding-left: 7px; color: var(--sel); text-decoration: none; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link { position: relative; padding-left: 4px; color: var(--sel); text-decoration: none; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link:hover { text-decoration: underline; }
 .act { background: none; border: none; cursor: pointer; font-size: 11px; padding: 0; width: 16px; flex-shrink: 0; color: var(--muted); text-align: center; display: inline-flex; align-items: center; justify-content: center; }
 /* the state slot: every live row wears the hollow square (its four corners in a swarm window) as its close control; closed rows wear X to delete */
@@ -293,9 +293,6 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .act:hover { color: var(--fg, oklch(0.344 0.007 48.5)); }
 .act.del:disabled { opacity: 0.25; cursor: default; }
 .act.del:disabled:hover { color: var(--muted); }
-/* the row's one state glyph sits 1em from the title: the row gap pays 2px of it, the link's
-   7px left padding carries the active bar (2px) + 5px air, and this margin pays the rest */
-.row1 > .act + .link { margin-left: calc(1em - 9px); }
 /* a closed page is dimmed, not struck through: the strike read as "deleted",
    and these rows are history you reopen from the title, not corpses */
 /* A page's colour is its own: every state rule stops at the row's own `.ncard`,
@@ -307,8 +304,8 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* The page the reader is looking at wears the console's own selection mark: the chip colour
    behind the row and an amber vertical bar just before the title. The bar is a straight 2px
    rule, not an inset shadow on the rounded card (that followed the card's corners and read as a
-   bracket); it hangs on the title's own `<a>` inside its 7px left padding, so its x is the title's
-   own edge with no arithmetic — 2px bar + 5px air before the text. The bar is the browser
+   bracket); it hangs on the title's own `<a>` inside its 4px left padding, so its x is the title's
+   own edge with no arithmetic — 2px bar + 2px air before the text. The bar is the browser
    process's active page, not the row last pressed — the rail, the tab, and this entry are one
    fact seen in three places. `:not(.closed)` keeps a dead row from wearing a live page's card. */
 .node.on:not(.closed) > .ncard { background: var(--chip); border-radius: 6px; position: relative; }
@@ -345,7 +342,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* ---- the meta line: the time, and the log behind it ---- */
 /* only the time; which instant it is, the row's leading mark says, and how often
    the page came back is the log's business, not a number beside the clock */
-.row1 > .link + .meta { margin-left: 6px; }
+.row1 > .link + .meta { margin-left: 3px; }
 .meta {
   color: var(--muted); font-size: 11px; flex-shrink: 0;
   display: inline-flex; align-items: center; gap: 3px; cursor: default;

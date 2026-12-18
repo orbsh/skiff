@@ -485,13 +485,13 @@ export function mount(scope: Scope): View {
 
   const readGlyph = (p: Page) => p.pinned ? pinGlyph(true) : markGlyph(p.read);
 
-  // Tree node toggle: the original triangle shape — pointing down when open, right when closed,
-  // both centred at (8, 9.5) in their own 16×19 box; the open apex sits on x=8, the guide line's x.
-  // No stem in the icon — the vertical guide is a separate `.guide` line.
+  // Tree node toggle: the original triangle shape — pointing down when open, right when closed —
+  // drawn in a 16×16 box with the same 10×10 glyph bounds as the state square next to it; the open
+  // apex sits on x=8, the guide line's x. No stem in the icon — the vertical guide is separate.
   const twGlyph = (open: boolean) => svg("svg", {
-    width: "16", height: "19", viewBox: "0 0 16 19", "aria-hidden": "true", fill: "currentColor",
+    width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "currentColor",
   }, [
-    svg("path", { d: open ? "M5 6.5h6L8 12.5z" : "M5 6.5 11 9.5 5 12.5z" }),
+    svg("path", { d: open ? "M3 3h10L8 13z" : "M3 3 13 8 3 13z" }),
   ]);
 
   const renderRow = (nd: Node): HTMLElement => {
