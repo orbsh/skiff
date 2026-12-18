@@ -348,6 +348,35 @@ function crowRow(label, max, step, value, set, paint, onPut) {
     });
     return el("div", { class: "crow" }, el("span", { class: "clabel" }, label), range, el("span", { class: "cnum" }, txt(() => num(value(), 2))));
 }
+/** One colour well: the swatch and literal stay put; hovering the field (or pinning it by clicking
+ *  the swatch) opens the channel panel. Reused by single-colour settings and by colour lists such
+ *  as the progress bar's two stops, where each stop gets its own well side by side. */
+function colorField(raw, save) {
+    const start = parseColor(raw) ?? [0.6, 0, 0, 1];
+    const [l, setL] = createSignal(start[0]);
+    const [c, setC] = createSignal(start[1]);
+    const [h, setH] = createSignal(start[2]);
+    const [a, setA] = createSignal(start[3]);
+    const [text, setText] = createSignal(raw);
+    const [pinned, setPinned] = createSignal(false);
+    const toggle = () => setPinned(!pinned());
+    const put = () => {
+        const v = literal([l(), c(), h(), a()]);
+        setText(v);
+        save(v);
+    };
+    const panel = el("div", { class: "cpanel" }, el("div", { class: "chead" }, el("button", {
+        class: "cswatch",
+        type: "button",
+        title: "click to keep the panel open",
+        style: () => swatchStyle([l(), c(), h(), a()]),
+        onClick: toggle,
+    }), el("span", { class: "clit" }, txt(() => text()))), el("div", { class: "cbody" }, crowRow("L", 1.0, 0.005, () => l(), setL, () => lightnessRamp([l(), c(), h(), a()]), put), crowRow("C", 0.4, 0.005, () => c(), setC, () => chromaRamp([l(), c(), h(), a()]), put), crowRow("H", 360.0, 1.0, () => h(), setH, () => hueRamp([l(), c(), h(), a()]), put), crowRow("A", 1.0, 0.01, () => a(), setA, () => alphaRamp([l(), c(), h(), a()]), put)));
+    return {
+        el: el("div", { class: () => "cfield" + (pinned() ? " pin" : "") }, panel),
+        toggle,
+    };
+}
 function normalizeRows(answer) {
     const raw = Array.isArray(answer?.settings) ? answer.settings : [];
     return raw.map((r) => ({
@@ -379,6 +408,62 @@ function groupRows(rows) {
         }
         list.push(r);
     }
+    return out;
+}
+// Related keys share a line: the settings page is a reading surface, not one control per paragraph.
+// Each inner array is one visual row; keys the server sends that are not named here fall back to
+// their own row in file order, so adding a config key never makes it disappear from the page.
+const LINE_LAYOUT = {
+    strip: [
+        ["stripWidth", "stripInset"],
+        ["stripClearance", "stripLength"],
+        ["stripCorner", "stripGradient"],
+        ["stripActive"],
+    ],
+    status: [
+        ["statusFont", "statusHeight"],
+        ["statusFg", "statusBg"],
+        ["insertFg", "insertBg"],
+        ["statusBlur", "statusActions"],
+    ],
+    hint: [
+        ["hintFg", "hintBg"],
+        ["hintBorderColor", "hintBorderWidth"],
+        ["hintBlur", "hintFontSize"],
+        ["hintChars", "hintHand"],
+        ["hintOpacity", "hintTextUpper"],
+    ],
+    console: [
+        ["consoleBg", "consoleFg"],
+        ["consolePanel", "consoleChip"],
+        ["consoleLine", "consoleMuted"],
+    ],
+    scroll: [["scrollStepLines", "pageOverlapPercent"], ["pageBreakColor"]],
+    command: [["cmdBg", "cmdFg"], ["cmdOpacity", "cmdScrollbar"]],
+    find: [["findBg", "findFg"], ["findOpacity"]],
+    progress: [["progressHeight"], ["progressColors"]],
+    sequence: [["seqTimeout"]],
+    title: [["thumbnails"], ["thumbWidth", "thumbQuality"], ["indent", "consoleRowTagPath"]],
+    actions: [["consoleTagPath"]],
+    browser: [["browserSearch"]],
+};
+function layoutRows(group, rows) {
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    const out = [];
+    const used = new Set();
+    for (const line of LINE_LAYOUT[group] ?? []) {
+        const cells = line
+            .map((key) => byKey.get(key))
+            .filter((r) => r !== undefined);
+        if (!cells.length)
+            continue;
+        out.push(cells);
+        for (const cell of cells)
+            used.add(cell.key);
+    }
+    for (const row of rows)
+        if (!used.has(row.key))
+            out.push([row]);
     return out;
 }
 export function mount(scope) {
@@ -429,32 +514,29 @@ export function mount(scope) {
     function rowView(row) {
         const raw = rawValue(row.value);
         const control = row.control || "";
-        const swap = control !== "color" && control !== "slider";
+        const swap = control !== "color" && control !== "colors" && control !== "slider";
         const [pin, setPin] = createSignal(false);
         const [typing, setTyping] = createSignal(false);
         const togglePin = () => setPin(!pin());
+        let toggleColor = null;
         const save = (value) => post("/setting_set", { key: row.key, value });
         let body;
         if (control === "color") {
-            const start = parseColor(raw) ?? [0.6, 0, 0, 1];
-            const [l, setL] = createSignal(start[0]);
-            const [c, setC] = createSignal(start[1]);
-            const [h, setH] = createSignal(start[2]);
-            const [a, setA] = createSignal(start[3]);
-            const [text, setText] = createSignal(raw);
-            const put = () => {
-                const v = literal([l(), c(), h(), a()]);
-                setText(v);
-                save(v);
-            };
-            const panel = el("div", { class: "cpanel" }, el("div", { class: "chead" }, el("button", {
-                class: "cswatch",
-                type: "button",
-                title: "click to keep the panel open",
-                style: () => swatchStyle([l(), c(), h(), a()]),
-                onClick: togglePin,
-            }), el("span", { class: "clit" }, txt(() => text()))), el("div", { class: "cbody" }, crowRow("L", 1.0, 0.005, () => l(), setL, () => lightnessRamp([l(), c(), h(), a()]), put), crowRow("C", 0.4, 0.005, () => c(), setC, () => chromaRamp([l(), c(), h(), a()]), put), crowRow("H", 360.0, 1.0, () => h(), setH, () => hueRamp([l(), c(), h(), a()]), put), crowRow("A", 1.0, 0.01, () => a(), setA, () => alphaRamp([l(), c(), h(), a()]), put)));
-            body = el("div", { class: "cfield" }, panel);
+            const field = colorField(raw, save);
+            toggleColor = field.toggle;
+            body = field.el;
+        }
+        else if (control === "colors") {
+            const parts = raw
+                .split(",")
+                .map((part) => part.trim())
+                .filter(Boolean);
+            const colors = parts.length ? parts : ["", ""];
+            const fields = colors.map((part, i) => colorField(part, (value) => {
+                colors[i] = value;
+                save(colors.join(", "));
+            }));
+            body = el("div", { class: "set-slot colors" }, fields.map((field) => field.el));
         }
         else if (control === "slider") {
             const min = row.min ?? 0;
@@ -564,6 +646,8 @@ export function mount(scope) {
         return el("div", {
             class: () => {
                 let cls = "set-row";
+                if (control === "colors")
+                    cls += " colors";
                 if (swap)
                     cls += " swap";
                 if (pin())
@@ -575,9 +659,12 @@ export function mount(scope) {
             "data-key": row.key,
         }, el("div", { class: "set-main" }, el("span", {
             class: "set-name",
-            title: "click to keep the editor open",
-            onClick: togglePin,
+            title: control === "colors" ? "" : "click to keep the editor open",
+            onClick: control === "colors" ? undefined : (toggleColor ?? togglePin),
         }, row.label || row.name), body), help ? el("div", { class: "set-help" }, help) : null);
+    }
+    function lineView(rows) {
+        return el("div", { class: "set-line" + (rows.length === 1 ? " one" : "") }, rows.map(rowView));
     }
     function sectionView(group, rs) {
         const title = rs[0]?.groupLabel || group;
@@ -586,7 +673,7 @@ export function mount(scope) {
             class: "set-reset",
             title: "Reset every setting in this section to its file default",
             onClick: () => post("/setting_reset", { group }),
-        }, "\u21ba")), intro ? el("div", { class: "set-help set-group-help" }, intro) : null, rs.map(rowView));
+        }, "\u21ba")), intro ? el("div", { class: "set-help set-group-help" }, intro) : null, layoutRows(group, rs).map(lineView));
     }
     const holder = el("span", { style: "display:contents" });
     const sections = createMemo(() => groupRows(rows()));

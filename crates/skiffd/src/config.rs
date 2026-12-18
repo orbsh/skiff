@@ -633,7 +633,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "progressColors",
-        "Comma-separated colour stops. The bar shows one flat colour at a time and moves from left to right.",
+        "Colour stops for the loading bar, shown side by side. The bar advances one flat colour at a time from left to right.",
     ),
     // Key sequences
     (
