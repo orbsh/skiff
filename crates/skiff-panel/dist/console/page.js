@@ -563,14 +563,13 @@ export function mount(scope) {
     const plainTagsOf = (p) => (p.tag_ids || []).map((id) => byId.get(id))
         .filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
     const readGlyph = (p) => p.pinned ? pinGlyph(true) : markGlyph(p.read);
-    // Tree node toggle: an isosceles right triangle, right angle at the pointing tip — pointing right
-    // when closed, down when open. Both are rotations of the same 5×10 shape, centered at (8, 9.5)
-    // in their own 16×19 box; the open apex sits on x=8, the guide line's x. No stem in the icon —
-    // the vertical guide is a separate `.guide` line.
+    // Tree node toggle: the original triangle shape — pointing down when open, right when closed,
+    // both centred at (8, 9.5) in their own 16×19 box; the open apex sits on x=8, the guide line's x.
+    // No stem in the icon — the vertical guide is a separate `.guide` line.
     const twGlyph = (open) => svg("svg", {
         width: "16", height: "19", viewBox: "0 0 16 19", "aria-hidden": "true", fill: "currentColor",
     }, [
-        svg("path", { d: open ? "M3 7h10L8 12z" : "M5.5 4.5v10l5-5z" }),
+        svg("path", { d: open ? "M5 6.5h6L8 12.5z" : "M5 6.5 11 9.5 5 12.5z" }),
     ]);
     const renderRow = (nd) => {
         const p = nd.p;
