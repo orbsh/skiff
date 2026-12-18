@@ -3,9 +3,10 @@
 // The search itself lives here rather than in `CefBrowserHost::Find`: CEF finds text inside the
 // chrome skiff injects into the page (the bottom status bar is the reported case), with no way to
 // exclude a subtree. Walking the page's own text nodes lets us skip every skiff-injected root,
-// highlight through the CSS Custom Highlight API (no DOM mutation) and keep `n`/`p`/Enter/Esc
-// under our control: n/p move the current match, Enter selects the current match and closes the
-// bar, Esc closes it and restores the selection and scroll positions from before the search.
+// highlight through the CSS Custom Highlight API (no DOM mutation) and keep every key under our
+// control. Search mode types normally (n/p are input characters); Enter enters selection mode,
+// where n/p move the native selection between matches and Enter accepts/closes; Esc closes and
+// restores the selection and scroll positions from before the search.
 (() => {
   if (window.__skiff_find) return
 
@@ -19,6 +20,7 @@
   border: 1px solid oklch(1 0 0 / 0.25); border-radius: 4px;
   background: oklch(1 0 0 / 0.08); color: inherit; font: inherit; outline: none; }
 .skiff-find input:focus { border-color: #ffd479; }
+.skiff-find[data-mode="select"] input { opacity: 0.65; border-color: transparent; cursor: default; }
 .skiff-find .fi-cnt { min-width: 5ch; text-align: center; opacity: 0.75;
   font-variant-numeric: tabular-nums; }
 .skiff-find .fi-btn { all: unset; cursor: pointer; padding: 0 4px; opacity: 0.65; }
@@ -53,6 +55,8 @@
   let text = ''
   let ranges = []
   let active = 0
+  let selectMode = false
+  let selGuard = null
   let onKey = null
   let saved = null
 
@@ -170,12 +174,77 @@
     scrollToActive()
   }
 
+  // Some pages (WeChat sets it on the whole page) inherit `user-select: none`, which lets a Range
+  // be added but leaves `selection.toString()` empty and paints nothing. The active match's own
+  // parent gets a temporary inline `user-select: text` while it is selected, then the previous
+  // inline value comes back when the selection moves on. On accept it stays, so the selected text
+  // is still really selected/copyable after the bar closes.
+  function clearSelGuard() {
+    if (!selGuard) return
+    const { el, us, usImp, wus, wusImp } = selGuard
+    if (us) el.style.setProperty('user-select', us, usImp)
+    else el.style.removeProperty('user-select')
+    if (wus) el.style.setProperty('-webkit-user-select', wus, wusImp)
+    else el.style.removeProperty('-webkit-user-select')
+    selGuard = null
+  }
+
+  function protectRange(range) {
+    clearSelGuard()
+    const node = range.startContainer
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+    if (!el) return
+    const cs = getComputedStyle(el)
+    if (cs.userSelect !== 'none' && cs.webkitUserSelect !== 'none') return
+    selGuard = {
+      el,
+      us: el.style.getPropertyValue('user-select'),
+      usImp: el.style.getPropertyPriority('user-select'),
+      wus: el.style.getPropertyValue('-webkit-user-select'),
+      wusImp: el.style.getPropertyPriority('-webkit-user-select'),
+    }
+    el.style.setProperty('user-select', 'text', 'important')
+    el.style.setProperty('-webkit-user-select', 'text', 'important')
+  }
+
+  function updateSelection() {
+    const range = ranges[active]
+    if (!range) return
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    protectRange(range)
+    try { sel.addRange(range.cloneRange()) } catch (e) { /* match left the document */ }
+  }
+
+  function enterSelectMode() {
+    if (!ranges.length || selectMode) return
+    selectMode = true
+    if (bar) bar.dataset.mode = 'select'
+    if (input) {
+      input.readOnly = true
+      input.blur()
+    }
+    paint()
+    updateSelection()
+  }
+
+  function exitSelectMode() {
+    selectMode = false
+    if (bar) bar.dataset.mode = 'search'
+    if (input) input.readOnly = false
+    const sel = window.getSelection()
+    if (sel) sel.removeAllRanges()
+    clearSelGuard()
+  }
+
   function step(delta) {
     if (!ranges.length) return
     active = (active + delta + ranges.length) % ranges.length
     paint()
     scrollToActive()
-    if (input) input.focus({ preventScroll: true })
+    if (selectMode) updateSelection()
+    else if (input) input.focus({ preventScroll: true })
   }
 
   function saveSelection() {
@@ -234,33 +303,32 @@
     text = ''
     ranges = []
     active = 0
+    selectMode = false
   }
 
   function cancel() {
     const snap = saved
     saved = null
+    clearSelGuard()
     teardown()
     if (snap) restoreSnapshot(snap)
   }
 
   function accept() {
     if (!ranges.length) return
-    const range = ranges[active]
-    const sel = window.getSelection()
-    if (sel) {
-      sel.removeAllRanges()
-      sel.addRange(range.cloneRange())
-    }
+    if (selectMode) updateSelection()
     saved = null
     teardown()
   }
 
   function show() {
     if (bar && !bar.isConnected) {
+      clearSelGuard()
       teardown()
       saved = null
     }
     if (bar) {
+      if (selectMode) exitSelectMode()
       input.focus()
       input.select()
       return
@@ -270,6 +338,7 @@
     bar = document.createElement('div')
     bar.id = 'skiff-find'
     bar.className = 'skiff-find'
+    bar.dataset.mode = 'search'
 
     const prev = document.createElement('button')
     prev.className = 'fi-btn'
@@ -305,6 +374,7 @@
     closeBtn.addEventListener('click', cancel)
 
     input.addEventListener('input', () => {
+      if (selectMode) return
       text = input.value
       refresh(true)
     })
@@ -313,14 +383,15 @@
       event.stopPropagation()
       if (event.key === 'Enter') {
         event.preventDefault()
-        accept()
+        if (selectMode) accept()
+        else enterSelectMode()
       } else if (event.key === 'Escape') {
         event.preventDefault()
         cancel()
-      } else if (event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      } else if (selectMode && event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault()
         step(1)
-      } else if (event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      } else if (selectMode && event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault()
         step(-1)
       }
@@ -337,15 +408,27 @@
         return
       }
       if (event.target === input) return
-      if (event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (selectMode) {
+        if (event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault()
+          step(1)
+        } else if (event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault()
+          step(-1)
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          accept()
+        } else if (event.key === '/') {
+          event.preventDefault()
+          exitSelectMode()
+          input.focus()
+          input.select()
+        }
+        return
+      }
+      if (event.key === 'Enter') {
         event.preventDefault()
-        step(1)
-      } else if (event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault()
-        step(-1)
-      } else if (event.key === 'Enter') {
-        event.preventDefault()
-        accept()
+        enterSelectMode()
       } else if (event.key === '/') {
         event.preventDefault()
         input.focus()

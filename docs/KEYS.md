@@ -80,7 +80,7 @@ instead of replacing the page; reload and `#fragment` jumps stay in place.
 | `f` | `reload` | reload (an error page with a remembered failed url retries that url) |
 | `m` | `exportMd` | export the page as markdown (ADR-0008) |
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
-| `/` | `find` | find text in the page (skiff's injected status bar is skipped); `n`/`p` next/previous match, Enter selects the current match and closes the bar, Esc closes it and restores the initial selection and scroll position |
+| `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position |
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |
