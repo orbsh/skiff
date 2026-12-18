@@ -563,16 +563,15 @@ export function mount(scope) {
     const plainTagsOf = (p) => (p.tag_ids || []).map((id) => byId.get(id))
         .filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
     const readGlyph = (p) => p.pinned ? pinGlyph(true) : markGlyph(p.read);
-    // Tree node toggle: a square with a minus when open and a plus when closed, plus a thin stem
-    // hanging below the open box (the branch continuing into the children). Drawn in its own 16×19
-    // box; the row's line-height is 19px so the box stays centered without CSS sizing or offsets.
+    // Tree node toggle: a filled triangle pointing down when open and right when closed, with a thin
+    // stem hanging from the open arrow down the row (the branch continuing into the children). Both
+    // triangles are centred on x=8, the same x as the guide line below. Drawn in its own 16×19 box;
+    // the row's line-height is 19px so it stays centered without CSS sizing or offsets.
     const twGlyph = (open) => svg("svg", {
-        width: "16", height: "19", viewBox: "0 0 16 19", "aria-hidden": "true",
-        fill: "none", stroke: "currentColor", "stroke-width": "1",
+        width: "16", height: "19", viewBox: "0 0 16 19", "aria-hidden": "true", fill: "currentColor",
     }, [
-        svg("rect", { x: "3.5", y: "5", width: "9", height: "9" }),
-        svg("path", { d: open ? "M5.6 9.5h4.8" : "M5.6 9.5h4.8M8 7.1v4.8" }),
-        ...(open ? [svg("line", { x1: "8", y1: "14", x2: "8", y2: "19", "stroke-width": "0.8" })] : []),
+        svg("path", { d: open ? "M5 6.5h6L8 12.5z" : "M5 6.5 11 9.5 5 12.5z" }),
+        ...(open ? [svg("line", { x1: "8", y1: "12.5", x2: "8", y2: "19", stroke: "currentColor", "stroke-width": "0.8" })] : []),
     ]);
     const renderRow = (nd) => {
         const p = nd.p;
