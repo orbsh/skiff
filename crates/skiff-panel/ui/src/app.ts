@@ -16,10 +16,17 @@ import * as about from "./about.js";
 
 const BANDS = ["page", "tag", "hook", "adblock", "event", "extractor", "setting", "keys", "about"];
 
-// Zebra tones: the console's chip alternates light/dark per surface instead of giving each surface
-// its own colour -- at rail width the hue differences do not read, the alternation does.
-const ZEBRA = ["#8a919b", "#3a3a3a"];
-const sectionList = () => BANDS.map((name, i) => ({ name, colour: ZEBRA[i % 2] }));
+// The console chip alternates the console's page background and card/popover background per
+// surface instead of giving each surface its own colour. The theme owns both colours; the shipped
+// defaults stand in only when the config read failed.
+const DEFAULT_ZEBRA = ["oklch(0.956 0.055 96.2)", "oklch(0.922 0.055 92.5)"];
+const sectionList = () => {
+  const cfg = configNow();
+  const bg = typeof cfg.consoleBg === "string" && cfg.consoleBg ? cfg.consoleBg : DEFAULT_ZEBRA[0];
+  const panel = typeof cfg.consolePanel === "string" && cfg.consolePanel ? cfg.consolePanel : DEFAULT_ZEBRA[1];
+  const tones = [bg, panel];
+  return BANDS.map((name, i) => ({ name, colour: tones[i % 2] }));
+};
 
 const MODULES: Record<string, { mount: (scope: Scope) => View }> = {
   page, tag, hook, adblock, event, extractor, setting, keys, about,
@@ -32,9 +39,6 @@ async function main() {
   document.body.appendChild(panel);
 
   const rootScope = makeScope();
-  rootScope.onConfig((patch) => {
-    if (patch.indent != null) panel.style.setProperty("--indent", `${Number(patch.indent) || 1.4}em`);
-  });
 
   let currentName = "page";
   let currentView: View | null = null;
@@ -50,6 +54,11 @@ async function main() {
     }
     void request("/sections", { sections, view: name }).catch(() => {});
   };
+
+  rootScope.onConfig((patch) => {
+    if (patch.indent != null) panel.style.setProperty("--indent", `${Number(patch.indent) || 1.4}em`);
+    if (patch.consoleBg !== undefined || patch.consolePanel !== undefined) publish(currentName);
+  });
 
   const show = (name: string) => {
     const mod = MODULES[name];
