@@ -78,6 +78,9 @@ pub const MARKDOWN: &str = include_str!("markdown.js");
 /// The page's half of `b`: ask `/fill_password` and type the answer into the login form.
 pub const PASSWORDFILL: &str = include_str!("passwordfill.js");
 
+/// The page's `/` find bar (the search itself runs in the browser via `CefBrowserHost::Find`).
+pub const FIND: &str = include_str!("find.js");
+
 /// Whether the focused element takes text. Reported, never asked: a pre-key event cannot wait for a
 /// renderer, so the answer has to have arrived before the key does.
 pub const EDITABLE: &str = include_str!("editable.js");
@@ -301,6 +304,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/active_pages" => Some(crate::app::active_pages()),
         // Which store row this pane is showing; the page's status bar reads itself by this id.
         "/page_self" => Some(crate::app::page_self(browser)),
+        "/find" => Some(crate::app::find_command(browser, &value)),
+        "/find_stop" => Some(crate::app::find_stop(browser)),
         // The rows a write burst moved, pushed down the window lease by the daemon.
         "/delta" => {
             let delta = value.get("delta")?.clone();
@@ -531,6 +536,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&markdown), None, 0);
             let passwordfill = CefString::from(PASSWORDFILL);
             frame.execute_java_script(Some(&passwordfill), None, 0);
+            let find = CefString::from(FIND);
+            frame.execute_java_script(Some(&find), None, 0);
             // `__skiff_resolve` is the page's own function (index.html); if it is missing the answer is
             // simply dropped, which is what a page that opted out deserves.
         }

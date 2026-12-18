@@ -47,6 +47,7 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "reload", group: "Page", label: "reload", help: "reload the page", keys: &["f"] },
     Binding { action: "exportMd", group: "Page", label: "export markdown", help: "save the page as markdown", keys: &["m"] },
     Binding { action: "fillPassword", group: "Page", label: "fill password", help: "ask the extension host for this site's credentials and fill the login form", keys: &["b"] },
+    Binding { action: "find", group: "Page", label: "find in page", help: "find text in the page (the browser's own find engine)", keys: &["/"] },
     Binding { action: "yank", group: "Page", label: "copy url / title", help: "yy copies the url, yt copies the title", keys: &["y"] },
     Binding { action: "close", group: "Page", label: "close page", help: "close the current tab (marks read)", keys: &["z"] },
     Binding { action: "closeUnread", group: "Page", label: "close page, mark unread, back to index", help: "close the current tab, mark it unread, and return to the index", keys: &["Z"] },
