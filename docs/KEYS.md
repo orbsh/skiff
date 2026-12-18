@@ -120,9 +120,11 @@ viewport wide, at most a third tall); the list scrolls inside the panel.
 
 `y` opens a one-key sequence: the status bar shows a small menu (`y y` copy url, `y t` copy title)
 and waits `sequence { timeout }` (default 1200 ms). Esc cancels; any other key is passed through as
-if the sequence never started. Copy uses `navigator.clipboard.writeText` with a hidden-textarea +
-`execCommand('copy')` fallback; success or failure is shown in the status bar (`copied url: …` /
-`copy failed`).
+if the sequence never started. Copy goes through the browser process and the desktop seam's native
+clipboard (`wl-copy`/`xclip`/`xsel` on Linux, `clip.exe` on Windows), so it does not need the page's
+activation or a CSP-friendly page script; success or failure is shown in the status bar (`copied url: …` /
+`copy failed`). The page-side hidden-textarea + `execCommand('copy')` path is only the fallback when
+no native backend answers.
 
 `?` shows the overlay from `/keymap`: every binding with its effective keys, label, help and group,
 in the declared group order (Modes, Tabs, Move, Page). Esc or `?` closes it and reports

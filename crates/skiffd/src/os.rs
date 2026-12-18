@@ -72,6 +72,13 @@ pub trait Os: Send {
     /// on Linux, console close elsewhere. Boxed because a trait with an `async
     /// fn` is not usable as `dyn Os`.
     fn shutdown_signal(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+    /// Write `text` to the system clipboard. The browser process's `yy`/`yt` use this instead of
+    /// a page-side copy: the keypress never grants the page a user activation, and strict-CSP
+    /// pages may refuse injected copy scripts.
+    fn set_clipboard(&self, _text: &str) -> Result<(), String> {
+        Err(unsupported("clipboard"))
+    }
 }
 
 #[cfg(target_os = "linux")]

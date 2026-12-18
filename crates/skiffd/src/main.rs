@@ -469,6 +469,10 @@ impl skiff_window::Desktop for WmDesktop {
             skiff_window::trace(&format!("raise {title:?}: {e}"));
         }
     }
+
+    fn clipboard(&self, text: &str) -> Result<(), String> {
+        skiffd::os::platform().set_clipboard(text)
+    }
 }
 
 /// The CEF profile of the one browser process.

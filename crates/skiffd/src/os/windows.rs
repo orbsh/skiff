@@ -96,6 +96,29 @@ impl Os for WindowsOs {
         "chrome.exe"
     }
 
+    /// `clip.exe` is the one text clipboard writer every Windows install carries; it reads the text
+    /// from stdin. (Win32 `OpenClipboard` + `SetClipboardData(CF_UNICODETEXT)` is the path to take
+    /// when the Windows port owns FFI bindings: `clip.exe` goes through the console code page and
+    /// can mangle non-ASCII.)
+    fn set_clipboard(&self, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut child = std::process::Command::new("clip")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("clip: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("clip stdin: {e}"))?;
+        }
+        let status = child.wait().map_err(|e| format!("clip wait: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("clip exited with {status}"))
+        }
+    }
+
     fn shutdown_signal(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async {
             let _ = tokio::signal::ctrl_c().await;

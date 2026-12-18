@@ -381,12 +381,24 @@ pub trait Registry: Send + Sync {
     fn unregister(&self, id: &str) -> bool;
 }
 
-/// The compositor's half of raising a window: CEF's own `activate`/`bring_to_top` covers X11, macOS
-/// and Windows, but a Wayland compositor has no global activation and needs its own call (niri's
-/// `focus-window`). The browser process asks this seam after CEF, with the window's title and pid;
-/// the daemon installs an implementation, and a build without one is a no-op.
+/// What the desktop provides beside the window: raising one, and the clipboard.
+///
+/// CEF's own `activate`/`bring_to_top` covers X11, macOS and Windows, but a Wayland compositor has
+/// no global activation and needs its own call (niri's `focus-window`); the browser process asks
+/// this seam after CEF, with the window's title and pid. The daemon installs an implementation, and
+/// a build without one is a no-op for raising.
+///
+/// The clipboard is here for the same reason — it is an OS service, not a page capability. A page
+/// has no reliable way to write it from a browser-process keypress: `navigator.clipboard` wants an
+/// activation the keypress never grants, `execCommand('copy')` refuses unfocused or hidden
+/// documents, and a strict-CSP page may refuse the injected script altogether.
 pub trait Desktop: Send + Sync {
     fn raise(&self, title: &str, pid: u32);
+    /// Write `text` to the system clipboard. `Err` means no text was written; the caller may fall
+    /// back to the page-side copy path.
+    fn clipboard(&self, _text: &str) -> Result<(), String> {
+        Err("no clipboard backend".to_string())
+    }
 }
 
 /// Whether this build carries the window layer at all. `skiffd` builds without CEF (store, config and

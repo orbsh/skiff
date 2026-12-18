@@ -2040,17 +2040,57 @@ fn waiting_yank(key: u8) -> Option<Yank> {
 
 /// Write the page's address (or its title) to the clipboard.
 ///
-/// `navigator.clipboard` needs an activation in the document that asks, and the key was handled in the
-/// browser process — this renderer never saw it, so it has none to spend. The textarea and `execCommand`
-/// pair is the path that works without one, which is why it is the only path here.
+/// The clipboard is an OS service, so the browser process asks the `Desktop` seam (`skiffd::os`):
+/// `wl-copy`/`xclip`/`xsel` on Linux, `clip.exe` on Windows. A page-side copy cannot carry this:
+/// `navigator.clipboard` needs an activation in the renderer that never saw the key, `execCommand`
+/// refuses unfocused or hidden documents, and a strict-CSP page may refuse the injected script.
+/// The page-side textarea+`execCommand` path stays as the fallback when no backend answers.
 fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
-    let value = match what {
-        Yank::Url => "location.href",
-        Yank::Title => "document.title",
-    };
+    let Some(browser) = browser else { return false };
     let label = match what {
         Yank::Url => "url",
         Yank::Title => "title",
+    };
+    let url = browser
+        .main_frame()
+        .map(|frame| crate::ipc::userfree_to_string(&frame.url()));
+    let text = match what {
+        Yank::Url => url.clone().unwrap_or_default(),
+        Yank::Title => {
+            let title = strip_of(&*browser)
+                .and_then(|strip| {
+                    let index = strip.index_of(&*browser)?;
+                    let tabs = strip.tabs.borrow();
+                    tabs.get(index).map(|tab| tab.pane.title.borrow().clone())
+                })
+                .unwrap_or_default();
+            if title.is_empty() {
+                url.unwrap_or_default()
+            } else {
+                title
+            }
+        }
+    };
+    if text.is_empty() {
+        return false;
+    }
+    if let Some(desktop) = DESKTOP.get() {
+        match desktop.clipboard(&text) {
+            Ok(()) => {
+                let message = serde_json::to_string(&format!("copied {label}: {text}"))
+                    .unwrap_or_else(|_| "\"copied\"".to_string());
+                let code = format!(
+                    "window.__skiff_message && window.__skiff_message({message})"
+                );
+                call(Some(browser), &code);
+                return true;
+            }
+            Err(e) => crate::trace(&format!("clipboard: {e}")),
+        }
+    }
+    let value = match what {
+        Yank::Url => "location.href",
+        Yank::Title => "document.title",
     };
     let code = format!(
         "(() => {{ const el = document.createElement('textarea'); el.value = {value}; \
@@ -2058,7 +2098,7 @@ el.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; \
 document.body.appendChild(el); el.select(); document.execCommand('copy'); el.remove(); \
 window.__skiff_message && window.__skiff_message('copied {label}: ' + {value}) }})()"
     );
-    call(browser, &code)
+    call(Some(browser), &code)
 }
 
 /// `z`: close the tab you are looking at — not the window you are looking at it in.

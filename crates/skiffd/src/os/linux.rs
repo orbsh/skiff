@@ -150,6 +150,57 @@ impl Os for Linux {
         "chromium"
     }
 
+    /// `wl-copy` on Wayland, else `xclip`/`xsel` under X11. The helpers fork and serve the selection
+    /// themselves; each accepts the text on stdin and exits once the selection is owned.
+    fn set_clipboard(&self, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut tries: Vec<(&str, &[&str])> = Vec::new();
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            tries.push(("wl-copy", &[]));
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            tries.push(("xclip", &["-selection", "clipboard"]));
+            tries.push(("xsel", &["--clipboard", "--input"]));
+        }
+        if tries.is_empty() {
+            tries.push(("wl-copy", &[]));
+        }
+        let mut errors = Vec::new();
+        for (program, args) in tries {
+            // stdout/stderr are null and only the direct child is waited on: `wl-copy` forks a
+            // long-lived server for the selection, and inheriting a pipe here would hang
+            // `wait_with_output` until some later copy replaces the selection.
+            let child = Command::new(program)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let mut child = match child {
+                Ok(child) => child,
+                Err(e) => {
+                    errors.push(format!("{program}: {e}"));
+                    continue;
+                }
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(e) = stdin.write_all(text.as_bytes()) {
+                    let _ = child.kill();
+                    errors.push(format!("{program} stdin: {e}"));
+                    continue;
+                }
+            }
+            match child.wait() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => errors.push(format!("{program}: exited with {status}")),
+                Err(e) => errors.push(format!("{program}: {e}")),
+            }
+        }
+        Err(format!("clipboard: {}", errors.join("; ")))
+    }
+
     /// SIGTERM is what systemd sends; a terminal Ctrl-C arrives as SIGINT,
     /// so both are waited for (whichever comes first ends the daemon).
     fn shutdown_signal(

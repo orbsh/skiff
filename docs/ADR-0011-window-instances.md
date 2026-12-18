@@ -93,6 +93,14 @@ and focusing one. The launcher and the raise seam share the instance-title ident
 close/activation events remain CEF callbacks (passive); nothing in the tab, key, store, console or
 session paths calls the WM.
 
+The same `Desktop` seam carries the other OS service the browser process needs: the **clipboard**.
+`yy`/`yt` read the address or title in the browser process (the pane's frame url and title) and write
+it through `skiffd::os::set_clipboard` (`wl-copy`, fallback `xclip`/`xsel` on Linux; `clip.exe` on
+Windows). A page-side write cannot be trusted from a browser-process keypress: `navigator.clipboard`
+needs a renderer activation the page never got, `execCommand('copy')` refuses unfocused or hidden
+documents, and a strict-CSP page may refuse the injected script. The old textarea + `execCommand`
+path remains only as the fallback when no backend answers.
+
 ## Consequences
 
 - Keymap: `hintWindow` (`Alt+s`) and `hintSwarmBg` (`Alt+Shift+o`, `Alt+Shift+w`) are deleted;
