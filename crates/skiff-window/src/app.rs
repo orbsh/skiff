@@ -1001,8 +1001,8 @@ wrap_keyboard_handler! {
             let shift = event.modifiers & SHIFT_DOWN != 0;
             let ctrl = event.modifiers & CONTROL_DOWN != 0;
             // Ctrl and Meta stay the page's (and the compositor's) except for Ctrl+i, which opens
-            // or closes this tab's DevTools; Alt is ours because the strip needs keys no page can
-            // claim.
+            // this tab's DevTools in inspect mode, or focuses its already-open DevTools window; Alt
+            // is ours because the strip needs keys no page can claim.
             if event.modifiers & !(ALT_DOWN | SHIFT_DOWN | CONTROL_DOWN) != 0 {
                 return 0;
             }
@@ -1420,6 +1420,65 @@ const FILL_PASSWORD_CALL: &str = "window.__skiff_fill_password && window.__skiff
 /// overlay says it closed (`/session_done`), so the keys it shows cannot scroll the page under it.
 const HELP_CALL: &str = "window.__skiff_help && window.__skiff_help()";
 
+/// The DevTools frontend's own inspect-element command: open the Elements panel (if some other panel
+/// was showing) and press its picker button. CEF's devtools bundle is English, and the button's
+/// accessible name is stable (`elements.toggle-element-search`); pressing it (mouse down/up + click)
+/// turns on the same picker state as Ctrl+Shift+C. Retries until the toolbar has rendered.
+const DEVTOOLS_INSPECT: &str = r#"
+(() => {
+  let tries = 0;
+  let openedElements = false;
+  const press = (b) => {
+    b.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0}));
+    b.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true, button: 0}));
+    b.click();
+  };
+  const tick = () => {
+    tries++;
+    const btn = document.querySelector('[aria-label="Select an element in the page to inspect it"]');
+    if (btn) { press(btn); return; }
+    if (!openedElements && tries > 10) {
+      openedElements = true;
+      const tab = Array.from(document.querySelectorAll('[role="tab"]'))
+        .find((t) => /Elements/i.test(t.textContent || ''));
+      if (tab) press(tab);
+    }
+    if (tries < 200) setTimeout(tick, 50);
+  };
+  setTimeout(tick, 50);
+})()
+"#;
+
+wrap_load_handler! {
+    struct DevToolsLoad;
+
+    impl LoadHandler {
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            let Some(frame) = frame else { return };
+            if frame.is_main() != 1 {
+                return;
+            }
+            let code = CefString::from(DEVTOOLS_INSPECT);
+            frame.execute_java_script(Some(&code), None, 0);
+        }
+    }
+}
+
+wrap_client! {
+    struct DevToolsClient;
+
+    impl Client {
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(DevToolsLoad::new())
+        }
+    }
+}
+
 fn devtools(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else {
         return false;
@@ -1427,11 +1486,16 @@ fn devtools(browser: Option<&mut Browser>) -> bool {
     let Some(host) = browser.host() else {
         return false;
     };
+    // CEF keeps the association per source browser: when it is already open this call focuses that
+    // browser's own DevTools window (window_info/client/settings ignored) rather than making another
+    // one, so several windows with their own DevTools never cross-focus.
     if host.has_dev_tools() != 0 {
-        host.close_dev_tools();
-    } else {
-        // No window_info: CEF opens DevTools in its default manner (docked to this browser).
         host.show_dev_tools(None, None, None, None);
+    } else {
+        // The DevTools browser is its own window; its client only injects the element-picker
+        // command once the frontend is loaded.
+        let mut client = DevToolsClient::new();
+        host.show_dev_tools(None, Some(&mut client), None, None);
     }
     true
 }

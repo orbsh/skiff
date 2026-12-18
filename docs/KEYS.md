@@ -83,7 +83,7 @@ instead of replacing the page; reload and `#fragment` jumps stay in place.
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |
-| `Ctrl+i` | — | toggle this tab's DevTools (fixed browser shortcut, not remapped by `keys { }`) |
+| `Ctrl+i` | — | open this tab's DevTools in element-inspect mode (picker on); if its DevTools window is already open, focus that window instead. CEF associates DevTools per browser, so each tab/window's window is raised independently; fixed browser shortcut, not remapped by `keys { }` |
 
 The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
 (`e`/`E`, `d`/`D`, with `Space` as page-down's second spelling). The arithmetic is the page's
