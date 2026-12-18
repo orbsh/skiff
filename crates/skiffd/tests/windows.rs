@@ -108,11 +108,15 @@ impl Window {
     /// Report what this window holds, and wait for the daemon to take the report: a report that was
     /// not applied would make the routing assertions below meaningless.
     fn report(&mut self, pages: &[(u64, &str)], console: bool) {
+        self.report_as(pages, console, 0);
+    }
+
+    fn report_as(&mut self, pages: &[(u64, &str)], console: bool, instance: u32) {
         let rows: Vec<Value> = pages
             .iter()
             .map(|(page_id, target)| json!({"page_id": page_id, "target_id": target}))
             .collect();
-        self.send(json!({"verb": "/window_pages", "console": console, "pages": rows}));
+        self.send(json!({"verb": "/window_pages", "console": console, "pages": rows, "instance": instance}));
         // The daemon pushes `/windows_changed` to console windows before answering the report; read
         // past that push to the reply.
         loop {
@@ -405,6 +409,49 @@ fn a_live_row_a_window_holds_is_focused_not_reopened() {
     assert_eq!(answer["target_id"], json!("w9"));
     let frame = window.frame();
     assert_eq!(frame["verb"], json!("/focus_page"));
+}
+
+#[test]
+fn window_instances_are_reported_and_pushed_to_consoles() {
+    let daemon = Daemon::start();
+    let mut main = Window::register(&daemon, 1);
+    main.report_as(&[], true, 0);
+    let page = filed(&daemon, "https://example.org/sidecar");
+
+    let mut sidecar = Window::register(&daemon, 1);
+    sidecar.report_as(&[(page, "w8")], false, 3);
+
+    // The inventory names the instance, so `/windows` says where each page lives.
+    let listed = daemon.call(json!({"verb": "/windows"}));
+    let rows = listed["windows"].as_array().expect("windows");
+    let side = rows
+        .iter()
+        .find(|w| w["id"] == json!(sidecar.id))
+        .expect("sidecar row");
+    assert_eq!(side["instance"], json!(3));
+    assert_eq!(side["pages"][0]["page_id"], json!(page));
+
+    // The console window is pushed the new inventory without polling (registration and report each
+    // push; wait for the one carrying the reported instance).
+    let frame = loop {
+        let frame = main.raw_frame();
+        if frame["verb"] == json!("/windows_changed")
+            && frame["windows"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|w| w["id"] == json!(sidecar.id) && w["instance"] == json!(3))
+            })
+        {
+            break frame;
+        }
+    };
+    let windows = frame["windows"].as_array().expect("windows");
+    assert!(
+        windows
+            .iter()
+            .any(|w| w["id"] == json!(sidecar.id) && w["instance"] == json!(3)),
+        "{frame}"
+    );
+    let _ = &mut sidecar;
 }
 
 #[test]

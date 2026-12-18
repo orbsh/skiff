@@ -424,8 +424,16 @@ impl Strip {
             view.set_visible(i32::from(i == index));
         }
         let console = tabs[index].url().starts_with(CONSOLE);
+        let page_title = tabs[index].pane.title.borrow().clone();
         drop(tabs);
         self.active.set(index);
+        // The window title names the visible tab's page (ADR-0011: instance + page). Switching tabs
+        // must update it even when the newly shown tab has no fresh title event coming, so the
+        // compositor-side identity the raise seam matches on stays true.
+        if let Some(window) = self.window.borrow().as_ref() {
+            let line = CefString::from(window_title(&page_title, self.instance.get()).as_str());
+            window.set_title(Some(&line));
+        }
         self.report_active();
         if let Some(browser) = self.tabs.borrow()[index].browser() {
             if console {
@@ -3168,11 +3176,23 @@ fn forget_held(page: u64) {
 /// One instance number may appear once: a duplicate (a closed main's record beside a promoted sidecar)
 /// gets the smallest free sidecar number, and the window that is currently main keeps 0.
 fn publish_held() {
+    let live: Vec<u64> = STRIPS.with(|strips| {
+        strips
+            .borrow()
+            .iter()
+            .map(|strip| strip.hold)
+            .collect()
+    });
     let windows: Vec<Value> = HELD.with(|held| {
         let mut held = held.borrow_mut();
+        // Live windows keep their instance numbers first; a closed window's record only takes a
+        // free one when it collides (the live strip is the truth for a number that is on screen).
+        let mut order: Vec<usize> = (0..held.len()).collect();
+        order.sort_by_key(|&i| u8::from(!live.contains(&held[i].hold)));
         let mut taken: Vec<u32> = Vec::new();
         let mut main_taken = false;
-        for i in 0..held.len() {
+        let mut assigned = vec![0u32; held.len()];
+        for &i in &order {
             let cur = held[i].instance;
             let inst = if cur == 0 {
                 if main_taken {
@@ -3186,12 +3206,20 @@ fn publish_held() {
             } else {
                 cur
             };
-            held[i].instance = inst;
+            assigned[i] = inst;
             if inst != 0 {
                 taken.push(inst);
             }
         }
-        held.iter()
+        let mut kept: Vec<HeldWindow> = Vec::with_capacity(held.len());
+        for (i, mut w) in held.drain(..).enumerate() {
+            if w.tabs.is_empty() {
+                continue;
+            }
+            w.instance = assigned[i];
+            kept.push(w);
+        }
+        kept.iter()
             .map(|w| {
                 json!({
                     "instance": w.instance,

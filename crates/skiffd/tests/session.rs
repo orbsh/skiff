@@ -200,3 +200,44 @@ fn a_hold_carries_only_what_a_restore_can_use() {
         "nothing in this hold is a page a reader went to"
     );
 }
+
+#[test]
+fn a_session_restores_windows_by_instance() {
+    let (_d, mut verbs) = verbs();
+    let (one, two) = open_two(&mut verbs);
+    let three = call(
+        &mut verbs,
+        json!({ "verb": "/page_open", "target_id": "w3", "url": "https://c.test/three" }),
+    );
+    let three = three.get("page_id").and_then(Value::as_u64).expect("three");
+    let held = call(
+        &mut verbs,
+        json!({
+            "verb": "/session_hold",
+            "windows": [
+                { "instance": 0, "console": true, "tabs": [
+                    { "id": one, "url": "https://a.test/one", "title": "One" },
+                    { "id": two, "url": "https://b.test/two", "title": "Two" },
+                ]},
+                { "instance": 2, "console": false, "tabs": [
+                    { "id": three, "url": "https://c.test/three", "title": "Three" },
+                ]},
+            ],
+        }),
+    );
+    assert_eq!(held.get("windows").and_then(Value::as_u64), Some(2), "{held}");
+    assert_eq!(held.get("held").and_then(Value::as_u64), Some(3), "{held}");
+
+    let answer = call(&mut verbs, json!({ "verb": "/session" }));
+    let windows = answer.get("windows").and_then(Value::as_array).expect("windows");
+    assert_eq!(windows.len(), 2, "{answer}");
+    assert_eq!(windows[0]["instance"], json!(0));
+    assert_eq!(windows[0]["console"], json!(true));
+    assert_eq!(windows[0]["tabs"][0]["id"], json!(one));
+    assert_eq!(windows[0]["tabs"][1]["id"], json!(two));
+    assert_eq!(windows[1]["instance"], json!(2));
+    assert_eq!(windows[1]["console"], json!(false));
+    assert_eq!(windows[1]["tabs"][0]["id"], json!(three));
+    // The flat list stays: every page in window order.
+    assert_eq!(session_ids(&mut verbs), vec![one, two, three]);
+}
