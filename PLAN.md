@@ -188,6 +188,7 @@
 - [x] 调色板组件滑杆无法拖动 — 2026-12-17：`setting.ts` 的 `crowRow` 把 range 的 `value` 从静态 `num(value(), 3)` 改为函数 `() => num(value(), 3)`；原写法在父渲染 effect 内读取 L/C/H/A signal，拖动一次即触发整个 settings 重绘、滑杆节点被替换而停住。改为函数后读发生在独立 effect 内，L/C/H/A 四条滑杆可连续拖动并实时更新字面量与数值。
 - [x] Mod+grave — 用户 2026-12-17 确认已可用，移出开放问题。
 - [x] systemd user 单元 `skiffd` — 用户 2026-12-17 确认 `nh os switch` 已执行，移出开放问题。
+- [x] 最终实心色块（宽 4 / 无描边 / 不透明度区分 active）的观感 — 用户 2026-12-18 确认已完成，移出开放问题。
 
 ## 开放性问题
 
@@ -195,4 +196,3 @@
 - [ ] 复用后台采集的渲染/缓存（方案记录）— 用户 2026-12-17 裁决：**现在的基本能力就可以了**，进一步复用太复杂、收益不大，保持现状不再投入（不常驻隐藏 browser、不落整页 DOM 快照、不追求预渲染页面复用）。现有能力：① 同进程同 profile/RequestContext 的 HTTP 磁盘缓存、Cookie、连接/DNS（隐藏 windowless browser 与可见 tab 共享 `<data>/cef-cache/profile`；按各页 HTTP cache 头生效）；② `<data>/thumbs/<id>.webp` 与 `<id>.json` 的缩略图/调色板缓存（重开走 `kick_capture` 时两文件都在就跳过，rail `/thumb`、`/page_palette` 直接读）。隐藏 windowless Browser 的 DOM/JS/渲染状态无法直接复用（CEF 没有 windowless Browser 转窗口 `BrowserView` 的接口，常驻还会占渲染进程内存且状态可能过期）。
 - [~] 标签内多分屏（tile）— 2026-12-14，见 ADR-0009（**blocked**）：模型与接口都做了（`Tab` 持有 `panes`、`/tile_open`、`/tile_info` 探针、rail 按 pane 分带并在点击时切焦点），但**几何摆不出来**：CEF 的窗口会在自己的 layout pass 里把 child view 重新填满（`set_bounds` 一律被覆盖：436/873 → 873/873），box layout 给 233/640 而非等分，overlay view 能拿住 436/437 的 bounds 却让里面浏览器报 `innerWidth` 0（view 不在 layout 里，`was_resized()` 也救不回来）。因此 `t` 键**故意不绑**，免得打开的页面看不见。下次三条路：box layout 为何 233/640（浏览器 view 可能有 640 最小宽）、自定义 `CefLayout`（binding 没有 `wrap_layout!`）、或改走 swarm 多窗口让 WM 铺
 - [ ] 独立固定 rail（不随页面重绘的单层 rail）— 早期设计要点（4–5px、1–2rem、悬停缩略图等）已被下方 2026-12-15 的 strip 配置/几何/触发区/副本同步取代；当前 rail 仍是每页注入并同步的副本（CEF Views 无 paint hook），真正独立于页面的单层 rail 需要自绘/OSR 表面，尚未做。
-- [ ] 最终实心色块（宽 4 / 无描边 / 不透明度区分 active）的观感未做人眼视觉确认——截图会抢用户桌面焦点，留给人眼（此前的 3px/40px/描边方案已被定稿取代，见 P3「极简一条线」）
