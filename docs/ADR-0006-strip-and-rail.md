@@ -125,9 +125,13 @@ no track, **no caps and no border**. At four pixels a rounded end is a rounding 
 around a line is only a thicker line; `corner` is the indicator's key alone.
 
 It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.
-The differences are the two the numbers do not express: the scrollbar's length follows what it scrolls,
-and its colour carries no information, where the indicator's length is a budget shared out and its chips
-carry the identity of their pages.
+The differences are the numbers the strip does not express: the scrollbar's length follows what it
+scrolls, and its colour carries no information, where the indicator's length is a budget shared out and
+its chips carry the identity of their pages. `strip { scrollbarColor }` chooses the line colour:
+`grey` (default) keeps a translucent grey-black that reads on any page; `page` derives a contrasting tint
+from the page's captured background (the area-largest single colour in the headless capture sidecar),
+darkening a light background to 35% and mixing a dark one 65% toward white, both at 0.55 alpha; until the
+page has a captured background it falls back to grey.
 
 Whole-page and half-page moves also draw **the page-break marker**: one line of colour at the old
 screen's boundary, a gradient falling toward the side the new content came from, gone after about a

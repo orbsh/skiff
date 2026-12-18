@@ -160,14 +160,17 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
 - `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
   `/config`); `search` is the address-line search template (`browserSearch`).
-- `strip { width inset clearance length corner gradient active }` — the gutter: one line for indicator
+- `strip { width inset clearance length corner gradient active scrollbarColor }` — the gutter: one line for indicator
   and scrollbar; `clearance` is how far page content is held back from the left page edge to clear
   the rail (0 = no shift, measured from the edge, maximum `2 * (width + inset)`); `length` is the
   maximum height of one indicator (a group of N pages counts N times, capped); `corner` rounds ends;
   `gradient` paints chips from the page palette; `active` picks how the current page chip is marked,
   independent of gradient: `highlight` (default) is full opacity while the rest are half; `expand`
   keeps every chip at half opacity and marks the active one by shape alone — thicker by `inset` and
-  flush on the page edge (no left gap).
+  flush on the page edge (no left gap); `scrollbarColor` picks the scrollbar line's colour: `grey`
+  (default) is translucent grey-black, `page` derives a contrasting tint from the page's captured
+  background (the area-largest single colour in its headless capture), falling back to grey until a
+  captured background exists.
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text

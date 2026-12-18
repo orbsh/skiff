@@ -69,6 +69,7 @@ pub fn save(
 
     let mut thumb = String::new();
     let mut colour = String::new();
+    let mut background = String::new();
     if !no_thumb {
         let dir = data_dir.join("thumbs");
         if let Ok(()) = std::fs::create_dir_all(&dir) {
@@ -78,6 +79,11 @@ pub fn save(
                     thumb = out.to_string_lossy().into_owned();
                     colour = got
                         .get("colour")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    background = got
+                        .get("background")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
@@ -108,6 +114,7 @@ pub fn save(
         "title": title_now,
         "thumb": thumb,
         "colour": colour,
+        "background": background,
     }))
 }
 

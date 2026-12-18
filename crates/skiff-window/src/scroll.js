@@ -15,7 +15,9 @@
 
   // `strip { width }` is logical pixels — CSS pixels, which is what a reader means by "four". Dividing by
   // devicePixelRatio would make the same setting mean a different thickness on a different monitor.
-  const cfg = { width: 4, inset: 0, colour: 'rgba(0,0,0,.40)' }
+  // `scrollbarColor` picks between the translucent grey-black default and a tint derived from the
+  // page's captured background (`page`).
+  const cfg = { width: 4, inset: 0, colour: 'rgba(0,0,0,.40)', colourMode: 'grey' }
 
   // The scroll keys' own numbers (`scroll { }` in the config). They live here because the arithmetic
   // does: one line is a line of *this* document's text, and a page is a share of a viewport only the
@@ -127,6 +129,29 @@
   // mounted yet costs nothing.
   let refreshBar = null
 
+  // Follow-page scrollbar colour: the palette sidecar's `background` is the area-largest single
+  // colour the headless collector saw. A line in that colour would vanish into the page, so a light
+  // background is darkened to 35% and a dark one is mixed 65% toward white, both translucent enough
+  // to sit over content while keeping the page's hue.
+  let pageId = 0
+  let paletteId = 0
+  let palettePending = false
+  let paletteTries = 0
+  let paletteTimer = 0
+  let pageColour = ''
+
+  function followColour(background) {
+    const rgb = parseColor(background)
+    if (!rgb) return ''
+    const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    const out = rgb.map((v) => Math.round(lum > 140 ? v * 0.35 : v + (255 - v) * 0.65))
+    return `rgba(${out[0]},${out[1]},${out[2]},.55)`
+  }
+
+  function barColour() {
+    return cfg.colourMode === 'page' && pageColour ? pageColour : cfg.colour
+  }
+
   /**
    * One scroll key, carried out. `what` is the move's name (the key table names moves, not pixels) and
    * `count` its direction and repetition: `page`, 1 is one screenful forward.
@@ -202,7 +227,7 @@
       const visible = total > view + 1
       line.style.right = px(cfg.inset)
       line.style.width = px(cfg.width)
-      line.style.background = cfg.colour
+      line.style.background = barColour()
       // Nothing to scroll: no line. A thumb that fills the track and cannot move is noise.
       line.style.opacity = visible ? '1' : '0'
       line.style.pointerEvents = visible ? 'auto' : 'none'
@@ -248,13 +273,35 @@
     if (typeof window.__skiff_invoke === 'function' && window.__skiff_on_answer && typeof window.__skiff_id === 'function') {
       const stateId = window.__skiff_id()
       const configId = window.__skiff_id()
+      const selfId = window.__skiff_id()
+
+      function askPalette() {
+        if (!pageId || palettePending) return
+        palettePending = true
+        paletteId = window.__skiff_id()
+        window.__skiff_invoke(paletteId, JSON.stringify({ verb: '/page_palette', page_id: pageId }))
+      }
+      function retryPalette() {
+        if (paletteTimer || paletteTries >= 3 || pageColour) return
+        paletteTries += 1
+        paletteTimer = setTimeout(() => {
+          paletteTimer = 0
+          if (cfg.colourMode === 'page' && pageId && !pageColour) askPalette()
+        }, 1500 * paletteTries)
+      }
+
       window.__skiff_on_answer((id, answer) => {
         if (!answer || !answer.ok) return
         if (id === stateId) {
           const geometry = answer.geometry || {}
           if (geometry.width) cfg.width = geometry.width
           if (typeof geometry.inset === 'number') cfg.inset = geometry.inset
+          if (geometry.scrollbarColor === 'page' || geometry.scrollbarColor === 'grey') {
+            cfg.colourMode = geometry.scrollbarColor
+          }
           place()
+          if (cfg.colourMode === 'page' && pageId && !pageColour) askPalette()
+          return
         }
         if (id === configId) {
           const keys = answer.config || {}
@@ -267,18 +314,64 @@
           if (typeof keys.pageBreakColor === 'string' && keys.pageBreakColor.trim()) {
             scroll.markColour = keys.pageBreakColor
           }
+          if (keys.stripScrollbarColor === 'page' || keys.stripScrollbarColor === 'grey') {
+            cfg.colourMode = keys.stripScrollbarColor
+          }
+          place()
+          if (cfg.colourMode === 'page' && pageId && !pageColour) askPalette()
+          return
+        }
+        if (id === selfId) {
+          const pid = Number(answer.page_id) || 0
+          if (pid > 0) {
+            pageId = pid
+            askPalette()
+          }
+          return
+        }
+        if (paletteId && id === paletteId) {
+          palettePending = false
+          const background = typeof answer.background === 'string' ? answer.background.trim() : ''
+          if (background) {
+            const follow = followColour(background)
+            if (follow) {
+              pageColour = follow
+              paletteTries = 0
+              if (paletteTimer) {
+                clearTimeout(paletteTimer)
+                paletteTimer = 0
+              }
+            } else {
+              retryPalette()
+            }
+          } else {
+            retryPalette()
+          }
+          place()
         }
       })
       window.__skiff_invoke(stateId, JSON.stringify({ verb: '/rail_state' }))
       window.__skiff_invoke(configId, JSON.stringify({ verb: '/config' }))
+      window.__skiff_invoke(selfId, JSON.stringify({ verb: '/page_self' }))
       // The gutter's numbers are settings, so they move while the browser runs. Nothing pushes, and a
       // scrollbar that read its width once would keep a width the config no longer says: this is the
       // call the browser process makes on every tab when the config changed.
       window.__skiff_scroll_poke = () => {
         window.__skiff_invoke(stateId, JSON.stringify({ verb: '/rail_state' }))
         window.__skiff_invoke(configId, JSON.stringify({ verb: '/config' }))
+        if (cfg.colourMode === 'page' && pageId && !pageColour) askPalette()
         place()
       }
+      const refreshPageColour = () => {
+        if (cfg.colourMode === 'page' && pageId && !pageColour) {
+          paletteTries = 0
+          askPalette()
+        }
+      }
+      addEventListener('focus', refreshPageColour)
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshPageColour()
+      })
     }
 
     window.__skiff_scroll = true

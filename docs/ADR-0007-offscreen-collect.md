@@ -112,7 +112,9 @@ The two sources answer different questions: `meta[theme-color]` is what a page *
 histogram is what it *looks like*. The page-side heuristic (ADR-0006) stays — it is free and runs in the
 tab you already have — and the collected sidecar (`<data>/thumbs/<id>.json`, `{background, colors}` from the
 4×4-block histogram) fills the rail through `/page_palette` when `strip { gradient true }` is set, and
-supplies the hover preview's `<id>.webp`.
+supplies the hover preview's `<id>.webp`. `background` is the area-largest single colour (the mode of the
+block averages), reported by the capture alongside the chromatic palette; the scrollbar's `page` colour
+mode reads it through `/page_palette` and derives its line colour from it.
 
 ## Not decided here
 

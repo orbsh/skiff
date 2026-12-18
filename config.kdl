@@ -132,6 +132,7 @@ default {
         corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
         gradient false                   // true paints chips with the page's palette gradient (needs a captured palette)
         active "highlight"               // how the active chip is marked: highlight = full opacity vs half; expand = all stay half, active is flush/thicker (independent of gradient)
+        scrollbarColor "grey"            // scrollbar line colour: grey = translucent grey-black; page = tint derived from each page's captured background
     }
 
     console {

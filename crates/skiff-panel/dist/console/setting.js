@@ -418,7 +418,7 @@ const LINE_LAYOUT = {
         ["stripWidth", "stripInset"],
         ["stripClearance", "stripLength"],
         ["stripCorner", "stripGradient"],
-        ["stripActive"],
+        ["stripActive", "stripScrollbarColor"],
     ],
     status: [
         ["statusFont", "statusHeight"],

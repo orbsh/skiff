@@ -515,7 +515,7 @@ const LINE_LAYOUT: Record<string, string[][]> = {
     ["stripWidth", "stripInset"],
     ["stripClearance", "stripLength"],
     ["stripCorner", "stripGradient"],
-    ["stripActive"],
+    ["stripActive", "stripScrollbarColor"],
   ],
   status: [
     ["statusFont", "statusHeight"],

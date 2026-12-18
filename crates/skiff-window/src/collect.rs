@@ -313,6 +313,7 @@ fn encode_capture(
         "ok": true,
         "title": title,
         "colour": colour,
+        "background": pal.background,
         "histogram": hist.to_string_lossy(),
         "thumb": out.to_string_lossy(),
         "width": size.0,
@@ -341,14 +342,15 @@ wrap_task! {
     }
 }
 
-/// The page's colour palette, from its own pixels.
+/// The page's colour palette and background, from its own pixels.
 ///
-/// "Most frequent colour" is the background on almost every page (white, black, the page's own
-/// fill), and a chip in the background's colour is invisible on the page it names. So: find the
-/// background from the frame's border pixels, discard the background cluster and every neutral
-/// (white/black/grey) colour, and keep the chromatic colours that remain by their share of those
-/// pixels. The first is the theme colour; the rest are the palette a gradient chip can use. A page
-/// with no chromatic colour gets an empty list — the rail's own grey is better than a lie.
+/// The background is the single colour covering the most of the frame — the mode of the 4x4 block
+/// averages, so every block counts the same and the result is the area-largest single colour (white,
+/// black, the page's own fill). A chip in the background's colour is invisible on the page it names,
+/// so discard the background cluster and every neutral (white/black/grey) colour, and keep the
+/// chromatic colours that remain by their share of those pixels. The first is the theme colour; the
+/// rest are the palette a gradient chip can use. A page with no chromatic colour gets a contrasting
+/// neutral instead — the rail's own grey is better than a lie.
 struct Palette {
     background: String,
     colours: Vec<(String, f32)>,
@@ -381,7 +383,6 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
     let hex_of = |(r, g, b): (u32, u32, u32)| format!("#{r:02x}{g:02x}{b:02x}");
 
     let mut counts = vec![0u32; 1 << 15];
-    let mut edge_counts = vec![0u32; 1 << 15];
     // Average 4x4 blocks before bucketing. Foreground text — especially subpixel-antialiased
     // black text — is a scatter of coloured 1px fringes; a block average mixes them back into the
     // background, while real theme-coloured areas (headers, buttons, panels) survive. This is how
@@ -414,26 +415,19 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
                 let key = key_of(r, g, b);
                 counts[key] += 1;
                 blocks_total += 1;
-                if bx < block || by < block || x1 + block >= width || y1 + block >= height {
-                    edge_counts[key] += 1;
-                }
             }
             bx += block;
         }
         by += block;
     }
 
-    // The background is what the border is made of; fall back to the overall mode for a frame with
-    // no opaque border pixels (a full-bleed picture or a transparent capture).
+    // The background is the area-largest single colour: the most frequent block average. It is what
+    // the collector reports as the page background and what the scrollbar's follow-page colour is
+    // derived from.
     let background = (0..counts.len())
-        .max_by_key(|&k| (edge_counts[k], counts[k]))
-        .map(|k| (k, rgb_of(k)))
-        .filter(|(_, _)| edge_counts.iter().any(|&c| c > 0))
-        .or_else(|| {
-            (0..counts.len())
-                .max_by_key(|&k| counts[k])
-                .map(|k| (k, rgb_of(k)))
-        });
+        .max_by_key(|&k| counts[k])
+        .filter(|&k| counts[k] > 0)
+        .map(|k| (k, rgb_of(k)));
     let Some((bg_key, bg_rgb)) = background else {
         return Palette {
             background: String::new(),

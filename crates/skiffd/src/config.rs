@@ -39,6 +39,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("corner", "stripCorner"),
             ("gradient", "stripGradient"),
             ("active", "stripActive"),
+            ("scrollbarColor", "stripScrollbarColor"),
         ],
     ),
     (
@@ -252,6 +253,7 @@ const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 /// `/setting_set` refuses anything outside the list.
 const CHOICES: &[(&str, &[&str])] = &[
     ("stripActive", &["highlight", "expand"]),
+    ("stripScrollbarColor", &["grey", "page"]),
     ("hintHand", &["left", "both", "right"]),
 ];
 
@@ -405,6 +407,7 @@ const LABELS: &[(&str, &str)] = &[
     ("stripCorner", "Indicator chip ends"),
     ("stripGradient", "Indicator colours"),
     ("stripActive", "Active page marker"),
+    ("stripScrollbarColor", "Scrollbar colour"),
     // Status bar
     ("statusFont", "Font"),
     ("statusHeight", "Height"),
@@ -505,6 +508,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "stripActive",
         "How the current page's chip stands out. Highlight keeps it fully opaque while the others are half opaque. Expand keeps all chips at half opacity and makes the current one thicker and flush with the window edge.",
+    ),
+    (
+        "stripScrollbarColor",
+        "Colour of the page scrollbar line. grey keeps a translucent grey-black that reads on any page; page derives a contrasting tint from each page's captured background colour and falls back to grey until a background is available.",
     ),
     // Status bar
     (
