@@ -114,6 +114,16 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        // The in-page find bar's own palette. Kept separate from `command` so a
+        // reader can tint the search box without re-tinting the omnibar.
+        "find",
+        &[
+            ("bg", "findBg"),
+            ("fg", "findFg"),
+            ("opacity", "findOpacity"),
+        ],
+    ),
+    (
         "progress",
         &[("height", "progressHeight"), ("colors", "progressColors")],
     ),
@@ -190,6 +200,7 @@ const FLOAT_KEYS: &[&str] = &[
     "hintBorderWidth",
     "hintOpacity",
     "cmdOpacity",
+    "findOpacity",
     "indent",
 ];
 
@@ -217,6 +228,8 @@ const COLOR_KEYS: &[&str] = &[
     "hintBorderColor",
     "cmdBg",
     "cmdFg",
+    "findBg",
+    "findFg",
     "pageBreakColor",
     "consoleBg",
     "consoleFg",
@@ -271,6 +284,7 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("hintBorderWidth", 0.0, 8.0, 0.5),
     ("cmdOpacity", 0.0, 1.0, 0.01),
     ("cmdScrollbar", 0.0, 16.0, 1.0),
+    ("findOpacity", 0.0, 1.0, 0.01),
     ("progressHeight", 0.0, 16.0, 1.0),
     ("scrollStepLines", 1.0, 20.0, 1.0),
     ("pageOverlapPercent", 0.0, 90.0, 1.0),
@@ -284,87 +298,373 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("stripLength", 24.0, 480.0, 4.0),
 ];
 
-/// One line of help under a label, for the keys where the name is not the whole
-/// story. Shown in small grey text; absent means the name speaks for itself.
+/// Section titles and one-line intros, keyed by the config group name. Displayed
+/// instead of the raw group spelling so the settings page reads as a page about
+/// the browser, not as a view of the config parser's table.
+const GROUP_META: &[(&str, &str, &str)] = &[
+    (
+        "strip",
+        "Page indicator & scrollbar",
+        "The slim strip along the left edge of the window: the page-position indicator and the scrollbar share its width and position.",
+    ),
+    (
+        "status",
+        "Status bar",
+        "The bar along the bottom of each page: title, messages, tags, page controls and reading position.",
+    ),
+    (
+        "hint",
+        "Link hints",
+        "Keyboard labels drawn over clickable links so they can be followed without the mouse.",
+    ),
+    (
+        "console",
+        "Console theme",
+        "Colours used by the index and other console views.",
+    ),
+    (
+        "scroll",
+        "Scrolling",
+        "Keyboard scroll distance and the page-break marker.",
+    ),
+    (
+        "command",
+        "Command panel",
+        "Colours and scrollbar of the omnibar and command palette.",
+    ),
+    (
+        "find",
+        "Find bar",
+        "Appearance of the in-page search bar opened with /.",
+    ),
+    (
+        "progress",
+        "Loading bar",
+        "The thin progress bar shown while a page loads.",
+    ),
+    (
+        "sequence",
+        "Key sequences",
+        "Timing for two-key shortcuts such as yy and yt.",
+    ),
+    (
+        "title",
+        "Page list & previews",
+        "Page-tree layout and hover thumbnails in the console.",
+    ),
+    (
+        "actions",
+        "Console filters",
+        "How tag names appear in the filter row.",
+    ),
+    (
+        "browser",
+        "Browser",
+        "How text entered in the address line becomes a URL or a search.",
+    ),
+    (
+        "rail",
+        "Console rail",
+        "Tabs along the edge of the console.",
+    ),
+];
+
+pub fn group_label_of(group: &str) -> &str {
+    GROUP_META
+        .iter()
+        .find(|(key, ..)| *key == group)
+        .map(|(_, label, _)| *label)
+        .unwrap_or(group)
+}
+
+pub fn group_help_of(group: &str) -> Option<&'static str> {
+    GROUP_META
+        .iter()
+        .find(|(key, ..)| *key == group)
+        .map(|(_, _, help)| *help)
+}
+
+/// Human-readable row names for the settings page: (flat key, label). The
+/// config key names are terse for the file; a person reading the settings page
+/// should not have to decode camelCase to know what a control changes.
+const LABELS: &[(&str, &str)] = &[
+    // Page indicator & scrollbar
+    ("stripWidth", "Line width"),
+    ("stripInset", "Distance from window edge"),
+    ("stripClearance", "Content clearance"),
+    ("stripLength", "Indicator height limit"),
+    ("stripCorner", "Indicator chip ends"),
+    ("stripGradient", "Indicator colours"),
+    ("stripActive", "Active page marker"),
+    // Status bar
+    ("statusFont", "Font"),
+    ("statusHeight", "Height"),
+    ("statusFg", "Text colour"),
+    ("statusBg", "Background colour"),
+    ("insertFg", "Insert-mode text colour"),
+    ("insertBg", "Insert-mode background"),
+    ("statusBlur", "Background blur"),
+    ("statusActions", "Layout"),
+    // Link hints
+    ("hintFg", "Label text colour"),
+    ("hintBg", "Label background"),
+    ("hintBorderColor", "Border colour"),
+    ("hintBorderWidth", "Border width"),
+    ("hintBlur", "Label blur"),
+    ("hintChars", "Hint characters"),
+    ("hintFontSize", "Font size"),
+    ("hintOpacity", "Label opacity"),
+    ("hintTextUpper", "Label letter case"),
+    // Console theme
+    ("consoleBg", "Page background"),
+    ("consoleFg", "Primary text colour"),
+    ("consolePanel", "Card and popover background"),
+    ("consoleChip", "Button and input background"),
+    ("consoleLine", "Borders and dividers"),
+    ("consoleMuted", "Secondary text colour"),
+    // Scrolling
+    ("scrollStepLines", "Lines per scroll key"),
+    ("pageOverlapPercent", "Page overlap"),
+    ("pageBreakColor", "Page-break marker colour"),
+    // Command panel
+    ("cmdBg", "Panel background"),
+    ("cmdFg", "Panel text colour"),
+    ("cmdOpacity", "Panel opacity"),
+    ("cmdScrollbar", "Candidate scrollbar width"),
+    // Find bar
+    ("findBg", "Bar background"),
+    ("findFg", "Bar text colour"),
+    ("findOpacity", "Bar opacity"),
+    // Loading bar
+    ("progressHeight", "Bar thickness"),
+    ("progressColors", "Progress colours"),
+    // Key sequences
+    ("seqTimeout", "Sequence timeout"),
+    // Page list & previews
+    ("thumbnails", "Hover thumbnails"),
+    ("indent", "Tree indentation"),
+    ("thumbWidth", "Thumbnail width"),
+    ("thumbQuality", "Thumbnail quality"),
+    ("consoleRowTagPath", "Tag names on page rows"),
+    // Console filters
+    ("consoleTagPath", "Tag names in filters"),
+    // Browser
+    ("browserProxy", "Proxy server"),
+    ("browserSearch", "Search URL template"),
+];
+
+pub fn label_of(key: &str) -> &str {
+    LABELS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, label)| *label)
+        .unwrap_or(key)
+}
+
+/// Short, plain-language explanation under each setting. Complete sentences,
+/// no shortcuts through the config key name; the label above already says what
+/// the control is, and this says what changing it does.
 const HELP: &[(&str, &str)] = &[
-    (
-        "statusFg",
-        "auto = black or white, chosen from the bar's background",
-    ),
-    (
-        "insertFg",
-        "insert mode: auto = black or white, chosen from the insert background",
-    ),
-    (
-        "insertBg",
-        "insert mode background; green by default, configurable like any status colour",
-    ),
-    ("statusBlur", "0 turns the frost off"),
-    (
-        "hintChars",
-        "assigned in this order — the pool decides which keys are cheapest to type",
-    ),
-    ("hintOpacity", "0.3 glassier, 0.55 more body"),
-    (
-        "hintBlur",
-        "0 turns the frost off; hints have their own radius",
-    ),
-    ("hintBorderWidth", "0 removes the ring entirely"),
-    (
-        "pageOverlapPercent",
-        "keep this much of the viewport when paging: 20 = 80% step",
-    ),
-    (
-        "pageBreakColor",
-        "amber reads on warm pages; a pale tint disappears",
-    ),
-    (
-        "progressColors",
-        "one flat colour at a time, walked left to right",
-    ),
-    ("seqTimeout", "how long an opener waits for its second key"),
-    (
-        "thumbWidth",
-        "the capture is scaled to this; the page never is",
-    ),
-    ("indent", "page-tree indent per nesting level, in em"),
-    ("thumbnails", "one webp per page, captured on open"),
-    (
-        "consoleTagPath",
-        "a tag in the filter strip shows its whole path, not just its own name",
-    ),
-    (
-        "consoleRowTagPath",
-        "a tag on a page's title line shows its whole path, not just its own name",
-    ),
-    ("hintTextUpper", "hint labels in capitals"),
+    // Page indicator & scrollbar
     (
         "stripWidth",
-        "how thin the line is -- the indicator and the scrollbar are the same width",
-    ),
-    (
-        "stripLength",
-        "how tall one indicator may be at most -- pages share the window when space is short, a group with N pages counts N times (capped at this height)",
+        "Thickness of the page indicator and scrollbar in pixels.",
     ),
     (
         "stripInset",
-        "the air between that strip and the window's edges -- one number for both",
+        "Gap in pixels between the strip and the window edge.",
     ),
     (
         "stripClearance",
-        "how far page content is held back from the left edge to clear the rail, in px; measured from the page edge, 0 = no shift, max 2 * (width + inset)",
+        "Space in pixels kept clear at the left of page content so it does not sit under the strip. Set to 0 to turn the shift off; the maximum is twice the line width plus the inset.",
+    ),
+    (
+        "stripLength",
+        "Maximum height in pixels of the page-position indicator. Pages share the available height and each page in a group counts toward the total.",
     ),
     (
         "stripCorner",
-        "round the indicator chips' ends (default square); a one-line scrollbar has no cap",
+        "Round the ends of the indicator chips. The scrollbar always stays square.",
     ),
     (
         "stripGradient",
-        "paint rail chips with a gradient of the page's theme-colour palette (needs a captured palette; default off)",
+        "Colour the indicator chips with a gradient from each page's extracted palette. Requires a captured thumbnail.",
     ),
     (
         "stripActive",
-        "how the active page chip is marked: highlight = full opacity while the rest are half; expand = every chip stays half and the active one is flush on the page edge, thicker by the inset",
+        "How the current page's chip stands out. Highlight keeps it fully opaque while the others are half opaque. Expand keeps all chips at half opacity and makes the current one thicker and flush with the window edge.",
+    ),
+    // Status bar
+    (
+        "statusFont",
+        "CSS font shorthand for the status bar text, for example 12px monospace.",
+    ),
+    ("statusHeight", "Status bar height in pixels."),
+    (
+        "statusFg",
+        "Colour of the status bar text. Choose auto to pick black or white from the background colour.",
+    ),
+    (
+        "statusBg",
+        "Background colour of the status bar. Transparency is part of the colour value.",
+    ),
+    (
+        "insertFg",
+        "Text colour while a text field has focus. Choose auto to pick black or white from the insert background.",
+    ),
+    (
+        "insertBg",
+        "Background colour of the status bar while a text field has focus.",
+    ),
+    (
+        "statusBlur",
+        "Frosted-glass blur radius in pixels for the status bar. Set to 0 to disable blur.",
+    ),
+    (
+        "statusActions",
+        "Strip places page controls on the left and status on the right. Chip shows only a compact status chip.",
+    ),
+    // Link hints
+    (
+        "hintFg",
+        "Colour of the hint characters. Choose auto to pick black or white from the label background.",
+    ),
+    (
+        "hintBg",
+        "Background colour of link hint labels. Its transparency is controlled by label opacity.",
+    ),
+    (
+        "hintBorderColor",
+        "Colour of the thin outline around each hint label.",
+    ),
+    (
+        "hintBorderWidth",
+        "Outline thickness in pixels. Set to 0 to remove the outline.",
+    ),
+    (
+        "hintBlur",
+        "Frosted-glass blur radius in pixels behind hint labels. Set to 0 to disable blur.",
+    ),
+    (
+        "hintChars",
+        "Characters assigned to links in this order. Put the easiest keys to type first.",
+    ),
+    ("hintFontSize", "Size of the hint characters in pixels."),
+    (
+        "hintOpacity",
+        "Opacity of hint label backgrounds, from 0 (fully transparent) to 1 (solid).",
+    ),
+    (
+        "hintTextUpper",
+        "Show hint characters in lowercase or uppercase.",
+    ),
+    // Console theme
+    ("consoleBg", "Background colour of the console."),
+    ("consoleFg", "Main text colour in the console."),
+    (
+        "consolePanel",
+        "Background colour of cards, popovers and hover panels.",
+    ),
+    (
+        "consoleChip",
+        "Background colour of buttons, inputs and resting pills.",
+    ),
+    (
+        "consoleLine",
+        "Colour of hairlines, borders and dividers.",
+    ),
+    (
+        "consoleMuted",
+        "Colour of counts, hints and secondary labels.",
+    ),
+    // Scrolling
+    (
+        "scrollStepLines",
+        "Number of text lines moved by each scroll-key press.",
+    ),
+    (
+        "pageOverlapPercent",
+        "Percentage of the viewport kept when paging. A value of 20 leaves an 80% step.",
+    ),
+    (
+        "pageBreakColor",
+        "Colour of the marker shown at page breaks. Choose a colour that stays visible on warm page backgrounds.",
+    ),
+    // Command panel
+    (
+        "cmdBg",
+        "Background colour of the omnibar and command panel. Transparency is controlled by panel opacity.",
+    ),
+    (
+        "cmdFg",
+        "Text colour in the omnibar and command panel.",
+    ),
+    (
+        "cmdOpacity",
+        "Opacity of the command panel background, from 0 (transparent) to 1 (solid).",
+    ),
+    (
+        "cmdScrollbar",
+        "Width in pixels of the candidate list scrollbar. Set to 0 to hide it.",
+    ),
+    // Find bar
+    (
+        "findBg",
+        "Background colour of the in-page find bar. Transparency is controlled by bar opacity.",
+    ),
+    ("findFg", "Text colour in the in-page find bar."),
+    (
+        "findOpacity",
+        "Opacity of the find bar background, from 0 (transparent) to 1 (solid).",
+    ),
+    // Loading bar
+    (
+        "progressHeight",
+        "Thickness of the page-loading bar in pixels. Set to 0 to hide the bar.",
+    ),
+    (
+        "progressColors",
+        "Comma-separated colour stops. The bar shows one flat colour at a time and moves from left to right.",
+    ),
+    // Key sequences
+    (
+        "seqTimeout",
+        "How long in milliseconds a two-key shortcut waits for its second key.",
+    ),
+    // Page list & previews
+    (
+        "thumbnails",
+        "Capture and keep one preview image per page for console hover cards.",
+    ),
+    (
+        "indent",
+        "Indentation per nesting level in the page tree, measured in em.",
+    ),
+    (
+        "thumbWidth",
+        "Width in pixels to which preview captures are scaled. The page itself is not resized.",
+    ),
+    (
+        "thumbQuality",
+        "WebP compression quality for preview captures, from 0 to 100.",
+    ),
+    (
+        "consoleRowTagPath",
+        "On a page's title line, show each tag's full path instead of only its own name.",
+    ),
+    // Console filters
+    (
+        "consoleTagPath",
+        "In the console filter row, show each tag's full path instead of only its own name.",
+    ),
+    // Browser
+    (
+        "browserProxy",
+        "Proxy server used by every browser window. This is a launch setting.",
+    ),
+    (
+        "browserSearch",
+        "URL template used when address-line text is treated as a search query. The placeholder {q} is replaced by the encoded query.",
     ),
 ];
 

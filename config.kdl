@@ -151,6 +151,12 @@ default {
         scrollbar 2                  // candidate list scrollbar width px (thumb only, no track)
     }
 
+    find {
+        bg "oklch(0.956 0.055 96.2)" // find bar hue: gruvbox light yellow
+        fg "oklch(0.344 0.007 48.5)" // find bar text: gruvbox dark gray
+        opacity 0.62                 // panel alpha; lower = more frost, higher = more colour
+    }
+
     progress {
         height 2                   // page-load bar thickness px; 0 = no bar
         colors "oklch(0.832 0.159 83), oklch(0.765 0.158 110.8)" // stops, comma separated: one flat colour at a time, walks yellow -> green

@@ -13,8 +13,8 @@
   const CSS = `
 .skiff-find { position: fixed; top: 8px; right: 8px; z-index: 2147483647;
   display: flex; align-items: center; gap: 4px; padding: 4px 6px;
-  border-radius: 6px; background: var(--skiff-cmd-bg, oklch(0.956 0.055 96.2 / 0.62));
-  color: var(--skiff-cmd-fg, oklch(0.344 0.007 48.5));
+  border-radius: 6px; background: var(--skiff-find-bg, oklch(0.956 0.055 96.2 / 0.62));
+  color: var(--skiff-find-fg, oklch(0.344 0.007 48.5));
   font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
   -webkit-backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
   backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);

@@ -334,7 +334,10 @@ function normalizeRows(answer) {
     const raw = Array.isArray(answer?.settings) ? answer.settings : [];
     return raw.map((r) => ({
         group: typeof r?.group === "string" ? r.group : "",
+        groupLabel: typeof r?.groupLabel === "string" ? r.groupLabel : undefined,
+        groupHelp: typeof r?.groupHelp === "string" ? r.groupHelp : undefined,
         name: typeof r?.name === "string" ? r.name : "",
+        label: typeof r?.label === "string" ? r.label : undefined,
         key: typeof r?.key === "string" ? r.key : "",
         control: typeof r?.control === "string" ? r.control : "",
         min: typeof r?.min === "number" ? r.min : undefined,
@@ -556,21 +559,23 @@ export function mount(scope) {
             class: "set-name",
             title: "click to keep the editor open",
             onClick: togglePin,
-        }, row.name), body), help ? el("div", { class: "set-help" }, help) : null);
+        }, row.label || row.name), body), help ? el("div", { class: "set-help" }, help) : null);
     }
     function sectionView(group, rs) {
-        return el("section", { class: "set-sec" }, el("h3", null, group, el("button", {
+        const title = rs[0]?.groupLabel || group;
+        const intro = rs[0]?.groupHelp || "";
+        return el("section", { class: "set-sec", "data-group": group }, el("h3", null, title, el("button", {
             class: "set-reset",
-            title: "reset this section to config.kdl",
+            title: "Reset every setting in this section to its file default",
             onClick: () => post("/setting_reset", { group }),
-        }, "\u21ba")), rs.map(rowView));
+        }, "\u21ba")), intro ? el("div", { class: "set-help set-group-help" }, intro) : null, rs.map(rowView));
     }
     const holder = el("span", { style: "display:contents" });
     const sections = createMemo(() => groupRows(rows()));
     createEffect(() => {
         into(holder, sections().map(([group, rs]) => sectionView(group, rs)));
     });
-    const wrap = el("div", { class: "set-wrap" }, show(() => err() !== "", () => el("div", { class: "hk-err" }, txt(() => err()))), holder, el("div", { class: "set-foot" }, "Saved as you change them. A key that decides a launch — proxy, search URL, guests, port — is not here: it lives in config.kdl, where the machine's owner writes it."));
+    const wrap = el("div", { class: "set-wrap" }, show(() => err() !== "", () => el("div", { class: "hk-err" }, txt(() => err()))), holder, el("div", { class: "set-foot" }, "Changes are saved as you make them. Launch-time settings such as the proxy, search URL, extensions and server port are not shown here; edit the configuration file to change those."));
     schedulePull();
     return {
         el: wrap,

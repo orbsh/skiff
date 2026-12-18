@@ -2176,7 +2176,10 @@ impl Verbs {
                     .unwrap_or(Value::Null);
                 json!({
                     "group": info.group,
+                    "groupLabel": crate::config::group_label_of(info.group),
+                    "groupHelp": crate::config::group_help_of(info.group),
                     "name": info.name,
+                    "label": crate::config::label_of(info.key),
                     "key": info.key,
                     "control": crate::config::control_of(info.key),
                     "min": min,

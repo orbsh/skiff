@@ -27,6 +27,9 @@
     cmdBg: 'oklch(0.956 0.055 96.2)',
     cmdFg: 'oklch(0.344 0.007 48.5)',
     cmdOpacity: 0.62,
+    findBg: 'oklch(0.956 0.055 96.2)',
+    findFg: 'oklch(0.344 0.007 48.5)',
+    findOpacity: 0.62,
     consoleRowTagPath: false,
   }
 
@@ -176,7 +179,8 @@
       `--skiff-insert-bg:${cfg.insertBg};--skiff-insert-fg:${fgFor(cfg.insertBg, cfg.insertFg)};`,
       `--skiff-h:${cfg.statusHeight}px;--skiff-font:${cfg.statusFont};`,
       `--skiff-blur:${cfg.statusBlur}px;`,
-      `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};--skiff-cmd-fg:${cfg.cmdFg};`,
+      `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};--skiff-cmd-fg:${cfg.cmdFg};` +
+      `--skiff-find-bg:${withAlpha(cfg.findBg, cfg.findOpacity)};--skiff-find-fg:${cfg.findFg};`,
       '}',
       '#skiff-bar{background:var(--skiff-bar-bg);color:var(--skiff-bar-fg);',
       'height:var(--skiff-h);font:var(--skiff-font);}',
