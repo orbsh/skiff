@@ -485,13 +485,14 @@ export function mount(scope: Scope): View {
 
   const readGlyph = (p: Page) => p.pinned ? pinGlyph(true) : markGlyph(p.read);
 
-  // Tree node toggle: DevTools DOM-tree style — a small filled triangle, 8×4 pointing down when
-  // open and 4×8 pointing right when closed, centred at (8, 8) in its 16×16 box. The open apex sits
-  // on x=8, the guide line's x; no stem in the icon — the vertical guide is a separate `.guide`.
+  // Tree node toggle: DevTools DOM-tree style — a small filled triangle in the same 13×13 box as
+  // the pin/read mark, 8×4 pointing down when open and 4×8 pointing right when closed, centred at
+  // (6.5, 6.5). Its box is 13px wide (not 16) so the left-hand icons match and the toggle sits
+  // closer to the mark; the open apex sits on x=6.5, the guide line's x.
   const twGlyph = (open: boolean) => svg("svg", {
-    width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "currentColor",
+    width: "13", height: "13", viewBox: "0 0 13 13", "aria-hidden": "true", fill: "currentColor",
   }, [
-    svg("path", { d: open ? "M4 6h8L8 10z" : "M6 4v8l4-4z" }),
+    svg("path", { d: open ? "M2.5 4.5h8L6.5 8.5z" : "M4.5 2.5v8l4-4z" }),
   ]);
 
   const renderRow = (nd: Node): HTMLElement => {
