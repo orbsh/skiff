@@ -5,9 +5,9 @@
 // page is the chrome (ADR-0001) — which also means it cannot be knocked out of place by a layout: it is
 // `position: fixed`, above everything, and every window that shows a page shows the strip.
 //
-// One **chip per tab**: a plain page is one chip of weight 1; a tiled tab is one group chip whose
-// panes share it; the console is the tab-like group whose surfaces share it. The group counts as N
-// pages of rail space (N = pages inside), but its chip is capped at the rail's maximum length.
+// One **chip per tab**: a plain page is one chip of weight 1; the console is the tab-like group whose
+// surfaces share it. The group counts as N pages of rail space (N = pages inside), but its chip is
+// capped at the rail's maximum length.
 // Separate tabs never merge, and the gap between chips is what says "another tab starts here".
 //
 // The chips are a group centred in the viewport, in the gutter's column at the left edge. `length` is the

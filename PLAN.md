@@ -1,6 +1,6 @@
 # skiff — implementation plan
 
-设计源：本仓 `docs/`（`ADR-0001`…`ADR-0010`、`MIGRATION.md`），mudra 仓 `docs/SCHEMA.md`、`docs/EXTENSIONS.md`、`docs/KEYS.md`、`PLAN.md`（迁移来源的行为记录）。本文件是索引：哪些落了、哪些还开着、每项"算完成"的判据是什么。
+设计源：本仓 `docs/`（`ADR-0001`…`ADR-0011`、`MIGRATION.md`），mudra 仓 `docs/SCHEMA.md`、`docs/EXTENSIONS.md`、`docs/KEYS.md`、`PLAN.md`（迁移来源的行为记录）。本文件是索引：哪些落了、哪些还开着、每项"算完成"的判据是什么。
 
 ## 前置（2026-12-14）
 
@@ -72,7 +72,7 @@
 - [x] 首页初始加载不满时滚动不了、懒加载不触发 — 2026-12-16（用户反馈）：`limit` 初始 `PAGE_BATCH=30`，原自动填充只靠 `Effect` 里一次 `set_timeout(0)` 调 `maybe_grow`；若那一拍布局还没就绪（`client_height`/`scroll_height` 为 0）或 console 当时不在 `page` 视图，函数直接 return 且没有重试，首批行数少于视口时既没有滚动条也永远不会再长。改为按帧重试的 pump（`turn().await` 16ms，最多 60 步；布局未就绪最多重试 40 次；每次 `Grown` 后等下一帧再量），`Effect` 同时跟踪 `limit`/`tree`/`view`/`row_pad`，并加 window `resize` 监听触发；`maybe_grow` 在非 `page` 视图返回 `Done`，回页面由 `view` 触发重新填充。
 - [x] index 标题点击与外部打开默认在当前窗口开新标签 — 2026-12-15（用户反馈）：panel 的标题点击本来就按行发 `/focus_page`（活行）/`/reopen`（关行）；问题是 daemon 的 `Decision::Open` 下发 `/window_open`，窗口侧总走 `open_window_for` 造新 swarm 窗。现在 daemon 的 `/reopen` 与 `/focus_page` 的未持有分支都下发 `{"verb":"/tab_open","window":<console窗口注册id>,"page_id":…,"url":…}`，窗口按 `Strip.registration` 找到该窗口 `strip.open(url,true)`（记 `revive` 复活同一行；缺失注册才回落新窗）。外部打开 `skiffd window <url>` 的 `host::ensure_window` 带 `tab:true`；浏览器进程无窗口时照旧造首批窗口，有窗口时选 focused / 含 console / 第一个 `strip.open(url,true)`；`Alt+s`/`Alt+o` 的 `/window_open` 不带 `tab`，仍开 swarm 窗。实测：`/reopen` 关闭行 377 后 host_status 窗数 2→2、console 窗 tabs 14→15；`skiffd window <url>` 后窗数仍 2、tabs 16；`crates/skiffd/tests/windows.rs` 断言 frame 为 `/tab_open` 且带 window。
 - [x] swarm 窗口没有左侧页面指示条 — 2026-12-15（用户反馈）：渲染进程的 `ipc.rs::BARE` 是一个 `AtomicBool`，`on_browser_created` 只在 `extra_info.bare=1` 时置 true、从不按浏览器重置；嵌入式/隐藏采集器（bare）与后续可见页共享渲染进程时，可见页的 `on_context_created` 被误判为 bare，全部 chrome 脚本（rail/statusbar/…）不注入。改为按 `browser.identifier()` 记 `HashMap<i32,bool>`：每次 `on_browser_created` 为该 browser 记录 bare 与否，`on_context_created` 查自己的 id。实测：先对 `file:///…/railswarm.html` 跑 `/osr_capture`，再用 host `/window_open` 开 swarm 窗，页面标题探针报 `swarm rail=yes chips=1`。
-判据：同一条链接能落在四处（原地 / 主窗口标签前 / 主窗口标签背 / 独立窗口前后），console 始终是主窗口，swarm 窗口在 niri 下能分到 workspace 并记住列宽。
+判据：同一条链接能落在当前窗口 / 本窗新标签 / 本窗后台标签 / 指定窗口实例（`0`=main、`N`=sidecar N）/ 新 sidecar 窗口；`Alt+数字` 跨实例搬页；index/p 跳转自动抬到所在窗口；sidecar 由 WM 平铺，窗口只保留 raise 一条 seam（ADR-0011）。
 
 - [x] nest 模式：一窗多标签（strip）— 2026-12-14，见 ADR-0006。一个窗口持有 N 个 browser view，切换只是 `set_visible`（每个标签保留自己的 browser、历史、滚动位置）；`a` 切到 console 标签（没有就开一个；`Alt+a` 现在走 omnibar 预填 `console `，见下方条目；2026-12-16 `q`/`a` 交换前是 `q`/`Alt+q`）、`Alt+k`/`Alt+j` 前后切换、`z` 关当前标签（最后一个标签关掉就关窗）。**卡点当场解决**：CEF 一个窗口只允许一个 *Chrome style* browser view（`browser_view_impl.cc:322` 报 `Cannot add multiple Chrome style BrowserViews`），而 strip 天生是多个 —— 窗口与 view 双双声明 `alloy` runtime style（CEF 158 的 `CEF_RUNTIME_STYLE_ALLOY`，默认是 chrome style）。实测：同一窗口开出 console 标签，窗口标题随之变成 `mudra console`
 - [x] hint/omnibar 三去向 — 2026-12-14：`s`/`o` 本页跟随，`S`/`O` 本窗口新标签（页面发 `/tab_open`），`Alt+s`/`Alt+o` swarm 窗口（`/window_open`）。`s` 的 `alt` 分支与 `S` 含义相同，所以 Shift 与 Alt 是两种不同动作而不是同一动作的两种拼写

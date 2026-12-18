@@ -3,7 +3,7 @@
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
 pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
-one chip; a tiled tab and the console are **groups** whose internal pages share one chip. The console
+one chip; the console is a **group** whose internal surfaces share one chip. The console
 is the one page that pads its content right to clear the rail; ordinary pages do not, because indented
 pages would read as a tab bar and a blank strip of a foreign colour could mismatch their background.
 
@@ -66,7 +66,7 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   2×gap) / total_pages)`; each group chip is `min(length, N × unit)` — N times a normal tab, or the
   maximum, whichever is smaller. Shrinking counts a group by its internal page count and ignores gap
   differences. With length 252 and a 9-surface console plus three pages (view 900), console = 252 (capped), pages =
-  88 each; a 2-pane group + one page gives group = 2 × page; with only a 2-page group it caps at 252;
+  88 each; the console chip caps at 252;
 - **hovering a chip shows a card**, not the chip itself: the page's collected thumbnail to the right of the gutter with the full title wrapped below it (a card with the title alone when no thumbnail has been collected yet — hovering reads `/thumb` and never renders; a missing one kicks a background capture and asks again). A four-pixel chip cannot show a page; the card is the off-screen render cached under `<data>/thumbs/<id>.webp` (ADR-0007).
 
 **The console's own surfaces colour its chip's interior.** The console used to carry a rotated column
@@ -178,7 +178,7 @@ windowless capture supplies the derived artifacts under `<data>/thumbs/`: `<id>.
 preview and `<id>.json` for the palette. `/thumb {page_id}` reads the webp if present (missing means
 empty; `/shot` is the verb that renders once on demand), and `/page_palette {page_id}` reads the sidecar
 for `strip { gradient true }`, which paints each chip as a share-weighted `linear-gradient` and falls
-back to the reported colour when no palette exists. Hovering a chip (or a pane part) shows the title and
+back to the reported colour when no palette exists. Hovering a chip shows the title and
 preview to the right of the gutter; the preview layer is page chrome like the rail, fixed and
 pointer-events:none.
 

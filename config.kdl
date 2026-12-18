@@ -176,7 +176,7 @@ default {
 
 // Omnibar commands: top-level `commands { }` adds URL-template commands to the same registry as the
 // built-in `open`, `new` and `console` (the argument fills `{q}`, URL-encoded; `destination` is
-// here | tab | window; `desc` and `placeholder` are what the panel shows).
+// here | tab | sidecar; `desc` and `placeholder` are what the panel shows).
 //
 // commands {
 //     gh {
