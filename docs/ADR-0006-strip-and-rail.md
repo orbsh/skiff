@@ -3,7 +3,7 @@
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
 pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
-one chip; the console is a **group** whose internal surfaces share one chip. Every page's root content is shifted right by `strip { clearance }` (measured from the page edge; 0 = no shift), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
+one chip; the console is a **group** whose internal surfaces share one chip. Every page's root content is shifted right by `strip { clearance }` (measured from the page edge, capped at `2 * (width + inset)`; 0 = no shift), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
 
 ## The window
 
@@ -88,7 +88,8 @@ fixed words.
 ### Every page clears the rail
 
 The rail is an overlay at the left edge, so every page — the console included — shifts its content right by
-`strip { clearance }` (default 12 px). `rail.js` puts one rule on the root element via a constructed
+`strip { clearance }` (default 8 px; capped at `2 * (width + inset)`, the settings slider's maximum is
+computed from the live gutter). `rail.js` puts one rule on the root element via a constructed
 stylesheet (`window.__skiff_style`): `html { padding-left: <clearance>px !important; box-sizing:
 border-box !important }`. The width is measured from the page edge, not derived from `inset + width`, so
 a reader can set `clearance 0` to leave no reservation at all (the rule is dropped when it is 0). Normal
@@ -104,7 +105,7 @@ word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, n
 layout does not change with it. Separate chips are also why `corner` finally reads: it shapes each
 chip's two ends, where it used to shape only the bar's outermost ones.
 
-The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (12 — how far from the page edge content is held back to clear the rail; 0 disables the shift), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and `corner` are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (8 — how far from the page edge content is held back to clear the rail; 0 disables the shift; max `2 * (width + inset)`), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and `corner` are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
 
 The three numbers are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a
@@ -215,9 +216,16 @@ its own URL; a reload and a same-document `#fragment` jump stay in place. The pi
 store row's pin (`/page_get`), read at decision time so a pin toggled from the page bar or console
 applies immediately; `app.rs::cannot_navigate` is the single predicate.
 
+A pinned page is also **never opened twice**. Before any open path mints a row (new tab, popup, hint or
+omnibar destination, sidecar, CLI/external open), the browser asks the daemon's `/pinned_page { url }`
+(store `pinned_page_by_url`, fragments ignored). If the link names a pinned page, the live tab is focused
+and raised; if that row is closed, it is revived under its own id by the requesting window. A link clicked
+in an ordinary page is diverted the same way in `on_before_browse` instead of replacing the page. The
+opener is empty for these opens so the pinned row keeps its existing parent link.
+
 ## The bottom status bar is page chrome
 
-The bottom strip belongs to a recorded page, not to every page: `statusbar.js` asks `/page_self` (the browser process answers its pane's store row id; the console is 0), and renders nothing when no row exists. The console gets a separate compact bottom-right bar (`width:max-content`, no action cluster) showing the transient message and the `.tree` scroll percentage. It is injected alongside rail/scrollbar and uses the same page-side approach (CEF Views has no paint hook). The action cluster is `statusui.js`: Mark (unread ↔ read), Pin (orthogonal; pin is changed only here), two RankFuse controls (importance/urgency, five fixed candidates) and the tag pill + picker, built from the same Solid runtime (`solid.js`) ported from mudra. The bar's full-width form carries the title, hover/link message, the tag pill, the controls and the scroll percentage; `status { actions false }` falls back to a bottom-right single-line chip, while an untracked non-console page gets no bar at all. Reads go to `/page_get` (row fields plus tag paths); writes use `/set_state`, `/set_pin`, `/set_rank`, `/set_tags`, each of which updates the row by id and comes back through `/delta` → `__skiff_page_delta` (the console keeps `__skiff_delta`; `app::delta` calls both names on every pane). Console rows therefore only toggle read/unread — the three-state `unread → read → pinned` click is retired (ADR-0006's earlier row description in mudra docs does not apply to skiff). Every injected stylesheet (status bar, `statusui` widgets, scrollbar, omnibar scroll list) is applied through `window.__skiff_style` as a constructed stylesheet (`document.adoptedStyleSheets`): a page whose CSP is `style-src 'nonce-…'` without `unsafe-inline` (Miniflux is one) drops `<style>` elements injected by JS, while a constructed stylesheet is CSSOM and still applies; pages without constructable stylesheets get the old `<style>` element.
+The bottom strip belongs to a recorded page, not to every page: `statusbar.js` asks `/page_self` (the browser process answers its pane's store row id; the console is 0), and renders nothing when no row exists. The console gets a separate compact bottom-right bar (`width:max-content`, no action cluster) showing the transient message and the `.tree` scroll percentage. It is injected alongside rail/scrollbar and uses the same page-side approach (CEF Views has no paint hook). The action cluster is `statusui.js`: Mark (unread ↔ read), Pin (orthogonal; pin is changed only here; drawn as a pushpin, outline unpinned and solid pinned, shared with the console row and filter), two RankFuse controls (importance/urgency, five fixed candidates) and the tag pill + picker, built from the same Solid runtime (`solid.js`) ported from mudra. The bar's full-width form carries the title, hover/link message, the tag pill, the controls and the scroll percentage; `status { actions false }` falls back to a bottom-right single-line chip, while an untracked non-console page gets no bar at all. Reads go to `/page_get` (row fields plus tag paths); writes use `/set_state`, `/set_pin`, `/set_rank`, `/set_tags`, each of which updates the row by id and comes back through `/delta` → `__skiff_page_delta` (the console keeps `__skiff_delta`; `app::delta` calls both names on every pane). Console rows therefore only toggle read/unread — the three-state `unread → read → pinned` click is retired (ADR-0006's earlier row description in mudra docs does not apply to skiff). Every injected stylesheet (status bar, `statusui` widgets, scrollbar, omnibar scroll list) is applied through `window.__skiff_style` as a constructed stylesheet (`document.adoptedStyleSheets`): a page whose CSP is `style-src 'nonce-…'` without `unsafe-inline` (Miniflux is one) drops `<style>` elements injected by JS, while a constructed stylesheet is CSSOM and still applies; pages without constructable stylesheets get the old `<style>` element.
 
 ## Keys
 

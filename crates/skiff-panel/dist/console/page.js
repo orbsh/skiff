@@ -4,6 +4,7 @@
 import { el, svg, clear, timeAgo, createEffect, createRoot } from "./dom.js";
 import { activePage } from "./api.js";
 import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker } from "./components.js";
+import { pinGlyph } from "./widgets.js";
 const PAGE_BATCH = 30;
 const STORE_KEY = "skiff.console.ui";
 const SCROLL_KEY = "skiff.console.page.scroll";
@@ -106,7 +107,7 @@ export function mount(scope) {
         if (kind === "unread") {
             return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" }));
         }
-        return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }), svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }));
+        return pinGlyph(false);
     };
     const pageFilters = [
         { key: "all", title: "show every page" },
@@ -562,10 +563,7 @@ export function mount(scope) {
         .filter((t) => t && !t.root && t.rank == null && t.rank_axis == null);
     const readGlyph = (p) => {
         if (p.pinned)
-            return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, [
-                svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }),
-                svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }),
-            ]);
+            return pinGlyph(true);
         if (p.read)
             return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [
                 svg("path", { d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }),

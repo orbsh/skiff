@@ -451,10 +451,12 @@
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
     // Every page (the console included) holds its content back from the left edge by `clearance`,
-    // measured from the page edge so 0 means no shift at all. The rule goes on the root element with
-    // box-sizing border-box; a constructed stylesheet (when present) keeps it out of the page's own
-    // inline style and is removed cleanly when clearance is 0.
-    const clear = Math.max(0, Number(cfg.clearance) || 0)
+    // measured from the page edge so 0 means no shift at all; the cap is twice the gutter (width +
+    // inset) so the shift cannot exceed twice what the rail itself occupies. The rule goes on the
+    // root element with box-sizing border-box; a constructed stylesheet (when present) keeps it out
+    // of the page's own inline style and is removed cleanly when clearance is 0.
+    const gutter = Math.max(0, Number(cfg.width) || 0) + Math.max(0, Number(cfg.inset) || 0)
+    const clear = Math.min(Math.max(0, Number(cfg.clearance) || 0), gutter * 2)
     if (typeof window.__skiff_style === 'function') {
       window.__skiff_style(
         '__skiff_rail_clear',

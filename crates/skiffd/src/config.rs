@@ -352,7 +352,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripClearance",
-        "how far page content is held back from the left edge to clear the rail, in px; measured from the page edge, 0 = no shift",
+        "how far page content is held back from the left edge to clear the rail, in px; measured from the page edge, 0 = no shift, max 2 * (width + inset)",
     ),
     (
         "stripCorner",

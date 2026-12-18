@@ -225,6 +225,7 @@ impl Verbs {
             "/set_pin" => self.set_pin(req),
             "/set_rank" => self.set_rank(req),
             "/page_get" => self.page_get(req),
+            "/pinned_page" => self.pinned_page(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
             "/delete" => self.delete_page(req),
@@ -1081,6 +1082,19 @@ impl Verbs {
         if crate::config::parse_value(kind, &text).is_none() {
             return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
         }
+        if key == "stripClearance" {
+            let value = crate::config::parse_value(crate::config::Kind::Int, &text)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let width = self.config.get("stripWidth").and_then(Value::as_f64).unwrap_or(4.0);
+            let inset = self.config.get("stripInset").and_then(Value::as_f64).unwrap_or(0.0);
+            let max = (width + inset) * 2.0;
+            if value > max {
+                return Err(format!(
+                    "setting: stripClearance max is {max} = 2 * (stripWidth + stripInset)"
+                ));
+            }
+        }
         if let Some(choices) = crate::config::choices_of(key)
             && !choices.contains(&text.as_str())
         {
@@ -1269,6 +1283,21 @@ impl Verbs {
             "pinned": st.is_pinned(),
             "read": st.read(),
         }))
+    }
+
+    /// The pinned page at `url`, if any: opening a link that is already pinned goes to that page
+    /// instead of making a second copy.
+    fn pinned_page(&self, req: &Value) -> Result<Value, String> {
+        let url = req.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.is_empty() {
+            return Ok(json!({ "ok": true, "page_id": null }));
+        }
+        let page_id = self
+            .store
+            .pinned_page_by_url(url)
+            .map_err(err)?
+            .map(|k| k.id);
+        Ok(json!({ "ok": true, "page_id": page_id }))
     }
 
     /// One page row by id, for the page-side status bar (it knows itself by URL, the browser
@@ -2128,9 +2157,17 @@ impl Verbs {
                     Some(v) => json!(v.to_string()),
                     None => Value::Null,
                 };
-                let (min, max, step) = crate::config::range_of(info.key)
-                    .map(|(a, b, c)| (json!(a), json!(b), json!(c)))
-                    .unwrap_or((Value::Null, Value::Null, Value::Null));
+                let (min, max, step) = match crate::config::range_of(info.key) {
+                    Some((min, mut max, step)) => {
+                        if info.key == "stripClearance" {
+                            let width = self.config.get("stripWidth").and_then(Value::as_f64).unwrap_or(4.0);
+                            let inset = self.config.get("stripInset").and_then(Value::as_f64).unwrap_or(0.0);
+                            max = (width + inset) * 2.0;
+                        }
+                        (json!(min), json!(max), json!(step))
+                    }
+                    None => (Value::Null, Value::Null, Value::Null),
+                };
                 let options = crate::config::choices_of(info.key)
                     .map(|values| json!(values))
                     .or_else(|| {

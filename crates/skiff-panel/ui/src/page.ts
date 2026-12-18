@@ -7,6 +7,7 @@ import type { Scope } from "./api.js";
 import { activePage } from "./api.js";
 import type { View } from "./view.js";
 import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker, type PickerRow, type PickerHandle } from "./components.js";
+import { pinGlyph } from "./widgets.js";
 
 type Page = any;
 type Tag = any;
@@ -105,9 +106,7 @@ export function mount(scope: Scope): View {
       return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
         svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" }));
     }
-    return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" },
-      svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }),
-      svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }));
+    return pinGlyph(false);
   };
   const pageFilters: { key: "all" | "unread" | "pin"; title: string }[] = [
     { key: "all", title: "show every page" },
@@ -484,10 +483,7 @@ export function mount(scope: Scope): View {
     .filter((t: Tag) => t && !t.root && t.rank == null && t.rank_axis == null);
 
   const readGlyph = (p: Page) => {
-    if (p.pinned) return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none" }, [
-      svg("circle", { cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9" }),
-      svg("circle", { cx: "12", cy: "12", r: "2.4", fill: "currentColor" }),
-    ]);
+    if (p.pinned) return pinGlyph(true);
     if (p.read) return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [
       svg("path", { d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }),
     ]);

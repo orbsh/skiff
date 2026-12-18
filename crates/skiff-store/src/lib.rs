@@ -1731,6 +1731,30 @@ impl SkiffStore {
         Ok(None)
     }
 
+    /// The pinned page at `url` (fragments ignored), preferring a live row over a closed one and the
+    /// newest id among equals. A pinned page is never opened twice: the browser asks this before
+    /// minting a row so opening the link again goes to the page the reader kept instead.
+    pub fn pinned_page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
+        let base = url.split('#').next().unwrap_or(url);
+        let mut closed: Option<PageKey> = None;
+        for k in all_keys(&self.pages)? {
+            let Some(p) = self.pages.get_row(&k)? else { continue };
+            if p.deleted_at != 0 || p.url.split('#').next().unwrap_or(&p.url) != base {
+                continue;
+            }
+            if !self.page_state(k.id)?.is_pinned() {
+                continue;
+            }
+            if p.closed_at == 0 {
+                return Ok(Some(k));
+            }
+            if closed.as_ref().map_or(true, |c| k.id > c.id) {
+                closed = Some(k);
+            }
+        }
+        Ok(closed)
+    }
+
     /// A page was opened (a new window, or a closed one revived): append the
     /// instant. Not called for focus changes — those are not opens.
     pub fn note_open(&mut self, page: u64, ts: u64) -> StoreResult<()> {

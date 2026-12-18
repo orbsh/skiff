@@ -148,6 +148,17 @@
     if (title != null) out.title = title;
     return out;
   }
+  var PUSH_PIN = "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z";
+  function pinGlyph(pinned) {
+    return svgOf("0 0 24 24", [{
+      t: "path",
+      d: PUSH_PIN,
+      fill: pinned ? "currentColor" : "none",
+      stroke: "currentColor",
+      "stroke-width": pinned ? "0" : "1.6",
+      "stroke-linejoin": "round"
+    }]);
+  }
   function Mark(props) {
     const readGlyph = (read) => read ? svgOf("0 0 24 24", [{ t: "path", d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }]) : svgOf("0 0 24 24", [{ t: "circle", cx: "12", cy: "12", r: "4.6", fill: "currentColor" }]);
     const btn = el("button", { class: "rd", "data-hint": "unread \u2014 click to mark read" }, readGlyph(false));
@@ -166,11 +177,6 @@
     return btn;
   }
   function Pin(props) {
-    const pinGlyph = (pinned) => {
-      const shapes = [{ t: "circle", cx: "12", cy: "12", r: "8.4", stroke: "currentColor", "stroke-width": "1.9", fill: "none" }];
-      if (pinned) shapes.push({ t: "circle", cx: "12", cy: "12", r: "2.4", fill: "currentColor" });
-      return svgOf("0 0 24 24", shapes);
-    };
     const btn = el("button", { class: "rd", "data-hint": "pin this page" }, pinGlyph(false));
     btn.addEventListener("click", (e) => {
       e.preventDefault();
