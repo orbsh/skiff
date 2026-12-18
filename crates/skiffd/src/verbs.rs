@@ -2014,8 +2014,8 @@ impl Verbs {
         Ok(json!({ "rules": rules, "file": crate::config::adblock_filters() }))
     }
 
-    /// The effective keymap for the settings page and the `?` overlay: defaults from `skiff-keys`
-    /// with the config's `keybindings` overrides folded in.
+    /// The effective keymap for the `?` overlay: defaults from `skiff-keys` with the config's
+    /// `keybindings` overrides folded in.
     fn keymap(&self) -> Result<Value, String> {
         let overrides = self
             .config

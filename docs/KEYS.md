@@ -134,9 +134,12 @@ no native backend answers.
 base / Shift / Alt / Alt+Shift zones coloured by function group. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
-hovering a zone lights the matching entry and shows the binding's tooltip. Every binding appears in
-its declared group order (Modes, Tabs, Move, Page, plus the synthetic Windows rows for `<digit>s`
-and `Alt+digit`). Esc or `?` closes it and reports `/session_done`.
+hovering a zone lights the matching entry and shows the binding's tooltip. Clicking a key entry in
+that list arms it (`press a key…`), and the next key combination writes the `keybindings` override
+through `/setting_set` (Esc cancels); the header's `restore defaults` drops the override with
+`/setting_reset`. The synthetic Windows rows (`<digit>s`, `Alt+digit`) are fixed and not editable.
+Every binding appears in its declared group order (Modes, Tabs, Move, Page, plus the synthetic
+Windows rows). Esc or `?` closes it and reports `/session_done`.
 
 ## Configuration
 
@@ -180,7 +183,8 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 - `rail { }` — reserved group for the console's rail switches.
 
 Writing settings: `/setting_set`, `/setting_reset` (a group or one key), `/setting_ls`; the console's
-settings page edits the same store rows. A write reloads the merged config and pushes
+settings page edits the same store rows, and `keybindings` is edited in the `?` overlay's key list
+(click a key entry to arm it; the console has no separate keyboard-shortcuts surface). A write reloads the merged config and pushes
 `/config_changed` to every registered window: console theme, rail geometry, hints, omnibar, scroll and
 status bar all re-read without a reload.
 

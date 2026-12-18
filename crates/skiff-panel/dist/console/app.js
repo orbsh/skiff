@@ -9,9 +9,8 @@ import * as adblock from "./adblock.js";
 import * as event from "./event.js";
 import * as extractor from "./extractor.js";
 import * as setting from "./setting.js";
-import * as keys from "./keys.js";
 import * as about from "./about.js";
-const BANDS = ["page", "tag", "hook", "adblock", "event", "extractor", "setting", "keys", "about"];
+const BANDS = ["page", "tag", "hook", "adblock", "event", "extractor", "setting", "about"];
 // The console chip alternates the console's page background and card/popover background per
 // surface instead of giving each surface its own colour. The theme owns both colours; the shipped
 // defaults stand in only when the config read failed.
@@ -24,7 +23,7 @@ const sectionList = () => {
     return BANDS.map((name, i) => ({ name, colour: tones[i % 2] }));
 };
 const MODULES = {
-    page, tag, hook, adblock, event, extractor, setting, keys, about,
+    page, tag, hook, adblock, event, extractor, setting, about,
 };
 async function main() {
     installPush();

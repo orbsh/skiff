@@ -1,8 +1,10 @@
 // `?`: the keymap overlay. The keyboard map is drawn from the daemon's `/keymap` (skiff-keys
-// defaults with the config `keybindings` overrides folded in), so the page, the console's keys page
-// and the browser's key handler all describe the same bindings. Each key is split into modifier
-// zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a table row
-// links the two halves, and the labels below the keyboard are borderless rows of keys -> action.
+// defaults with the config `keybindings` overrides folded in), so the order in `skiff-keys`, the
+// browser's key handler and this page all describe the same bindings. Each key is split into
+// modifier zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a
+// table entry links the two halves, the labels below the keyboard are borderless two-column rows of
+// keys -> action, and clicking a key in that list rebinds the action (Esc cancels; restore defaults
+// drops the override row).
 (() => {
   if (window.__skiff_help) return
 
@@ -15,12 +17,13 @@
       answer(payload)
     })
   }
-  function ask(verb, budget = 1500) {
+  function ask(verb, args = {}, budget = 1500) {
     return new Promise((resolve) => {
       if (!window.__skiff_invoke) return resolve(null)
       const id = window.__skiff_id()
       waiting.set(id, resolve)
-      window.__skiff_invoke(id, JSON.stringify({ verb }))
+      const body = { ...(args && typeof args === 'object' ? args : {}), verb }
+      window.__skiff_invoke(id, JSON.stringify(body))
       setTimeout(() => {
         if (waiting.delete(id)) resolve(null)
       }, budget)
@@ -31,17 +34,100 @@
   let overlay = null
   let onKey = null
   let tipEl = null
+  let statusEl = null
+  let armed = null
 
   function load() {
-    ask('/keymap').then((answer) => {
+    return ask('/keymap').then((answer) => {
       if (answer && Array.isArray(answer.bindings)) {
         keymap = answer
         if (overlay) render()
+      } else if (answer && answer.ok === false) {
+        setStatus(answer.err || 'cannot read the keymap')
       }
+      return answer
     })
   }
   load()
   window.__skiff_help_poke = load
+
+  function setStatus(text) {
+    if (!statusEl) return
+    statusEl.textContent = text || ''
+  }
+
+  function sameKeys(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+
+  function keySpec(ev) {
+    if (ev.ctrlKey || ev.metaKey) return null
+    let key = ev.key
+    if (key === 'Shift' || key === 'Alt' || key === 'Control' || key === 'Meta') return null
+    if (key === ' ') key = 'Space'
+    if (key !== 'Space' && Array.from(key).length !== 1) return null
+    if (ev.altKey) {
+      if (ev.shiftKey && /^[a-zA-Z]$/.test(key)) return `Alt+Shift+${key.toLowerCase()}`
+      if (/^[a-zA-Z]$/.test(key)) return `Alt+${key.toLowerCase()}`
+      return `Alt+${key}`
+    }
+    return key
+  }
+
+  function cancelArm() {
+    if (!armed) return
+    armed.button.textContent = armed.text
+    armed.button.classList.remove('arming')
+    armed = null
+  }
+
+  function arm(binding, button, text) {
+    cancelArm()
+    armed = { binding, button, text, action: binding.action || '' }
+    button.textContent = 'press a key…'
+    button.classList.add('arming')
+    if (tipEl) tipEl.style.display = 'none'
+  }
+
+  async function writeKeymap(overrides) {
+    setStatus('')
+    const sorted = {}
+    for (const k of Object.keys(overrides).sort()) sorted[k] = overrides[k]
+    const reply = await ask('/setting_set', { key: 'keybindings', value: JSON.stringify(sorted) }, 5000)
+    if (!reply || reply.ok === false) {
+      setStatus((reply && reply.err) || 'cannot save keybindings')
+      return
+    }
+    await load()
+  }
+
+  async function commitArm(spec) {
+    if (!armed) return
+    const action = armed.action
+    cancelArm()
+    const current = keymap && keymap.overrides && typeof keymap.overrides === 'object' && !Array.isArray(keymap.overrides)
+      ? keymap.overrides
+      : {}
+    const map = { ...current }
+    for (const k of Object.keys(map)) {
+      if (map[k] === action) delete map[k]
+    }
+    map[spec] = action
+    await writeKeymap(map)
+  }
+
+  async function resetKeybindings() {
+    cancelArm()
+    setStatus('')
+    const reply = await ask('/setting_reset', { key: 'keybindings' }, 5000)
+    if (!reply || reply.ok === false) {
+      setStatus((reply && reply.err) || 'cannot restore keybindings')
+      return
+    }
+    await load()
+  }
 
   const panelCss = [
     'position:fixed', 'inset:0', 'z-index:2147483647',
@@ -95,7 +181,8 @@
   }
 
   // These behaviours are not in DEFAULTS (they are implemented around the key table), but they are
-  // part of the key map the reader needs to see: a digit prefix and Alt+digit.
+  // part of the key map the reader needs to see: a digit prefix and Alt+digit. They are fixed, not
+  // rebindable rows.
   const EXTRA_ROWS = [
     {
       action: 'hintPrefix', group: 'Windows', label: 'hint into window instance',
@@ -108,6 +195,7 @@
       keys: ['Alt+0–9'],
     },
   ]
+  const FIXED_ACTIONS = new Set(EXTRA_ROWS.map((row) => row.action))
 
   // Physical layout: [id, span]. 15 units per row. Unbound context keys are drawn plain gray.
   const ROWS = [
@@ -204,14 +292,36 @@
       .help-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px}
       .help-cell{display:flex;align-items:baseline;gap:10px;padding:3px 6px;border-radius:4px;min-width:0}
       .help-cell.hot{background:rgba(255,255,255,.1)}
-      .help-keys{flex:0 0 9em;color:#ffd479;white-space:normal}
+      .help-keys{flex:0 0 9em;color:#ffd479;white-space:normal;font:inherit;border:0;background:transparent;padding:0;text-align:left}
+      button.help-keys{cursor:pointer}
+      button.help-keys:hover{text-decoration:underline}
+      button.help-keys.changed{color:#ffb347;text-decoration:underline dotted}
+      button.help-keys.arming{color:#fff;background:rgba(255,255,255,.14);border-radius:3px;padding:0 4px}
       .help-label{color:#e6eef7;min-width:0}
+      .help-reset{font:inherit;font-size:11px;color:#e6eef7;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:2px 8px;cursor:pointer}
+      .help-reset:hover{background:rgba(255,255,255,.16)}
+      .help-status{color:#ff9b9b;font-size:11px}
     `
     box.appendChild(style)
 
     const head = document.createElement('div')
-    head.textContent = 'keyboard shortcuts — Esc or ? to close'
-    head.style.cssText = 'opacity:.65;margin-bottom:8px;letter-spacing:.02em'
+    head.style.cssText = 'display:flex;align-items:center;gap:10px;margin-bottom:8px;letter-spacing:.02em'
+    const title = document.createElement('span')
+    title.textContent = 'keyboard shortcuts — click a key to rebind · Esc or ? to close'
+    title.style.cssText = 'opacity:.65;flex:1 1 auto'
+    const status = document.createElement('span')
+    status.className = 'help-status'
+    statusEl = status
+    const reset = document.createElement('button')
+    reset.type = 'button'
+    reset.className = 'help-reset'
+    reset.textContent = 'restore defaults'
+    reset.title = 'restore every binding to the default keymap'
+    reset.addEventListener('click', (event) => {
+      event.stopPropagation()
+      void resetKeybindings()
+    })
+    head.append(title, status, reset)
     box.appendChild(head)
     if (!keymap || !Array.isArray(keymap.bindings)) {
       const loading = document.createElement('div')
@@ -413,10 +523,23 @@
           const cell = document.createElement('div')
           cell.className = 'help-cell'
           cell.dataset.action = b.action || ''
-          const keys = document.createElement('span')
-          keys.className = 'help-keys'
           const keyText = (b.keys || []).join(' / ') || '—'
+          const editable = !FIXED_ACTIONS.has(b.action)
+          const keys = document.createElement(editable ? 'button' : 'span')
+          keys.className = 'help-keys'
           keys.textContent = keyText
+          const defaultsText = Array.isArray(b.default) ? b.default.join(' / ') : ''
+          if (editable) {
+            keys.type = 'button'
+            keys.title = defaultsText
+              ? `default: ${defaultsText} — click and press a new key (Esc cancels)`
+              : 'click and press a new key (Esc cancels)'
+            if (!sameKeys(b.keys, b.default)) keys.classList.add('changed')
+            keys.addEventListener('click', (event) => {
+              event.stopPropagation()
+              arm(b, keys, keyText)
+            })
+          }
           const label = document.createElement('span')
           label.className = 'help-label'
           label.textContent = b.label || b.action
@@ -438,12 +561,14 @@
 
   function close(notify) {
     if (!overlay) return
+    cancelArm()
     if (onKey) window.removeEventListener('keydown', onKey, true)
     overlay.removeEventListener('click', onClick)
     overlay.remove()
     overlay = null
     onKey = null
     tipEl = null
+    statusEl = null
     if (notify && window.__skiff_invoke) {
       window.__skiff_invoke(0, JSON.stringify({ verb: '/session_done' }))
     }
@@ -470,6 +595,16 @@
     onKey = (event) => {
       event.preventDefault()
       event.stopPropagation()
+      if (armed) {
+        if (event.key === 'Escape') {
+          cancelArm()
+          return
+        }
+        const spec = keySpec(event)
+        if (!spec) return
+        void commitArm(spec)
+        return
+      }
       if (event.key === 'Escape' || event.key === '?') close(true)
     }
     window.addEventListener('keydown', onKey, true)
