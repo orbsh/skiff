@@ -1,7 +1,11 @@
-// `/`: the page's find bar. The page side is only the small box and its keys; the actual search is
-// `CefBrowserHost::Find`, the browser's own find-in-page engine (it highlights all matches and
-// scrolls the active one into view). Results come back through `window.__skiff_find_result`, called
-// from the browser's FindHandler.
+// `/`: the page's find bar and in-page search.
+//
+// The search itself lives here rather than in `CefBrowserHost::Find`: CEF finds text inside the
+// chrome skiff injects into the page (the bottom status bar is the reported case), with no way to
+// exclude a subtree. Walking the page's own text nodes lets us skip every skiff-injected root,
+// highlight through the CSS Custom Highlight API (no DOM mutation) and keep `n`/`p`/Enter/Esc
+// under our control: n/p move the current match, Enter selects the current match and closes the
+// bar, Esc closes it and restores the selection and scroll positions from before the search.
 (() => {
   if (window.__skiff_find) return
 
@@ -19,6 +23,8 @@
   font-variant-numeric: tabular-nums; }
 .skiff-find .fi-btn { all: unset; cursor: pointer; padding: 0 4px; opacity: 0.65; }
 .skiff-find .fi-btn:hover { opacity: 1; }
+::highlight(skiff-find-match) { background-color: #ffe58f; color: #1f1f1f; }
+::highlight(skiff-find-current) { background-color: #ff9f1a; color: #111111; }
 `
   function style() {
     if (typeof window.__skiff_style === 'function') {
@@ -31,62 +37,235 @@
     ;(document.head || document.documentElement).appendChild(node)
   }
 
-  function send(body) {
-    if (!window.__skiff_invoke) return
-    window.__skiff_invoke(0, JSON.stringify({ verb: '/find', ...body }))
-  }
-  function stop() {
-    if (!window.__skiff_invoke) return
-    window.__skiff_invoke(0, JSON.stringify({ verb: '/find_stop' }))
-  }
+  // Every DOM tree skiff injects into a page is excluded from the search. Statusbar / statusui
+  // are the visible ones; the rest keep their own text out of the hit list too.
+  const SKIP = [
+    'script', 'style', 'noscript', 'template', 'textarea', 'select', 'option',
+    '#skiff-bar-root', '#skiff-find', '.skiff-find', '.skiff-ui', '[id^="__skiff_"]',
+  ].join(',')
+
+  const MATCH_NAME = 'skiff-find-match'
+  const CURRENT_NAME = 'skiff-find-current'
 
   let bar = null
   let input = null
   let countEl = null
   let text = ''
+  let ranges = []
+  let active = 0
+  let onKey = null
+  let saved = null
 
-  function setCount(count, ordinal) {
+  function setCount() {
     if (!countEl) return
-    if (!count) {
-      countEl.textContent = text ? '0/0' : ''
+    if (!text) {
+      countEl.textContent = ''
+    } else if (!ranges.length) {
+      countEl.textContent = '0/0'
     } else {
-      countEl.textContent = `${ordinal || 1}/${count}`
+      countEl.textContent = `${active + 1}/${ranges.length}`
     }
   }
-  window.__skiff_find_result = (count, ordinal) => setCount(count, ordinal)
 
-  function close() {
-    if (!bar) return
-    const old = bar
+  function clearHighlights() {
+    if (window.CSS && window.CSS.highlights) {
+      window.CSS.highlights.delete(MATCH_NAME)
+      window.CSS.highlights.delete(CURRENT_NAME)
+    }
+  }
+
+  function paint() {
+    setCount()
+    if (!ranges.length) {
+      clearHighlights()
+      return
+    }
+    if (typeof window.Highlight !== 'function' || !(window.CSS && window.CSS.highlights)) return
+    const all = new window.Highlight()
+    for (const range of ranges) all.add(range)
+    const current = new window.Highlight(ranges[active])
+    window.CSS.highlights.set(MATCH_NAME, all)
+    window.CSS.highlights.set(CURRENT_NAME, current)
+  }
+
+  function scrollToActive() {
+    const range = ranges[active]
+    if (!range) return
+    const node = range.startContainer
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+    if (el && el.scrollIntoView) {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+    }
+  }
+
+  function visible(el, cache) {
+    const chain = []
+    let cur = el
+    while (cur) {
+      if (cache.has(cur)) {
+        const known = cache.get(cur)
+        for (const e of chain) cache.set(e, known)
+        return known
+      }
+      const cs = getComputedStyle(cur)
+      const hidden = cur.hidden || cs.display === 'none' || cs.visibility === 'hidden' ||
+        cs.visibility === 'collapse' || cs.opacity === '0'
+      chain.push(cur)
+      if (hidden) {
+        for (const e of chain) cache.set(e, false)
+        return false
+      }
+      cur = cur.parentElement
+    }
+    for (const e of chain) cache.set(e, true)
+    return true
+  }
+
+  function collect(query) {
+    const out = []
+    if (!document.body || !query) return out
+    const needle = query.toLowerCase()
+    const cache = new Map()
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT
+        const parent = node.parentElement
+        if (!parent || parent.closest(SKIP)) return NodeFilter.FILTER_REJECT
+        if (!visible(parent, cache)) return NodeFilter.FILTER_REJECT
+        return NodeFilter.FILTER_ACCEPT
+      },
+    })
+    let node
+    while ((node = walker.nextNode())) {
+      const hay = node.nodeValue.toLowerCase()
+      let at = 0
+      while ((at = hay.indexOf(needle, at)) !== -1) {
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + needle.length)
+        out.push(range)
+        at += needle.length
+      }
+    }
+    return out
+  }
+
+  function refresh(resetActive) {
+    if (!text) {
+      ranges = []
+      active = 0
+      clearHighlights()
+      setCount()
+      return
+    }
+    ranges = collect(text)
+    if (!ranges.length) {
+      active = 0
+      clearHighlights()
+      setCount()
+      return
+    }
+    if (resetActive || active >= ranges.length) active = 0
+    paint()
+    scrollToActive()
+  }
+
+  function step(delta) {
+    if (!ranges.length) return
+    active = (active + delta + ranges.length) % ranges.length
+    paint()
+    scrollToActive()
+    if (input) input.focus({ preventScroll: true })
+  }
+
+  function saveSelection() {
+    const sel = window.getSelection()
+    const out = []
+    if (!sel) return out
+    for (let i = 0; i < sel.rangeCount; i++) out.push(sel.getRangeAt(i).cloneRange())
+    return out
+  }
+
+  function restoreSelection(savedRanges) {
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    for (const range of savedRanges) {
+      try { sel.addRange(range) } catch (e) { /* range no longer in the document */ }
+    }
+  }
+
+  function snapshot() {
+    const scrolls = []
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollTop || el.scrollLeft) scrolls.push([el, el.scrollTop, el.scrollLeft])
+    }
+    return {
+      x: window.scrollX,
+      y: window.scrollY,
+      scrolls,
+      sel: saveSelection(),
+      active: document.activeElement,
+    }
+  }
+
+  function restoreSnapshot(snap) {
+    restoreSelection(snap.sel)
+    for (const [el, top, left] of snap.scrolls) {
+      if (el.isConnected) {
+        el.scrollTop = top
+        el.scrollLeft = left
+      }
+    }
+    window.scrollTo(snap.x, snap.y)
+    if (snap.active && snap.active.focus && snap.active.isConnected) {
+      try { snap.active.focus({ preventScroll: true }) } catch (e) { /* not focusable */ }
+    }
+  }
+
+  function teardown() {
+    clearHighlights()
+    if (onKey) window.removeEventListener('keydown', onKey, true)
+    onKey = null
+    if (bar) bar.remove()
     bar = null
     input = null
     countEl = null
     text = ''
-    old.remove()
-    if (onEsc) window.removeEventListener('keydown', onEsc, true)
-    onEsc = null
-    stop()
+    ranges = []
+    active = 0
   }
 
-  function step(forward) {
-    if (!text) return
-    send({ text, forward, find_next: true })
-    if (input) input.focus()
+  function cancel() {
+    const snap = saved
+    saved = null
+    teardown()
+    if (snap) restoreSnapshot(snap)
   }
 
-  let onEsc = null
+  function accept() {
+    if (!ranges.length) return
+    const range = ranges[active]
+    const sel = window.getSelection()
+    if (sel) {
+      sel.removeAllRanges()
+      sel.addRange(range.cloneRange())
+    }
+    saved = null
+    teardown()
+  }
 
   function show() {
     if (bar && !bar.isConnected) {
-      bar = null
-      input = null
-      countEl = null
+      teardown()
+      saved = null
     }
     if (bar) {
       input.focus()
       input.select()
       return
     }
+    saved = snapshot()
     style()
     bar = document.createElement('div')
     bar.id = 'skiff-find'
@@ -95,9 +274,10 @@
     const prev = document.createElement('button')
     prev.className = 'fi-btn'
     prev.type = 'button'
-    prev.title = 'previous match (Shift+Enter)'
+    prev.title = 'previous match (p)'
     prev.textContent = '‹'
-    prev.addEventListener('click', () => step(false))
+    prev.addEventListener('mousedown', (event) => event.preventDefault())
+    prev.addEventListener('click', () => step(-1))
 
     input = document.createElement('input')
     input.className = 'fi'
@@ -112,47 +292,67 @@
     const next = document.createElement('button')
     next.className = 'fi-btn'
     next.type = 'button'
-    next.title = 'next match (Enter)'
+    next.title = 'next match (n)'
     next.textContent = '›'
-    next.addEventListener('click', () => step(true))
+    next.addEventListener('mousedown', (event) => event.preventDefault())
+    next.addEventListener('click', () => step(1))
 
     const closeBtn = document.createElement('button')
     closeBtn.className = 'fi-btn'
     closeBtn.type = 'button'
     closeBtn.title = 'close (Esc)'
     closeBtn.textContent = '×'
-    closeBtn.addEventListener('click', close)
+    closeBtn.addEventListener('click', cancel)
 
     input.addEventListener('input', () => {
       text = input.value
-      if (!text) {
-        countEl.textContent = ''
-        stop()
-        return
-      }
-      send({ text, forward: true, find_next: false })
+      refresh(true)
     })
     input.addEventListener('keydown', (event) => {
+      if (event.isComposing) return
       event.stopPropagation()
       if (event.key === 'Enter') {
         event.preventDefault()
-        step(!event.shiftKey)
+        accept()
       } else if (event.key === 'Escape') {
         event.preventDefault()
-        close()
+        cancel()
+      } else if (event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        step(1)
+      } else if (event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        step(-1)
       }
     })
 
     bar.append(prev, input, countEl, next, closeBtn)
     ;(document.body || document.documentElement).appendChild(bar)
-    onEsc = (event) => {
-      if (event.key === 'Escape' && bar) {
+    onKey = (event) => {
+      if (!bar || event.isComposing) return
+      if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        close()
+        cancel()
+        return
+      }
+      if (event.target === input) return
+      if (event.key === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        step(1)
+      } else if (event.key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        step(-1)
+      } else if (event.key === 'Enter') {
+        event.preventDefault()
+        accept()
+      } else if (event.key === '/') {
+        event.preventDefault()
+        input.focus()
+        input.select()
       }
     }
-    window.addEventListener('keydown', onEsc, true)
+    window.addEventListener('keydown', onKey, true)
     input.focus()
     input.select()
   }

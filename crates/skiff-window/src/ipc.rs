@@ -304,8 +304,6 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/active_pages" => Some(crate::app::active_pages()),
         // Which store row this pane is showing; the page's status bar reads itself by this id.
         "/page_self" => Some(crate::app::page_self(browser)),
-        "/find" => Some(crate::app::find_command(browser, &value)),
-        "/find_stop" => Some(crate::app::find_stop(browser)),
         // The rows a write burst moved, pushed down the window lease by the daemon.
         "/delta" => {
             let delta = value.get("delta")?.clone();

@@ -3119,64 +3119,6 @@ pub(crate) fn request_handler() -> RequestHandler {
     AdGuard::new()
 }
 
-wrap_find_handler! {
-    struct Finder;
-
-    impl FindHandler {
-        fn on_find_result(
-            &self,
-            browser: Option<&mut Browser>,
-            _identifier: i32,
-            count: i32,
-            _selection_rect: Option<&Rect>,
-            active_match_ordinal: i32,
-            _final_update: i32,
-        ) {
-            let Some(frame) = browser.and_then(|b| b.main_frame()) else { return };
-            let code = format!(
-                "window.__skiff_find_result && window.__skiff_find_result({count}, {active_match_ordinal})"
-            );
-            frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
-        }
-    }
-}
-
-/// `/find`: drive the browser's find-in-page engine for the page's find bar.
-pub fn find_command(browser: Option<&Browser>, request: &Value) -> String {
-    let Some(browser) = browser else {
-        return r#"{"ok":false,"err":"no browser"}"#.to_string();
-    };
-    let Some(host) = browser.host() else {
-        return r#"{"ok":false,"err":"no host"}"#.to_string();
-    };
-    let text = request.get("text").and_then(Value::as_str).unwrap_or("");
-    if text.is_empty() {
-        host.stop_finding(0);
-        return r#"{"ok":true}"#.to_string();
-    }
-    let forward = request.get("forward").and_then(Value::as_bool).unwrap_or(true);
-    let match_case = request.get("match_case").and_then(Value::as_bool).unwrap_or(false);
-    let find_next = request.get("find_next").and_then(Value::as_bool).unwrap_or(false);
-    let text = CefString::from(text);
-    host.find(
-        Some(&text),
-        i32::from(forward),
-        i32::from(match_case),
-        i32::from(find_next),
-    );
-    r#"{"ok":true}"#.to_string()
-}
-
-/// `/find_stop`: close the find bar and stop highlighting matches.
-pub fn find_stop(browser: Option<&Browser>) -> String {
-    if let Some(browser) = browser {
-        if let Some(host) = browser.host() {
-            host.stop_finding(0);
-        }
-    }
-    r#"{"ok":true}"#.to_string()
-}
-
 wrap_client! {
     struct SkiffClient {
         window: WindowSlot,
@@ -3198,9 +3140,6 @@ wrap_client! {
         }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(Page::new())
-        }
-        fn find_handler(&self) -> Option<FindHandler> {
-            Some(Finder::new())
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(Life::new(self.id.clone()))
