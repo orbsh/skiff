@@ -24,10 +24,19 @@
   // everything but name.
   const EXPLICIT = 'a[href], button, input, textarea, select, [contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only], [role=button], [onclick]'
 
+  // Physical keyboard halves for one-handed hints. Hints are Latin keycaps, so the sides follow the
+  // standard US layout: digits 1-5 and the left letter columns vs 6-0 and the right columns. Shifted
+  // symbols are included so a configured pool can use them; any character not mapped to a side is
+  // dropped in one-hand mode rather than guessed onto a hand.
+  const LEFT_HAND = new Set('`12345qwertasdfgzxcvb~!@#$%QWERTASDFGZXCVB'.split(''))
+  const RIGHT_HAND = new Set('67890-=yuiop[]\\hjkl;\'nm,./^&*()_+YUIOP{}|HJKL:"NM<>?'.split(''))
+  const DEFAULT_POOL = 'asdfghjkl;qwertyuiopzxcv'
+
   // The label's own tokens, from `hint { … }` in config.kdl. The defaults are what a cold config
   // means, so a page whose config read never lands still draws labels worth reading.
   const skin = {
-    chars: 'asdfghjkl;qwertyuiopzxcv',
+    chars: DEFAULT_POOL,
+    hand: 'both',
     size: 14,
     fg: '#e6eef7',
     bg: 'oklch(0.277 0 0)',
@@ -39,6 +48,19 @@
   }
 
   let session = null // { root, nodes, typed, mode, pool }
+
+  /** The usable pool for a hand mode: `both` is the configured string unchanged; `left`/`right`
+   *  filters it to characters physically on that hand while preserving its order. If filtering
+   *  leaves fewer than two keys, fall back to the default pool filtered the same way so a session
+   *  can always paint. */
+  function poolFor(chars, hand) {
+    const base = chars && chars.length > 1 ? chars : DEFAULT_POOL
+    if (hand !== 'left' && hand !== 'right') return base
+    const allowed = hand === 'left' ? LEFT_HAND : RIGHT_HAND
+    const filtered = Array.from(base).filter((ch) => allowed.has(ch)).join('')
+    if (filtered.length > 1) return filtered
+    return hand === 'left' ? 'asdfgqwertzxcv' : 'hjkl;yuiop'
+  }
 
   // ---- the browser channel ----
   const waiting = new Map()
@@ -78,6 +100,7 @@
     const c = answer && answer.config
     if (!c) return
     if (typeof c.hintChars === 'string' && c.hintChars.length > 1) skin.chars = c.hintChars
+    if (c.hintHand === 'both' || c.hintHand === 'left' || c.hintHand === 'right') skin.hand = c.hintHand
     if (typeof c.hintFontSize === 'number') skin.size = c.hintFontSize
     if (typeof c.hintOpacity === 'number') skin.opacity = c.hintOpacity
     if (typeof c.hintBlur === 'number') skin.blur = c.hintBlur
@@ -362,7 +385,7 @@
     }
     const els = clickable()
     if (!els.length) return 'no clickable elements'
-    const pool = skin.chars.length > 1 ? skin.chars : 'asdfghjkl;'
+    const pool = poolFor(skin.chars, skin.hand)
     const list = codes(els.length, pool)
 
     const root = document.createElement('div')

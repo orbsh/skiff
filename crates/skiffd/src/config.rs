@@ -67,6 +67,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("borderWidth", "hintBorderWidth"),
             ("blur", "hintBlur"),
             ("chars", "hintChars"),
+            ("hand", "hintHand"),
             ("fontSize", "hintFontSize"),
             ("opacity", "hintOpacity"),
             // the label's case is the label's: a hint is a keycap, and a keycap
@@ -245,7 +246,10 @@ const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 
 /// Keys with a fixed list of string values: the console draws a select, and
 /// `/setting_set` refuses anything outside the list.
-const CHOICES: &[(&str, &[&str])] = &[("stripActive", &["highlight", "expand"])];
+const CHOICES: &[(&str, &[&str])] = &[
+    ("stripActive", &["highlight", "expand"]),
+    ("hintHand", &["both", "left", "right"]),
+];
 
 /// The allowed strings for a choice key, if it is one.
 pub fn choices_of(key: &str) -> Option<&'static [&'static str]> {
@@ -412,6 +416,7 @@ const LABELS: &[(&str, &str)] = &[
     ("hintBorderWidth", "Border width"),
     ("hintBlur", "Label blur"),
     ("hintChars", "Hint characters"),
+    ("hintHand", "Typing hand"),
     ("hintFontSize", "Font size"),
     ("hintOpacity", "Label opacity"),
     ("hintTextUpper", "Label letter case"),
@@ -548,6 +553,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "hintChars",
         "Characters assigned to links in this order. Put the easiest keys to type first.",
+    ),
+    (
+        "hintHand",
+        "Which hand types the hint labels. Both uses the full character pool unchanged. Left or right keeps only keys physically on that hand (US QWERTY layout), preserving the configured order, for one-handed typing.",
     ),
     ("hintFontSize", "Size of the hint characters in pixels."),
     (
@@ -1324,6 +1333,20 @@ mod tests {
     }
 
     #[test]
+    fn hint_hand_is_a_three_way_choice() {
+        assert_eq!(control_of("hintHand"), "choice");
+        assert_eq!(
+            choices_of("hintHand"),
+            Some(&["both", "left", "right"][..])
+        );
+        let mut merged = parse("hint {\n    hand \"left\"\n}\n").unwrap();
+        assert_eq!(merged["hintHand"], json!("left"));
+        let refused = apply_overrides(&mut merged, &[("hintHand".into(), "middle".into())]);
+        assert_eq!(refused, vec!["hintHand".to_string()]);
+        assert_eq!(merged["hintHand"], json!("left"));
+    }
+
+    #[test]
     fn a_group_inside_default_means_what_it_means_at_the_top() {
         // `default { }` states which LAYER its children belong to — the numbers a
         // section is reset to — and nothing else. Parsing treats them as the same
@@ -1611,6 +1634,7 @@ scroll { stepLines 4 }
         .unwrap();
         assert_eq!(cfg["statusHeight"], json!(16));
         assert_eq!(cfg["hintChars"], json!("asdfghjkl;qwertyuiopzxcv"));
+        assert_eq!(cfg["hintHand"], json!("both"));
         assert_eq!(cfg["scrollStepLines"], json!(1));
         assert_eq!(cfg["cmdBg"], json!("oklch(0.956 0.055 96.2)"));
         assert_eq!(cfg["cmdFg"], json!("oklch(0.344 0.007 48.5)"));

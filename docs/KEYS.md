@@ -161,8 +161,7 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text
   field has focus; `Esc` in the field returns to normal mode.
-- `hint { fg bg borderColor borderWidth blur chars fontSize opacity textUpper }` — hint labels
-  (`chars` is the assignment pool in order; `textUpper` draws capitals).
+- `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; `textUpper` draws capitals).
 - `console { bg fg panel chip line muted }` — the console's palette.
 - `scroll { stepLines overlapPercent markColor }` — scroll keys and the page-break marker.
 - `command { bg fg opacity scrollbar }` — the omnibar and command-panel palette: `bg` is the hue (default gruvbox light yellow `oklch(0.956 0.055 96.2)`), `fg` the text colour, `opacity` the alpha, plus the candidate scrollbar width.
