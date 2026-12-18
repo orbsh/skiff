@@ -104,6 +104,35 @@ pub const CHANNEL: &str = r#"
       try { listener(id, payload) } catch (e) { /* one consumer's bug is not another's */ }
     }
   }
+  // A page's CSP may forbid inline <style> (style-src 'nonce-…' without unsafe-inline), which
+  // drops every chrome style element on that page. A constructed stylesheet is CSSOM, not inline
+  // style, so it still applies; pages without constructable stylesheets fall back to <style>.
+  const sheets = new Map()
+  window.__skiff_style = (id, css) => {
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+      try {
+        let sheet = sheets.get(id)
+        if (sheet) {
+          sheet.replaceSync(css)
+        } else {
+          sheet = new CSSStyleSheet()
+          sheet.replaceSync(css)
+          document.adoptedStyleSheets = document.adoptedStyleSheets.concat(sheet)
+          sheets.set(id, sheet)
+        }
+        return
+      } catch (e) {
+        sheets.delete(id)
+      }
+    }
+    let node = document.getElementById(id)
+    if (!node) {
+      node = document.createElement('style')
+      node.id = id
+      ;(document.head || document.documentElement).appendChild(node)
+    }
+    node.textContent = css
+  }
 })()
 "#;
 

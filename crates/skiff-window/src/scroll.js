@@ -175,11 +175,16 @@
   function mount() {
     // The native bar goes. `display:none` on the pseudo-element is what actually removes it in this
     // engine; `scrollbar-width` alone left a white track sitting exactly where the line belongs.
-    const style = document.createElement('style')
-    style.textContent =
+    const scrollCss =
       'html,body{scrollbar-width:none!important;-ms-overflow-style:none!important}' +
       'html::-webkit-scrollbar,body::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}'
-    document.documentElement.appendChild(style)
+    if (typeof window.__skiff_style === 'function') {
+      window.__skiff_style('skiff-scroll-style', scrollCss)
+    } else {
+      const style = document.createElement('style')
+      style.textContent = scrollCss
+      document.documentElement.appendChild(style)
+    }
 
     const line = document.createElement('div')
     line.id = '__skiff_scroll'

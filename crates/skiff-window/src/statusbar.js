@@ -170,12 +170,7 @@
   // ---- config tokens -------------------------------------------------------
   function inject() {
     let st = document.getElementById('skiff-status-style')
-    if (!st) {
-      st = document.createElement('style')
-      st.id = 'skiff-status-style'
-      ;(document.head || document.documentElement).appendChild(st)
-    }
-    st.textContent = [
+    const css = [
       ':root{',
       `--skiff-bar-bg:${cfg.statusBg};--skiff-bar-fg:${fgFor(cfg.statusBg, cfg.statusFg)};`,
       `--skiff-insert-bg:${cfg.insertBg};--skiff-insert-fg:${fgFor(cfg.insertBg, cfg.insertFg)};`,
@@ -189,6 +184,16 @@
       '#skiff-bar[data-frost="on"]{backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);',
       '-webkit-backdrop-filter:blur(var(--skiff-blur)) saturate(1.4);}',
     ].join('')
+    if (typeof window.__skiff_style === 'function') {
+      window.__skiff_style('skiff-status-style', css)
+      return
+    }
+    if (!st) {
+      st = document.createElement('style')
+      st.id = 'skiff-status-style'
+      ;(document.head || document.documentElement).appendChild(st)
+    }
+    st.textContent = css
   }
 
   function applyConfig(c) {

@@ -238,6 +238,10 @@
 .skiff-ui .plus-b:hover { opacity: 1; }
 .skiff-ui .plus-b svg { width: 10px; height: 10px; display: block; }
 `;
+    if (typeof window.__skiff_style === 'function') {
+      window.__skiff_style('skiff-ui-style', css);
+      return;
+    }
     const node = document.createElement("style");
     node.id = "skiff-ui-style";
     node.textContent = css;

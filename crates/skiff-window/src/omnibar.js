@@ -598,16 +598,21 @@
     box.appendChild(list)
 
     // The list's scrollbar: a thumb and nothing else — no track, no frame, no radius. Pseudo-element
-    // rules cannot ride in an inline style, so the panel carries one scoped <style>.
+    // rules cannot ride in an inline style, so the panel carries one scoped stylesheet.
     document.getElementById('__skiff_omnibar_scroll')?.remove()
-    const sheet = document.createElement('style')
-    sheet.id = '__skiff_omnibar_scroll'
-    sheet.textContent =
+    const scrollCss =
       `#__skiff_omnibar_box::-webkit-scrollbar{width:${skin.scrollbar}px;height:${skin.scrollbar}px;background:transparent}` +
       '#__skiff_omnibar_box::-webkit-scrollbar-track{background:transparent;border:none}' +
       `#__skiff_omnibar_box::-webkit-scrollbar-thumb{background:${tint(skin.fg, 0.45)};border:none;border-radius:0}` +
       '#__skiff_omnibar_box::-webkit-scrollbar-corner{background:transparent}'
-    document.documentElement.appendChild(sheet)
+    if (typeof window.__skiff_style === 'function') {
+      window.__skiff_style('__skiff_omnibar_scroll', scrollCss)
+    } else {
+      const sheet = document.createElement('style')
+      sheet.id = '__skiff_omnibar_scroll'
+      sheet.textContent = scrollCss
+      document.documentElement.appendChild(sheet)
+    }
 
     root.appendChild(field)
     root.appendChild(box)
