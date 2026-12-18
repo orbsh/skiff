@@ -290,24 +290,42 @@ function rawValue(v) {
 function errorText(e) {
     return e instanceof Error ? e.message : String(e);
 }
-// A two-sided capsule: both labels sit in one pill and the filled knob slides to the chosen side.
-// Clicking anywhere flips it to the other end — the whole pill is the hit target, not a checkbox.
+// A capsule switch: every label sits in one pill and the filled knob slides behind the chosen
+// segment. With two labels the whole pill flips to the other end; with three or more the clicked
+// segment is picked, so the middle option (for example "both") can sit between its two sides.
 function segmented(labels, initial, onPick) {
-    const [at, setAt] = createSignal(initial === 1 ? 1 : 0);
+    const [at, setAt] = createSignal(Math.max(0, Math.min(labels.length - 1, initial)));
+    const many = labels.length > 2;
     const knob = el("span", { class: "set-seg-knob" });
-    const track = el("button", {
+    const pick = (next) => {
+        if (next === at())
+            return;
+        setAt(next);
+        onPick(next);
+    };
+    const props = {
         type: "button",
         class: "set-seg",
-        role: "switch",
-        "aria-checked": () => (at() === 1 ? "true" : "false"),
-        onClick: () => {
-            const next = at() === 0 ? 1 : 0;
-            setAt(next);
-            onPick(next);
+        onClick: (ev) => {
+            if (!many)
+                return pick(at() === 0 ? 1 : 0);
+            const rect = track.getBoundingClientRect();
+            const step = Math.max(1, (rect.width - 6) / labels.length);
+            const next = Math.max(0, Math.min(labels.length - 1, Math.floor((ev.clientX - rect.left - 3) / step)));
+            pick(next);
         },
-    }, knob, labels.map((label, i) => el("span", { class: () => "set-seg-opt" + (at() === i ? " on" : "") }, label)));
+    };
+    if (many)
+        props.role = "radiogroup";
+    else {
+        props.role = "switch";
+        props["aria-checked"] = () => (at() === 1 ? "true" : "false");
+    }
+    const track = el("button", props, knob, labels.map((label, i) => el("span", { class: () => "set-seg-opt" + (at() === i ? " on" : ""), "data-seg": i }, label)));
+    track.style.setProperty("--seg-n", String(labels.length));
+    track.style.setProperty("--seg-ch", String(Math.max(1, ...labels.map((label) => label.length))));
     createEffect(() => {
-        knob.style.transform = at() === 1 ? "translateX(100%)" : "translateX(0%)";
+        knob.style.transform = `translateX(${at() * 100}%)`;
     });
     return track;
 }
@@ -509,7 +527,7 @@ export function mount(scope) {
         else if (control === "choice") {
             const options = Array.isArray(row.options) && row.options.length ? row.options : [raw];
             const initial = Math.max(0, options.indexOf(raw));
-            if (options.length === 2) {
+            if (options.length > 1) {
                 body = el("div", { class: "set-slot" }, segmented(options, initial, (i) => save(options[i])));
             }
             else {

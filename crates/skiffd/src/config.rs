@@ -248,7 +248,7 @@ const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 /// `/setting_set` refuses anything outside the list.
 const CHOICES: &[(&str, &[&str])] = &[
     ("stripActive", &["highlight", "expand"]),
-    ("hintHand", &["both", "left", "right"]),
+    ("hintHand", &["left", "both", "right"]),
 ];
 
 /// The allowed strings for a choice key, if it is one.
@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(control_of("hintHand"), "choice");
         assert_eq!(
             choices_of("hintHand"),
-            Some(&["both", "left", "right"][..])
+            Some(&["left", "both", "right"][..])
         );
         let mut merged = parse("hint {\n    hand \"left\"\n}\n").unwrap();
         assert_eq!(merged["hintHand"], json!("left"));

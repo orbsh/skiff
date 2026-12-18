@@ -644,19 +644,20 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .inplace.text { right: 0; }
 .inplace.check { top: 2px; transform: none; left: 0; }
 
-/* Two-sided capsule switch: a pill with the two labels and a knob sliding behind the chosen end.
-   The knob is the show; the whole capsule is the button. Names are set-seg-* so they cannot
-   collide with the tag chips' existing .seg class. */
+/* Capsule switch: one pill with every label and a knob sliding behind the chosen segment. The knob
+   is the show; the whole capsule is the button. Names are set-seg-* so they cannot collide with the
+   tag chips' existing .seg class. */
 .set-seg {
-  position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center;
-  min-width: 136px; width: max-content; height: 22px; padding: 2px; margin: 0;
+  position: relative; display: grid; grid-template-columns: repeat(var(--seg-n, 2), 1fr); align-items: center;
+  width: max(136px, calc(var(--seg-n, 2) * (var(--seg-ch, 4) * 1ch + 18px) + 6px));
+  height: 22px; padding: 2px; margin: 0;
   border: 1px solid var(--line); border-radius: 999px; background: var(--chip);
   color: var(--muted); cursor: pointer; font-family: var(--mono, ui-monospace, monospace);
   font-size: 11px; line-height: 1; overflow: hidden;
 }
 .set-seg:hover { border-color: var(--sel); }
 .set-seg-knob {
-  position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px);
+  position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--seg-n, 2));
   border-radius: 999px; background: var(--sel); transition: transform 140ms ease;
   pointer-events: none;
 }
