@@ -149,19 +149,46 @@
     return out;
   }
   var PUSH_PIN = "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z";
-  function pinGlyph(pinned) {
-    return svgOf("0 0 24 24", [{
-      t: "path",
+  function pinGlyph(pinned, size = 13) {
+    const root = svg("svg", {
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 13 13",
+      "aria-hidden": "true"
+    });
+    root.appendChild(svg("path", {
       d: PUSH_PIN,
+      transform: `scale(${13 / 24})`,
       fill: pinned ? "currentColor" : "none",
       stroke: "currentColor",
       "stroke-width": pinned ? "0" : "1.6",
       "stroke-linejoin": "round"
-    }]);
+    }));
+    return root;
+  }
+  function markGlyph(read) {
+    const root = svg("svg", {
+      width: "13",
+      height: "13",
+      viewBox: "0 0 13 13",
+      "aria-hidden": "true"
+    });
+    if (read) {
+      root.appendChild(svg("path", {
+        d: "M10.9 3.4 5.2 9.1 2.3 6.2",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round"
+      }));
+    } else {
+      root.appendChild(svg("circle", { cx: "6.5", cy: "6.5", r: "2.1", fill: "currentColor" }));
+    }
+    return root;
   }
   function Mark(props) {
-    const readGlyph = (read) => read ? svgOf("0 0 24 24", [{ t: "path", d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }]) : svgOf("0 0 24 24", [{ t: "circle", cx: "12", cy: "12", r: "4.6", fill: "currentColor" }]);
-    const btn = el("button", { class: "rd", "data-hint": "unread \u2014 click to mark read" }, readGlyph(false));
+    const btn = el("button", { class: "rd", "data-hint": "unread \u2014 click to mark read" }, markGlyph(false));
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -172,7 +199,7 @@
       btn.className = "rd" + (read ? " done" : "");
       btn.dataset.hint = read ? "read \u2014 click to mark unread" : "unread \u2014 click to mark read";
       clear(btn);
-      btn.appendChild(readGlyph(read));
+      btn.appendChild(markGlyph(read));
     });
     return btn;
   }

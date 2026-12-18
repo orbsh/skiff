@@ -80,7 +80,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
   color: inherit; font: inherit; line-height: 1; white-space: nowrap; cursor: pointer;
   transition: color 120ms ease;
 }
-.hdr-seg-opt svg { width: 11px; height: 11px; display: block; flex: 0 0 auto; }
+.hdr-seg-opt svg { display: block; flex: 0 0 auto; }
 .hdr-seg-opt.on { color: var(--bg); }
 
 /* ---- the numbers as view controls: thresholds + sort ---- */
@@ -274,23 +274,22 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* The page this console last activated. A click has to leave a mark: the row is
    what you pressed, and the browser window it raised may be on another
    workspace, so the list is the only place the press can show. */
-.row1 { line-height: 19px; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tw { background: none; border: none; color: var(--muted); width: 16px; text-align: center; cursor: pointer; font-size: 11px; padding: 0; flex-shrink: 0; }
+.row1 { line-height: 19px; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.tw { background: none; border: none; color: var(--muted); width: 16px; height: 19px; padding: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.tw:hover { color: var(--fg); }
 .link { color: var(--sel); text-decoration: none; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link:hover { text-decoration: underline; }
 .act { background: none; border: none; cursor: pointer; font-size: 11px; padding: 0; width: 16px; flex-shrink: 0; color: var(--muted); text-align: center; display: inline-flex; align-items: center; justify-content: center; }
 /* the state slot: every live row wears the hollow square (its four corners in a swarm window) as its close control; closed rows wear X to delete */
 /* the two glyphs are one set now: the close is a 11px character, the torn sheet an inline SVG */
-.act svg { width: 16px; height: 16px; display: block; }
 /* a pinned row's slot is a state, not a verb: no pointer, because nothing happens */
 .act:disabled { cursor: default; }
 .act:hover { color: var(--fg, oklch(0.344 0.007 48.5)); }
 .act.del:disabled { opacity: 0.25; cursor: default; }
 .act.del:disabled:hover { color: var(--muted); }
-/* the row's one state glyph sits 1em from the title: the `+` selector skips
-   the twisty slot, and the row gap already pays 6px of it — 1em is the
-   title's 13px here, which is why the margin, not the gap, carries the rule */
-.row1 > .act + .link { margin-left: calc(1em - 6px); }
+/* the row's one state glyph sits 1em from the title: the row gap already pays
+   2px of it, so the margin carries the rest (1em is the title's 13px here) */
+.row1 > .act + .link { margin-left: calc(1em - 2px); }
 /* a closed page is dimmed, not struck through: the strike read as "deleted",
    and these rows are history you reopen from the title, not corpses */
 /* A page's colour is its own: every state rule stops at the row's own `.ncard`,
@@ -302,13 +301,13 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* The page the reader is looking at wears the console's own selection mark: the chip colour
    behind the row and an amber vertical bar just before the title. The bar is a straight 2px
    rule, not an inset shadow on the rounded card (that followed the card's corners and read as a
-   bracket); 66px is where the title's leading gap begins (tw 16 + gaps 18 + read mark 16 +
-   close slot 16), leaving the bar 5px from the title. The bar is the browser process's active
-   page, not the row last pressed — the rail, the tab, and this entry are one fact seen in three
-   places. `:not(.closed)` keeps a dead row from wearing a live page's card. */
+   bracket); 55px is where the title's leading gap begins (tw 16 + gaps 6 + read mark 13 +
+   close slot 16 + title margin), leaving the bar 5px from the title. The bar is the browser
+   process's active page, not the row last pressed — the rail, the tab, and this entry are one
+   fact seen in three places. `:not(.closed)` keeps a dead row from wearing a live page's card. */
 .node.on:not(.closed) > .ncard { background: var(--chip); border-radius: 6px; position: relative; }
 .node.on:not(.closed) > .ncard::before {
-  content: ""; position: absolute; left: 66px; top: 4px; bottom: 4px; width: 2px;
+  content: ""; position: absolute; left: 55px; top: 4px; bottom: 4px; width: 2px;
   border-radius: 1px; background: var(--on); pointer-events: none;
 }
 .node.on:not(.closed) > .ncard .link { color: var(--sel); }
@@ -372,10 +371,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    recedes. Clicking flips it — the manual half of the fact `z`/`:q` writes. */
 .rd {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 13px; height: 13px; padding: 0; margin-right: 3px;
+  width: 13px; height: 13px; padding: 0;
   background: none; border: none; cursor: pointer; color: var(--sel);
 }
-.rd svg { width: 11px; height: 11px; display: block; }
 .rd.done { color: var(--line); }
 /* pinned: the mark that says "this one stays", in the amber the marks already use */
 .rd.pin { color: var(--on); }

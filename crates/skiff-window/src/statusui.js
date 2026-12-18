@@ -206,11 +206,10 @@
 .skiff-ui .fuse-pick svg { width: 13px; height: 13px; display: block; }
 .skiff-ui .fuse-pick.lit { color: var(--tint); }
 
-/* ---- read mark: '.rd' — the dot nobody has finished, then a faint check, then the pinned ring ------ */
+/* ---- read mark: '.rd' — the dot nobody has finished, then a faint check, then the pinned pushpin ---- */
 .skiff-ui .rd { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 13px; height: 13px; padding: 0; margin: 0; background: none; border: none;
   cursor: pointer; color: var(--m-sel); }
-.skiff-ui .rd svg { width: 11px; height: 11px; display: block; }
 .skiff-ui .rd.done { color: var(--m-line); }
 .skiff-ui .rd.pin { color: var(--m-on); }
 .skiff-ui .rd:hover { color: inherit; }

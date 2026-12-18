@@ -7,7 +7,7 @@ import type { Scope } from "./api.js";
 import { activePage } from "./api.js";
 import type { View } from "./view.js";
 import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker, type PickerRow, type PickerHandle } from "./components.js";
-import { pinGlyph } from "./widgets.js";
+import { markGlyph, pinGlyph } from "./widgets.js";
 
 type Page = any;
 type Tag = any;
@@ -99,14 +99,14 @@ export function mount(scope: Scope): View {
   const filterIcon = (kind: "all" | "unread" | "pin") => {
     if (kind === "all") {
       // The logical every symbol (∀), drawn as strokes: no font glyph, no glyph fallback.
-      return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" },
-        svg("path", { d: "M4.5 5 12 20 19.5 5" }), svg("path", { d: "M7.4 12h9.2" }));
+      return svg("svg", { width: "11", height: "11", viewBox: "0 0 11 11", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.1", "stroke-linecap": "round", "stroke-linejoin": "round" },
+        svg("path", { d: "M2 2.2 5.5 8.8 9 2.2" }), svg("path", { d: "M3.1 5.2h4.8" }));
     }
     if (kind === "unread") {
-      return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
-        svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" }));
+      return svg("svg", { width: "11", height: "11", viewBox: "0 0 11 11", "aria-hidden": "true" },
+        svg("circle", { cx: "5.5", cy: "5.5", r: "2.1", fill: "currentColor" }));
     }
-    return pinGlyph(false);
+    return pinGlyph(false, 11);
   };
   const pageFilters: { key: "all" | "unread" | "pin"; title: string }[] = [
     { key: "all", title: "show every page" },
@@ -482,13 +482,19 @@ export function mount(scope: Scope): View {
   const plainTagsOf = (p: Page) => (p.tag_ids || []).map((id: number) => byId.get(id))
     .filter((t: Tag) => t && !t.root && t.rank == null && t.rank_axis == null);
 
-  const readGlyph = (p: Page) => {
-    if (p.pinned) return pinGlyph(true);
-    if (p.read) return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [
-      svg("path", { d: "M20 6 9 17l-5-5", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" }),
-    ]);
-    return svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, [svg("circle", { cx: "12", cy: "12", r: "4.6", fill: "currentColor" })]);
-  };
+  const readGlyph = (p: Page) => p.pinned ? pinGlyph(true) : markGlyph(p.read);
+
+  // Tree node toggle: a square with a minus when open and a plus when closed, plus a thin stem
+  // hanging below the open box (the branch continuing into the children). Drawn in its own 16×19
+  // box; the row's line-height is 19px so the box stays centered without CSS sizing or offsets.
+  const twGlyph = (open: boolean) => svg("svg", {
+    width: "16", height: "19", viewBox: "0 0 16 19", "aria-hidden": "true",
+    fill: "none", stroke: "currentColor", "stroke-width": "1",
+  }, [
+    svg("rect", { x: "3.5", y: "5", width: "9", height: "9" }),
+    svg("path", { d: open ? "M5.6 9.5h4.8" : "M5.6 9.5h4.8M8 7.1v4.8" }),
+    ...(open ? [svg("line", { x1: "8", y1: "14", x2: "8", y2: "19", "stroke-width": "0.8" })] : []),
+  ]);
 
   const renderRow = (nd: Node): HTMLElement => {
     const p = nd.p;
@@ -501,14 +507,14 @@ export function mount(scope: Scope): View {
     const row1 = el("div", { class: "row1" });
     // twisty
     if (nd.kids.length) {
-      const tw = el("button", { class: "tw", onClick: (e: MouseEvent) => {
+      const tw = el("button", { class: "tw", title: nd.open ? "collapse" : "expand", onClick: (e: MouseEvent) => {
         e.stopPropagation();
         if (collapsed.has(p.id)) collapsed.delete(p.id); else collapsed.add(p.id);
         saveUi(); renderTree();
-      } }, nd.open ? "▾" : "▸");
+      } }, twGlyph(nd.open));
       row1.appendChild(tw);
     } else {
-      row1.appendChild(el("button", { class: "tw", style: "visibility:hidden" }, ""));
+      row1.appendChild(el("button", { class: "tw", style: "visibility:hidden", tabIndex: -1, "aria-hidden": "true" }, ""));
     }
     // read mark
     const rd = el("button", {
@@ -537,18 +543,18 @@ export function mount(scope: Scope): View {
       onClick: (e: MouseEvent) => { e.stopPropagation(); void scope.verb(statePath, { page_id: p.id }).catch(console.warn); },
     });
     if (p.closed && !p.pinned) {
-      stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round" }, [
-        svg("path", { d: "M7 7l10 10M17 7L7 17" }),
+      stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.1", "stroke-linecap": "round" }, [
+        svg("path", { d: "M4.5 4.5l7 7M11.5 4.5l-7 7" }),
       ]));
     } else if (sidecar) {
-      stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "square" }, [
-        svg("path", { d: "M5.5 9.5V5.5h4M14.5 5.5h4v4M18.5 14.5v4h-4M9.5 18.5h-4v-4" }),
-        svg("text", { x: "12", y: "15.2", "text-anchor": "middle", "font-size": "9", fill: "currentColor", stroke: "none", "font-family": "ui-monospace,monospace" }, String(instance)),
+      stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1", "stroke-linecap": "square" }, [
+        svg("path", { d: "M3.7 6.3V3.7h2.6M9.7 3.7h2.6v2.6M12.3 9.7v2.6h-2.6M6.3 12.3H3.7V9.7" }),
+        svg("text", { x: "8", y: "10.2", "text-anchor": "middle", "font-size": "6", fill: "currentColor", stroke: "none", "font-family": "ui-monospace,monospace" }, String(instance)),
       ]));
     } else {
-      stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round" }, [
-        svg("path", { d: "M5.5 5.5h13v13h-13z" }),
-        ...(p.pinned ? [svg("rect", { x: "10", y: "10", width: "4", height: "4", fill: "currentColor", stroke: "none" })] : []),
+      stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1", "stroke-linejoin": "round" }, [
+        svg("path", { d: "M3 3h10v10H3z" }),
+        ...(p.pinned ? [svg("rect", { x: "6.5", y: "6.5", width: "3", height: "3", fill: "currentColor", stroke: "none" })] : []),
       ]));
     }
     row1.appendChild(stateBtn);
