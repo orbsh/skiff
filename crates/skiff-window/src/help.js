@@ -1,6 +1,8 @@
-// `?`: the keymap overlay. The table is the daemon's `/keymap` (skiff-keys defaults with the
-// config `keybindings` overrides folded in), so the page, the console's keys page and the browser's
-// key handler all describe the same bindings.
+// `?`: the keymap overlay. The keyboard map is drawn from the daemon's `/keymap` (skiff-keys
+// defaults with the config `keybindings` overrides folded in), so the page, the console's keys page
+// and the browser's key handler all describe the same bindings. Each key is split into modifier
+// zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a table row
+// links the two halves, and the labels below the keyboard are borderless rows of keys -> action.
 (() => {
   if (window.__skiff_help) return
 
@@ -28,6 +30,7 @@
   let keymap = null
   let overlay = null
   let onKey = null
+  let tipEl = null
 
   function load() {
     ask('/keymap').then((answer) => {
@@ -46,17 +49,167 @@
     'background:oklch(0 0 0 / 0.32)',
   ].join(';')
   const boxCss = [
-    'max-width:min(760px, 88vw)', 'max-height:78vh', 'overflow:auto',
-    'box-sizing:border-box', 'padding:14px 18px 10px', 'border-radius:6px',
+    'max-width:min(940px, 94vw)', 'max-height:86vh', 'overflow:auto',
+    'box-sizing:border-box', 'padding:14px 18px 16px', 'border-radius:6px',
     'background:oklch(0.2 0 0 / 0.94)', 'color:#e6eef7',
     'font:12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
     'box-shadow:0 12px 40px oklch(0 0 0 / 0.45)',
   ].join(';')
+  const tipCss = [
+    'position:fixed', 'display:none', 'z-index:2147483647', 'pointer-events:none',
+    'max-width:340px', 'padding:6px 8px', 'border-radius:4px',
+    'background:oklch(0.15 0 0 / 0.97)', 'color:#e6eef7',
+    'font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace',
+    'box-shadow:0 6px 24px oklch(0 0 0 / 0.5)',
+  ].join(';')
+
+  const GROUP_COLORS = {
+    Modes: '#d79a35',
+    Tabs: '#3b98a8',
+    Move: '#6387cf',
+    Page: '#5a9a6d',
+    Windows: '#b56a96',
+  }
+  const FALLBACK_COLORS = ['#d79a35', '#3b98a8', '#6387cf', '#5a9a6d', '#b56a96', '#c48a5a', '#7f9b4b']
+  const colorCache = new Map()
+  function colorFor(group) {
+    if (colorCache.has(group)) return colorCache.get(group)
+    let color = GROUP_COLORS[group]
+    if (!color) color = FALLBACK_COLORS[colorCache.size % FALLBACK_COLORS.length]
+    colorCache.set(group, color)
+    return color
+  }
+  function shade(hex, amount) {
+    const n = parseInt(hex.slice(1), 16)
+    const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    const target = amount < 0 ? 0 : 255
+    const p = Math.abs(amount)
+    return '#' + rgb.map((v) => Math.round(v + (target - v) * p).toString(16).padStart(2, '0')).join('')
+  }
+  function zoneFill(group, zone) {
+    const base = colorFor(group)
+    if (zone === 'base') return base
+    if (zone === 'shift') return shade(base, 0.22)
+    if (zone === 'alt') return shade(base, -0.24)
+    return shade(base, 0.4)
+  }
+
+  // These behaviours are not in DEFAULTS (they are implemented around the key table), but they are
+  // part of the key map the reader needs to see: a digit prefix and Alt+digit.
+  const EXTRA_ROWS = [
+    {
+      action: 'hintPrefix', group: 'Windows', label: 'hint into window instance',
+      help: 'press a digit and then s: 0 = main, 1–9 = sidecar N; the digit waits in the status bar',
+      keys: ['0–9s'],
+    },
+    {
+      action: 'moveTo', group: 'Windows', label: 'move page to window',
+      help: 'move the current page to window instance 0 (main) or N (sidecar N)',
+      keys: ['Alt+0–9'],
+    },
+  ]
+
+  // Physical layout: [id, span]. 15 units per row. Unbound context keys are drawn plain gray.
+  const ROWS = [
+    [['`', 1], ['1', 1], ['2', 1], ['3', 1], ['4', 1], ['5', 1], ['6', 1], ['7', 1], ['8', 1], ['9', 1], ['0', 1], ['-', 1], ['=', 1], ['Backspace', 2]],
+    [['Tab', 1.5], ['q', 1], ['w', 1], ['e', 1], ['r', 1], ['t', 1], ['y', 1], ['u', 1], ['i', 1], ['o', 1], ['p', 1], ['[', 1], [']', 1], ['\\', 1.5]],
+    [['Caps', 1.75], ['a', 1], ['s', 1], ['d', 1], ['f', 1], ['g', 1], ['h', 1], ['j', 1], ['k', 1], ['l', 1], [';', 1], ["'", 1], ['Enter', 2.25]],
+    [['Shift', 2.25], ['z', 1], ['x', 1], ['c', 1], ['v', 1], ['b', 1], ['n', 1], ['m', 1], [',', 1], ['.', 1], ['/', 1], ['Shift', 2.75]],
+    [['Ctrl', 1.25], ['Alt', 1.5], ['Space', 8.5], ['Alt', 1.5], ['Ctrl', 2.25]],
+  ]
+
+  /** `"S"` -> key `s`, shift zone; `"?"` -> key `/`, shift zone; `"Alt+Shift+s"` -> key `s`, alt+shift. */
+  function parseSpec(spec) {
+    let text = String(spec || '').trim()
+    let alt = false
+    let shift = false
+    for (;;) {
+      if (text.startsWith('Alt+')) { alt = true; text = text.slice(4); continue }
+      if (text.startsWith('Shift+')) { shift = true; text = text.slice(6); continue }
+      break
+    }
+    if (!text) return null
+    if (text === 'Space' || text === ' ') {
+      return {
+        physical: 'Space', display: 'Space', alt, shift,
+        zone: alt && shift ? 'altShift' : alt ? 'alt' : shift ? 'shift' : 'base',
+      }
+    }
+    if (text.length !== 1) return null
+    let ch = text
+    if (ch === '?') { shift = true; ch = '/' }
+    else if (ch === ':') { shift = true; ch = ';' }
+    else if (ch >= 'A' && ch <= 'Z') { shift = true; ch = ch.toLowerCase() }
+    return {
+      physical: ch, display: text, alt, shift,
+      zone: alt && shift ? 'altShift' : alt ? 'alt' : shift ? 'shift' : 'base',
+    }
+  }
+
+  function makeZones(rows) {
+    const byKey = new Map()
+    const add = (physical, zone, entry) => {
+      if (!byKey.has(physical)) byKey.set(physical, {})
+      const slots = byKey.get(physical)
+      if (!slots[zone]) slots[zone] = []
+      slots[zone].push(entry)
+    }
+    for (const b of rows) {
+      if (!b || !Array.isArray(b.keys)) continue
+      for (const spec of b.keys) {
+        const parsed = parseSpec(spec)
+        if (!parsed) continue
+        add(parsed.physical, parsed.zone, {
+          action: b.action, label: b.label || b.action, help: b.help || '',
+          spec, display: parsed.display, group: b.group || 'Other',
+        })
+      }
+    }
+    for (let d = 0; d <= 9; d++) {
+      const name = d === 0 ? 'main' : `sidecar ${d}`
+      add(String(d), 'base', {
+        action: 'hintPrefix', label: `hint into ${name}`,
+        help: `press s after this digit to send the hint to ${name} (0 = main, 1–9 = sidecar N)`,
+        spec: `${d}s`, display: String(d), group: 'Windows',
+      })
+      add(String(d), 'alt', {
+        action: 'moveTo', label: `move page to ${name}`,
+        help: `move the current page to ${name}`,
+        spec: `Alt+${d}`, display: String(d), group: 'Windows',
+      })
+    }
+    return byKey
+  }
+
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
+    for (const key in attrs || {}) node.setAttribute(key, attrs[key])
+    return node
+  }
 
   function render() {
     if (!overlay) return
     const box = overlay.firstChild
     while (box.firstChild) box.removeChild(box.firstChild)
+    if (tipEl) tipEl.style.display = 'none'
+    const style = document.createElement('style')
+    style.textContent = `
+      .kb-svg{display:block;width:100%;max-width:820px;height:auto;margin:0 auto 8px;user-select:none}
+      .kb-zone{cursor:default}
+      .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
+      .kb-legend{text-align:center;color:#8fa0b3;font-size:11px;margin:0 0 10px}
+      .help-table{display:flex;flex-direction:column}
+      .help-group{display:flex;align-items:center;gap:6px;margin:12px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+      .help-group:first-child{margin-top:4px}
+      .help-dot{width:8px;height:8px;border-radius:2px;display:inline-block;flex:0 0 auto}
+      .help-row{display:grid;grid-template-columns:minmax(8em,11em) minmax(10em,15em) minmax(0,1fr);gap:10px;align-items:baseline;padding:3px 6px;border-radius:4px}
+      .help-row.hot{background:rgba(255,255,255,.1)}
+      .help-keys{color:#ffd479;white-space:pre-wrap}
+      .help-label{color:#e6eef7}
+      .help-help{color:#aebbc9}
+    `
+    box.appendChild(style)
+
     const head = document.createElement('div')
     head.textContent = 'keyboard shortcuts — Esc or ? to close'
     head.style.cssText = 'opacity:.65;margin-bottom:8px;letter-spacing:.02em'
@@ -67,28 +220,176 @@
       box.appendChild(loading)
       return
     }
+
+    const rows = keymap.bindings.slice()
+    for (const extra of EXTRA_ROWS) rows.push(extra)
+    const zonesByKey = makeZones(rows)
+
+    const clearHover = () => {
+      for (const node of box.querySelectorAll('.kb-zone.hot, .help-row.hot')) node.classList.remove('hot')
+      if (tipEl) tipEl.style.display = 'none'
+    }
+    const placeTip = (event) => {
+      if (!tipEl) return
+      const rect = tipEl.getBoundingClientRect()
+      let x = event.clientX + 12
+      let y = event.clientY + 12
+      if (x + rect.width > window.innerWidth - 8) x = event.clientX - rect.width - 12
+      if (y + rect.height > window.innerHeight - 8) y = event.clientY - rect.height - 12
+      tipEl.style.left = Math.max(4, x) + 'px'
+      tipEl.style.top = Math.max(4, y) + 'px'
+    }
+    const showTip = (event, entry) => {
+      if (!tipEl) return
+      tipEl.replaceChildren()
+      const title = document.createElement('div')
+      title.textContent = `${entry.spec} — ${entry.label}`
+      title.style.cssText = 'color:#ffd479;font-weight:700;margin-bottom:2px'
+      const body = document.createElement('div')
+      body.textContent = entry.help || ''
+      body.style.cssText = 'color:#c8d4e0'
+      tipEl.append(title, body)
+      tipEl.style.display = 'block'
+      placeTip(event)
+    }
+    const hoverZones = (action) => {
+      for (const node of box.querySelectorAll(`.help-row[data-action="${action}"]`)) node.classList.add('hot')
+    }
+    const hoverRows = (action) => {
+      for (const node of box.querySelectorAll(`.kb-zone[data-action="${action}"]`)) node.classList.add('hot')
+    }
+
+    // ---- keyboard SVG -----------------------------------------------------
+    const UNIT = 48, KH = 38, GAP = 4, RGAP = 6, PAD = 12
+    const svg = svgEl('svg', {
+      class: 'kb-svg', viewBox: `0 0 ${PAD * 2 + 15 * UNIT} ${PAD * 2 + ROWS.length * (KH + RGAP) - RGAP}`,
+      role: 'img', 'aria-label': 'keyboard shortcut map',
+    })
+    const addZone = (keyGroup, shape, entry) => {
+      const g = svgEl('g', {
+        class: 'kb-zone', 'data-action': entry.action,
+        'aria-label': `${entry.spec}: ${entry.label}`,
+      })
+      g.appendChild(shape)
+      g.addEventListener('pointerenter', (event) => {
+        clearHover()
+        g.classList.add('hot')
+        hoverZones(entry.action)
+        showTip(event, entry)
+      })
+      g.addEventListener('pointermove', placeTip)
+      g.addEventListener('pointerleave', clearHover)
+      keyGroup.appendChild(g)
+    }
+
+    ROWS.forEach((row, rowIndex) => {
+      let col = 0
+      const y = PAD + rowIndex * (KH + RGAP)
+      for (const [id, span] of row) {
+        const w = span * UNIT - GAP
+        const x = PAD + col * UNIT
+        col += span
+        const keyGroup = svgEl('g', { class: 'kb-key', 'data-key': id })
+        const cap = svgEl('rect', {
+          x, y, width: w, height: KH, rx: 5, fill: '#1d2025', stroke: '#3b414a', 'stroke-width': 1,
+        })
+        keyGroup.appendChild(cap)
+        const slots = zonesByKey.get(id) || {}
+        const baseEntry = slots.base && slots.base[0]
+        if (baseEntry) {
+          addZone(keyGroup, svgEl('rect', {
+            x, y, width: w, height: KH, rx: 5, fill: zoneFill(baseEntry.group, 'base'),
+            stroke: '#596170', 'stroke-width': 1,
+          }), baseEntry)
+        }
+        const corners = {
+          shift: {
+            points: `${x + w - 1.5},${y + 1.5} ${x + w - 1.5},${y + KH * 0.64} ${x + w * 0.46},${y + 1.5}`,
+            glyph: (entry) => entry.display,
+            glyphX: x + w - 6, glyphY: y + 13, anchor: 'end',
+          },
+          altShift: {
+            points: `${x + 1.5},${y + 1.5} ${x + w * 0.54},${y + 1.5} ${x + 1.5},${y + KH * 0.64}`,
+            glyph: () => '⌥⇧',
+            glyphX: x + 5, glyphY: y + 12, anchor: 'start',
+          },
+          alt: {
+            points: `${x + 1.5},${y + KH - 1.5} ${x + 1.5},${y + KH * 0.36} ${x + w * 0.54},${y + KH - 1.5}`,
+            glyph: () => '⌥',
+            glyphX: x + 5, glyphY: y + KH - 6, anchor: 'start',
+          },
+        }
+        for (const zone of ['altShift', 'shift', 'alt']) {
+          const entry = slots[zone] && slots[zone][0]
+          if (!entry) continue
+          const c = corners[zone]
+          addZone(keyGroup, svgEl('polygon', {
+            points: c.points, fill: zoneFill(entry.group, zone), stroke: '#596170', 'stroke-width': 0.8,
+          }), entry)
+          const mark = svgEl('text', {
+            x: c.glyphX, y: c.glyphY, 'text-anchor': c.anchor, 'font-size': 8,
+            fill: '#ffffff', 'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            'pointer-events': 'none', opacity: 0.92,
+          })
+          mark.textContent = c.glyph(entry)
+          keyGroup.appendChild(mark)
+        }
+        const label = svgEl('text', {
+          x: x + w / 2, y: y + KH / 2 + (id === 'Space' ? 3.5 : 5),
+          'text-anchor': 'middle', 'font-size': id === 'Space' ? 10 : (id.length > 1 ? 9 : 15),
+          fill: baseEntry || Object.keys(slots).length ? '#ffffff' : '#8b96a5',
+          'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          'pointer-events': 'none',
+        })
+        label.textContent = id
+        keyGroup.appendChild(label)
+        svg.appendChild(keyGroup)
+      }
+    })
+    box.appendChild(svg)
+
+    const legend = document.createElement('div')
+    legend.className = 'kb-legend'
+    legend.textContent = 'top-right = Shift · bottom-left = Alt · top-left = Alt+Shift · colour = function group · hover a key or a row'
+    box.appendChild(legend)
+
+    // ---- borderless function -> keys table --------------------------------
+    const table = document.createElement('div')
+    table.className = 'help-table'
+    box.appendChild(table)
     let group = null
-    for (const b of keymap.bindings) {
-      if (b.group && b.group !== group) {
-        group = b.group
+    for (const b of rows) {
+      const groupName = b.group || 'Other'
+      if (groupName !== group) {
+        group = groupName
         const h = document.createElement('div')
-        h.textContent = group
-        h.style.cssText = 'margin:10px 0 3px;padding-bottom:2px;border-bottom:1px solid oklch(1 0 0 / 0.16);color:#9fb0c2;font-weight:700'
-        box.appendChild(h)
+        h.className = 'help-group'
+        const dot = document.createElement('span')
+        dot.className = 'help-dot'
+        dot.style.background = colorFor(group)
+        h.append(dot, document.createTextNode(group))
+        table.appendChild(h)
       }
       const row = document.createElement('div')
-      row.style.cssText = 'display:flex;gap:10px;align-items:baseline;padding:2px 0'
+      row.className = 'help-row'
+      row.dataset.action = b.action || ''
       const keys = document.createElement('span')
-      keys.style.cssText = 'flex:0 0 10.5em;color:#ffd479'
+      keys.className = 'help-keys'
       keys.textContent = (b.keys || []).join(' / ') || '—'
       const label = document.createElement('span')
-      label.style.cssText = 'flex:0 0 14em;color:#e6eef7'
+      label.className = 'help-label'
       label.textContent = b.label || b.action
       const help = document.createElement('span')
-      help.style.cssText = 'flex:1 1 auto;color:#aebbc9'
+      help.className = 'help-help'
       help.textContent = b.help || ''
       row.append(keys, label, help)
-      box.appendChild(row)
+      row.addEventListener('pointerenter', () => {
+        clearHover()
+        row.classList.add('hot')
+        hoverRows(b.action || '')
+      })
+      row.addEventListener('pointerleave', clearHover)
+      table.appendChild(row)
     }
   }
 
@@ -99,6 +400,7 @@
     overlay.remove()
     overlay = null
     onKey = null
+    tipEl = null
     if (notify && window.__skiff_invoke) {
       window.__skiff_invoke(0, JSON.stringify({ verb: '/session_done' }))
     }
@@ -117,6 +419,10 @@
     const box = document.createElement('div')
     box.style.cssText = boxCss
     overlay.appendChild(box)
+    tipEl = document.createElement('div')
+    tipEl.className = 'help-tip'
+    tipEl.style.cssText = tipCss
+    overlay.appendChild(tipEl)
     document.documentElement.appendChild(overlay)
     onKey = (event) => {
       event.preventDefault()

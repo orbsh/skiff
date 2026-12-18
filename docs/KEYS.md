@@ -130,9 +130,11 @@ activation or a CSP-friendly page script; success or failure is shown in the sta
 `copy failed`). The page-side hidden-textarea + `execCommand('copy')` path is only the fallback when
 no native backend answers.
 
-`?` shows the overlay from `/keymap`: every binding with its effective keys, label, help and group,
-in the declared group order (Modes, Tabs, Move, Page). Esc or `?` closes it and reports
-`/session_done`.
+`?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
+base / Shift / Alt / Alt+Shift zones coloured by function group (hover a zone for its binding, hover
+a row of the borderless table below to light its keys), followed by every binding with its effective
+keys, label, help and group in the declared group order (Modes, Tabs, Move, Page, plus the synthetic
+Windows rows for `<digit>s` and `Alt+digit`). Esc or `?` closes it and reports `/session_done`.
 
 ## Configuration
 
