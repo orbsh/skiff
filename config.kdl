@@ -119,20 +119,18 @@ default {
         textUpper false                  // hint label text in capitals (a / sd / jk → A / SD / JK)
     }
 
-    // The gutter. The page indicator and the scrollbar are one strip seen twice, so their width, the
-    // air between them and the window's edges, and their end shape are one place — change it here and
-    // both move. They differ in length only: the scrollbar is as long as what it scrolls, in one
-    // colour; the indicator has one chip per page, its length is a budget shared out, and it is centred.
-    // All four numbers are logical pixels: what is written here is what the reader sees, on any display.
+    // The gutter. The page indicator is a thin strip at the left edge; one chip per page, its length
+    // is a budget shared out, and it is centred. The scrollbar has its own width, inset and colour
+    // under `scroll { }` so the two lines are independent. All numbers are logical pixels: what is
+    // written here is what the reader sees, on any display.
     strip {
-        width 4                          // px (logical) — one line, both the indicator and the scrollbar; also the gap between chips
-        inset 0                          // px between that line and the window's edge — both; 0 puts it on the edge
+        width 4                          // px (logical) — indicator line width; also the gap between chips
+        inset 0                          // px between the indicator line and the window's left edge; 0 puts it on the edge
         clearance 8                      // px from the page's left edge that content is held back to clear the rail; 0 = no shift; capped at 2 * (width + inset)
         length 120                       // px — maximum height of one indicator; pages share the window when short, a group with N pages counts N times (capped here)
         corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
         gradient false                   // true paints chips with the page's palette gradient (needs a captured palette)
         active "highlight"               // how the active chip is marked: highlight = full opacity vs half; expand = all stay half, active is flush/thicker (independent of gradient)
-        scrollbarColor "grey"            // scrollbar line colour: grey = translucent grey-black; page = tint derived from each page's captured background
     }
 
     console {
@@ -174,6 +172,9 @@ default {
         stepLines 1                         // lines per scroll key (h/j/k/l)
         overlapPercent 20                   // share of the viewport kept when paging a whole page (SPC/pageUp): 20% = 80% step; half-page is 50% by construction
         markColor "oklch(0.725 0.143 77.7)" // the page-break marker's hue (amber: a pale tint disappears on warm pages); alpha is fixed
+        scrollbarWidth 4                    // px (logical) — scrollbar line thickness, independent of the page indicator
+        scrollbarInset 0                    // px gap between the scrollbar line and the window's right edge; 0 puts it on the edge
+        scrollbarColor "grey"               // grey = translucent grey-black; page = tint derived from each page's captured background
     }
 
     title {

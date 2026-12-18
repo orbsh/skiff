@@ -41,8 +41,8 @@ pages are separate window instances that the WM arranges.
 
 The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs with titles:
 
-- width: the same as the scrollbar's — **one line**, 4 px (logical) by default, sitting on the window's edge (`inset` 0); both numbers are configurable;
-- the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right, and both are that same width;
+- width: **one line**, 4 px (logical) by default, sitting on the window's edge (`inset` 0); both numbers are configurable in the `strip` group;
+- the scrollbar is a background-less thin bar at the right edge with its own `scroll { scrollbarWidth scrollbarInset }`, independent of the indicator's width and inset;
 - **one chip per tab**, a solid block each, with a gap between them; the group is vertically centred.
   A plain page is one chip (weight 1); the console is the tab-like group whose surfaces share its
   interior (weight N = surfaces). Separate tabs never merge — the gap between chips says "another
@@ -105,7 +105,7 @@ word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, n
 layout does not change with it. Separate chips are also why `corner` finally reads: it shapes each
 chip's two ends, where it used to shape only the bar's outermost ones.
 
-The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (8 — how far from the page edge content is held back to clear the rail; 0 disables the shift; max `2 * (width + inset)`), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and `corner` are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (8 — how far from the page edge content is held back to clear the rail; 0 disables the shift; max `2 * (width + inset)`), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. `width` and `inset` belong to the page indicator; `length` is its own budget, and `corner` shapes each chip's ends.
 
 The three numbers are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a
@@ -114,24 +114,25 @@ scale factor appears is the compositor's.
 
 `inset` is how far the line stands off the window's edge, and it is 0 by default: the strip is a stack of chips rather than one bar, and a chip that reaches the edge reads as the boundary of the page it names — the same thing a scrollbar is at the right edge — where a chip held a few pixels off reads as an ornament hanging beside nothing. A frame is a border on every side of a rectangle; one line down one side, as tall as its own content, is a gauge. At `width` 4 an `inset` of 4 also spends as much width on air as on the line itself, and takes that width from the page on both sides. It stays a key for a reader who wants the air back.
 
-## The scrollbar is the same strip
+## The scrollbar is its own thin line
 
 The scrollbar is drawn too (`scroll.js`), for the same reason and in the same place: the platform's own
-bar cannot be four pixels wide, cannot be inserted, and its corners are not ours to shape. So the native
+bar cannot be four pixels wide, cannot be inset, and its corners are not ours to shape. So the native
 one is removed — `display:none` on the pseudo-element is what actually takes it away in this engine,
 because `scrollbar-width` alone left a white track sitting exactly where the line belongs — and a
 `position:fixed` line is drawn against the viewport: length proportional to the content, one solid colour,
 no track, **no caps and no border**. At four pixels a rounded end is a rounding nobody can see, and a border
-around a line is only a thicker line; `corner` is the indicator's key alone.
+around a line is only a thicker line.
 
-It reads its numbers from the same `strip { }` group, so the two halves of the gutter cannot drift apart.
-The differences are the numbers the strip does not express: the scrollbar's length follows what it
-scrolls, and its colour carries no information, where the indicator's length is a budget shared out and
-its chips carry the identity of their pages. `strip { scrollbarColor }` chooses the line colour:
-`grey` (default) keeps a translucent grey-black that reads on any page; `page` derives a contrasting tint
-from the page's captured background (the area-largest single colour in the headless capture sidecar),
-darkening a light background to 35% and mixing a dark one 65% toward white, both at 0.55 alpha; until the
-page has a captured background it falls back to grey.
+It has its own settings under `scroll { }`: `scrollbarWidth` (default 4), `scrollbarInset` (default 0,
+gap from the window's right edge) and `scrollbarColor`. Those are independent of the page indicator's
+`strip { width inset }` — the two lines sit on opposite edges and do not have to match. The scrollbar's
+length follows what it scrolls, and its colour carries no information, where the indicator's length is a
+budget shared out and its chips carry the identity of their pages. `scrollbarColor` is `grey` (default,
+a translucent grey-black that reads on any page) or `page`: the line derives a contrasting tint from the
+page's captured background (the area-largest single colour in the headless capture sidecar), darkening a
+light background to 35% and mixing a dark one 65% toward white, both at 0.55 alpha; until the page has a
+captured background it falls back to grey.
 
 Whole-page and half-page moves also draw **the page-break marker**: one line of colour at the old
 screen's boundary, a gradient falling toward the side the new content came from, gone after about a

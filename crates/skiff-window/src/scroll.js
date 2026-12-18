@@ -5,7 +5,8 @@
 // round ends; the scrollbar carries no information beyond "there is more, and you are here", so it stays
 // a line.
 //
-// It shares the gutter's width and inset with the indicator, because they are one strip seen twice.
+// Its own settings live under `scroll { scrollbarWidth scrollbarInset scrollbarColor }`, independent of
+// the page indicator's `strip { width inset }`: the two lines sit on opposite edges and need not match.
 //
 // Drawn in the page for the same reason the rail is: a native CEF window gives no paint hook, so a page is
 // the only surface skiff can draw on. And the platform's own bar cannot be four pixels wide, cannot be
@@ -294,8 +295,10 @@
         if (!answer || !answer.ok) return
         if (id === stateId) {
           const geometry = answer.geometry || {}
-          if (geometry.width) cfg.width = geometry.width
-          if (typeof geometry.inset === 'number') cfg.inset = geometry.inset
+          if (Number.isFinite(Number(geometry.scrollbarWidth))) {
+            cfg.width = Math.max(1, Number(geometry.scrollbarWidth))
+          }
+          if (typeof geometry.scrollbarInset === 'number') cfg.inset = geometry.scrollbarInset
           if (geometry.scrollbarColor === 'page' || geometry.scrollbarColor === 'grey') {
             cfg.colourMode = geometry.scrollbarColor
           }
@@ -314,8 +317,14 @@
           if (typeof keys.pageBreakColor === 'string' && keys.pageBreakColor.trim()) {
             scroll.markColour = keys.pageBreakColor
           }
-          if (keys.stripScrollbarColor === 'page' || keys.stripScrollbarColor === 'grey') {
-            cfg.colourMode = keys.stripScrollbarColor
+          if (Number.isFinite(Number(keys.scrollbarWidth))) {
+            cfg.width = Math.max(1, Number(keys.scrollbarWidth))
+          }
+          if (Number.isFinite(Number(keys.scrollbarInset))) {
+            cfg.inset = Number(keys.scrollbarInset)
+          }
+          if (keys.scrollbarColor === 'page' || keys.scrollbarColor === 'grey') {
+            cfg.colourMode = keys.scrollbarColor
           }
           place()
           if (cfg.colourMode === 'page' && pageId && !pageColour) askPalette()

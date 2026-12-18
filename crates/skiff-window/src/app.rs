@@ -1343,7 +1343,9 @@ fn cache_rail_geometry(config: &Value) {
         ("stripCorner", "corner"),
         ("stripGradient", "gradient"),
         ("stripActive", "active"),
-        ("stripScrollbarColor", "scrollbarColor"),
+        ("scrollbarWidth", "scrollbarWidth"),
+        ("scrollbarInset", "scrollbarInset"),
+        ("scrollbarColor", "scrollbarColor"),
     ] {
         if let Some(value) = config.get(key)
             && !value.is_null()

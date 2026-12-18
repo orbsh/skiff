@@ -418,7 +418,7 @@ const LINE_LAYOUT = {
         ["stripWidth", "stripInset"],
         ["stripClearance", "stripLength"],
         ["stripCorner", "stripGradient"],
-        ["stripActive", "stripScrollbarColor"],
+        ["stripActive"],
     ],
     status: [
         ["statusFont", "statusHeight"],
@@ -439,7 +439,12 @@ const LINE_LAYOUT = {
         ["consolePanel", "consoleChip"],
         ["consoleLine", "consoleMuted"],
     ],
-    scroll: [["scrollStepLines", "pageOverlapPercent"], ["pageBreakColor"]],
+    scroll: [
+        ["scrollStepLines", "pageOverlapPercent"],
+        ["pageBreakColor"],
+        ["scrollbarWidth", "scrollbarInset"],
+        ["scrollbarColor"],
+    ],
     command: [["cmdBg", "cmdFg"], ["cmdOpacity", "cmdScrollbar"]],
     find: [["findBg", "findFg"], ["findOpacity"]],
     progress: [["progressHeight"], ["progressColors"]],

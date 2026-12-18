@@ -39,7 +39,6 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("corner", "stripCorner"),
             ("gradient", "stripGradient"),
             ("active", "stripActive"),
-            ("scrollbarColor", "stripScrollbarColor"),
         ],
     ),
     (
@@ -106,6 +105,9 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             // the page-break marker's colour: paper yellow unless the page needs
             // something else, in which case it is the one line you tune
             ("markColor", "pageBreakColor"),
+            ("scrollbarWidth", "scrollbarWidth"),
+            ("scrollbarInset", "scrollbarInset"),
+            ("scrollbarColor", "scrollbarColor"),
         ],
     ),
     (
@@ -197,6 +199,8 @@ const INT_KEYS: &[&str] = &[
     "stripInset",
     "stripClearance",
     "stripLength",
+    "scrollbarWidth",
+    "scrollbarInset",
 ];
 
 /// Flat keys that are real numbers but not whole ones.
@@ -253,7 +257,7 @@ const COLOR_LIST_KEYS: &[&str] = &["progressColors"];
 /// `/setting_set` refuses anything outside the list.
 const CHOICES: &[(&str, &[&str])] = &[
     ("stripActive", &["highlight", "expand"]),
-    ("stripScrollbarColor", &["grey", "page"]),
+    ("scrollbarColor", &["grey", "page"]),
     ("hintHand", &["left", "both", "right"]),
 ];
 
@@ -307,6 +311,8 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("stripInset", 0.0, 32.0, 1.0),
     ("stripClearance", 0.0, 120.0, 1.0),
     ("stripLength", 24.0, 480.0, 4.0),
+    ("scrollbarWidth", 1.0, 24.0, 1.0),
+    ("scrollbarInset", 0.0, 32.0, 1.0),
 ];
 
 /// Section titles and one-line intros, keyed by the config group name. Displayed
@@ -315,8 +321,8 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
 const GROUP_META: &[(&str, &str, &str)] = &[
     (
         "strip",
-        "Page indicator & scrollbar",
-        "The slim strip along the left edge of the window: the page-position indicator and the scrollbar share its width and position.",
+        "Page indicator",
+        "The slim strip along the left edge of the window: one chip per page showing the open pages and their position.",
     ),
     (
         "status",
@@ -336,7 +342,7 @@ const GROUP_META: &[(&str, &str, &str)] = &[
     (
         "scroll",
         "Scrolling",
-        "Keyboard scroll distance and the page-break marker.",
+        "Keyboard scroll distance, the page-break marker and the page scrollbar.",
     ),
     (
         "command",
@@ -399,7 +405,7 @@ pub fn group_help_of(group: &str) -> Option<&'static str> {
 /// config key names are terse for the file; a person reading the settings page
 /// should not have to decode camelCase to know what a control changes.
 const LABELS: &[(&str, &str)] = &[
-    // Page indicator & scrollbar
+    // Page indicator
     ("stripWidth", "Line width"),
     ("stripInset", "Distance from window edge"),
     ("stripClearance", "Content clearance"),
@@ -407,7 +413,6 @@ const LABELS: &[(&str, &str)] = &[
     ("stripCorner", "Indicator chip ends"),
     ("stripGradient", "Indicator colours"),
     ("stripActive", "Active page marker"),
-    ("stripScrollbarColor", "Scrollbar colour"),
     // Status bar
     ("statusFont", "Font"),
     ("statusHeight", "Height"),
@@ -441,6 +446,9 @@ const LABELS: &[(&str, &str)] = &[
     ("scrollStepLines", "Lines per scroll key"),
     ("pageOverlapPercent", "Page overlap"),
     ("pageBreakColor", "Page-break marker colour"),
+    ("scrollbarWidth", "Scrollbar width"),
+    ("scrollbarInset", "Scrollbar distance from edge"),
+    ("scrollbarColor", "Scrollbar colour"),
     // Command panel
     ("cmdBg", "Panel background"),
     ("cmdFg", "Panel text colour"),
@@ -480,14 +488,14 @@ pub fn label_of(key: &str) -> &str {
 /// no shortcuts through the config key name; the label above already says what
 /// the control is, and this says what changing it does.
 const HELP: &[(&str, &str)] = &[
-    // Page indicator & scrollbar
+    // Page indicator
     (
         "stripWidth",
-        "Thickness of the page indicator and scrollbar in pixels.",
+        "Thickness of the page indicator line in pixels.",
     ),
     (
         "stripInset",
-        "Gap in pixels between the strip and the window edge.",
+        "Gap in pixels between the page indicator strip and the window's left edge.",
     ),
     (
         "stripClearance",
@@ -499,7 +507,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "stripCorner",
-        "Round the ends of the indicator chips. The scrollbar always stays square.",
+        "Round the ends of the indicator chips.",
     ),
     (
         "stripGradient",
@@ -508,10 +516,6 @@ const HELP: &[(&str, &str)] = &[
     (
         "stripActive",
         "How the current page's chip stands out. Highlight keeps it fully opaque while the others are half opaque. Expand keeps all chips at half opacity and makes the current one thicker and flush with the window edge.",
-    ),
-    (
-        "stripScrollbarColor",
-        "Colour of the page scrollbar line. grey keeps a translucent grey-black that reads on any page; page derives a contrasting tint from each page's captured background colour and falls back to grey until a background is available.",
     ),
     // Status bar
     (
@@ -620,6 +624,18 @@ const HELP: &[(&str, &str)] = &[
     (
         "pageBreakColor",
         "Colour of the marker shown at page breaks. Choose a colour that stays visible on warm page backgrounds.",
+    ),
+    (
+        "scrollbarWidth",
+        "Thickness of the page scrollbar line in pixels. It is set independently of the page indicator.",
+    ),
+    (
+        "scrollbarInset",
+        "Gap in pixels between the page scrollbar line and the window's right edge. Set to 0 to place it on the edge.",
+    ),
+    (
+        "scrollbarColor",
+        "Colour of the page scrollbar line. grey keeps a translucent grey-black that reads on any page; page derives a contrasting tint from each page's captured background colour and falls back to grey until a background is available.",
     ),
     // Command panel
     (

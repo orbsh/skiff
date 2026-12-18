@@ -160,24 +160,27 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
 - `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
   `/config`); `search` is the address-line search template (`browserSearch`).
-- `strip { width inset clearance length corner gradient active scrollbarColor }` — the gutter: one line for indicator
-  and scrollbar; `clearance` is how far page content is held back from the left page edge to clear
+- `strip { width inset clearance length corner gradient active }` — the page indicator gutter: one line at
+  the left edge; `clearance` is how far page content is held back from the left page edge to clear
   the rail (0 = no shift, measured from the edge, maximum `2 * (width + inset)`); `length` is the
   maximum height of one indicator (a group of N pages counts N times, capped); `corner` rounds ends;
   `gradient` paints chips from the page palette; `active` picks how the current page chip is marked,
   independent of gradient: `highlight` (default) is full opacity while the rest are half; `expand`
   keeps every chip at half opacity and marks the active one by shape alone — thicker by `inset` and
-  flush on the page edge (no left gap); `scrollbarColor` picks the scrollbar line's colour: `grey`
-  (default) is translucent grey-black, `page` derives a contrasting tint from the page's captured
-  background (the area-largest single colour in its headless capture), falling back to grey until a
-  captured background exists.
+  flush on the page edge (no left gap). Width and inset here belong to the indicator only; the
+  scrollbar has its own settings under `scroll`.
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text
   field has focus; `Esc` in the field returns to normal mode.
 - `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; `textUpper` draws capitals).
 - `console { bg fg panel chip line muted }` — the console's palette.
-- `scroll { stepLines overlapPercent markColor }` — scroll keys and the page-break marker.
+- `scroll { stepLines overlapPercent markColor scrollbarWidth scrollbarInset scrollbarColor }` — scroll keys,
+  the page-break marker, and the page scrollbar: `scrollbarWidth` (4 px) and `scrollbarInset` (0 px
+  gap from the window's right edge) are independent of the `strip { width inset }` page indicator;
+  `scrollbarColor` is `grey` (default, translucent grey-black) or `page` (a contrasting tint derived
+  from the page's captured background — the area-largest single colour in its headless capture —
+  falling back to grey until a captured background exists).
 - `command { bg fg opacity scrollbar }` — the omnibar and command-panel palette: `bg` is the hue (default gruvbox light yellow `oklch(0.956 0.055 96.2)`), `fg` the text colour, `opacity` the alpha, plus the candidate scrollbar width.
 - `find { bg fg opacity }` — the in-page find bar's own palette, independent of the command panel (same defaults: gruvbox light yellow, dark text, 0.62 opacity). Find bar CSS reads `--skiff-find-bg`/`--skiff-find-fg` injected from these values.
 - `progress { height colors }` — the page-load bar; one flat colour at a time, walking the stops.
