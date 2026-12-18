@@ -595,7 +595,6 @@
           const editable = !FIXED_ACTIONS.has(b.action)
           const keybox = document.createElement('div')
           keybox.className = 'help-keybox'
-          const defaultsText = Array.isArray(b.default) ? b.default.join(' / ') : ''
           const changed = editable && !sameKeys(b.keys, b.default)
           const specs = Array.isArray(b.keys) ? b.keys.map(String) : []
           for (const spec of (specs.length ? specs : ['—'])) {
@@ -605,9 +604,7 @@
             chip.textContent = spec
             if (editable) {
               chip.type = 'button'
-              chip.title = defaultsText
-                ? `default: ${defaultsText} — click and press a new key (Esc cancels)`
-                : 'click and press a new key (Esc cancels)'
+              chip.setAttribute('aria-label', `${spec} — ${b.label || b.action}`)
               chip.addEventListener('click', (event) => {
                 event.stopPropagation()
                 armSwitch(b, chip, spec)
@@ -621,7 +618,6 @@
             add.className = 'help-add'
             add.textContent = '+'
             add.setAttribute('aria-label', `add another shortcut for ${b.label || b.action}`)
-            add.title = 'add another shortcut'
             add.addEventListener('click', (event) => {
               event.stopPropagation()
               armAdd(b, keybox)
