@@ -587,12 +587,6 @@ export function mount(scope: Scope): View {
       onMouseleave: () => hideShot(),
     }, readableTitle(p));
     row1.appendChild(link);
-    if (p.comment) {
-      const cmt = el("span", { class: "cmt", "aria-label": "has a comment" }, commentGlyph(true, 12));
-      cmt.addEventListener("mouseenter", () => showComment(cmt, String(p.comment)));
-      cmt.addEventListener("mouseleave", hideComment);
-      row1.appendChild(cmt);
-    }
     // meta time + hover log
     const when = shownAt(p);
     const meta = el("span", { class: "meta", onMouseenter: () => showLog(meta, p), onMouseleave: hideLog },
@@ -608,6 +602,13 @@ export function mount(scope: Scope): View {
         kind: cls as any, label, chipClass: "rk", axisClass: cls, tint, horizontal: true, quick: false,
         value: () => val, onSet: (v) => { void setRank(p.id, axis, v ?? 0).catch(console.warn); },
       }));
+    }
+    // The comment mark follows the aversion thumb, matching the status bar's control order.
+    if (p.comment) {
+      const cmt = el("span", { class: "cmt", "aria-label": "has a comment" }, commentGlyph(true, 12));
+      cmt.addEventListener("mouseenter", () => showComment(cmt, String(p.comment)));
+      cmt.addEventListener("mouseleave", hideComment);
+      row1.appendChild(cmt);
     }
     // tags pill
     const plain = plainTagsOf(p);

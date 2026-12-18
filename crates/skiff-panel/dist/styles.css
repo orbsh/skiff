@@ -353,7 +353,6 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .cmt { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   color: var(--sel); cursor: default; }
 .cmt svg { display: block; }
-.row1 > .link + .cmt { margin-left: 3px; }
 .comment-pop {
   position: fixed; z-index: 40; max-width: min(360px, calc(100vw - 16px));
   background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
