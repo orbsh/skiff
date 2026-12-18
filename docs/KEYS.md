@@ -134,12 +134,14 @@ no native backend answers.
 base / Shift / Alt / Alt+Shift zones coloured by function group. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
-hovering a zone lights the matching entry and shows the binding's tooltip. Clicking a key entry in
-that list arms it (`press a key…`), and the next key combination writes the `keybindings` override
-through `/setting_set` (Esc cancels); the header's `restore defaults` drops the override with
-`/setting_reset`. The synthetic Windows rows (`<digit>s`, `Alt+digit`) are fixed and not editable.
-Every binding appears in its declared group order (Modes, Tabs, Move, Page, plus the synthetic
-Windows rows). Esc or `?` closes it and reports `/session_done`.
+hovering a zone lights the matching entry and shows the binding's tooltip. Each shortcut is a bordered
+key chip; clicking a chip arms it (`press a key…`) and the next key combination switches that chip's
+key through `/setting_set` (Esc cancels), while hovering an entry shows a `+` button on the right that
+adds another shortcut to the same action (keeping the existing keys). Each group heading carries its
+own `restore defaults` button (dropping that group's override keys), and the header's `restore
+defaults` clears all overrides with `/setting_reset`. The synthetic Windows rows (`<digit>s`,
+`Alt+digit`) are fixed and not editable. Every binding appears in its declared group order (Modes,
+Tabs, Move, Page, plus the synthetic Windows rows). Esc or `?` closes it and reports `/session_done`.
 
 ## Configuration
 

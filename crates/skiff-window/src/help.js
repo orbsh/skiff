@@ -78,17 +78,44 @@
 
   function cancelArm() {
     if (!armed) return
-    armed.button.textContent = armed.text
-    armed.button.classList.remove('arming')
+    if (armed.kind === 'switch') {
+      armed.chip.textContent = armed.text
+      armed.chip.classList.remove('arming')
+    } else if (armed.temp) {
+      armed.temp.remove()
+    }
     armed = null
   }
 
-  function arm(binding, button, text) {
+  function armSwitch(binding, chip, keySpecText) {
     cancelArm()
-    armed = { binding, button, text, action: binding.action || '' }
-    button.textContent = 'press a key…'
-    button.classList.add('arming')
+    armed = { kind: 'switch', binding, chip, text: chip.textContent, oldKey: keySpecText, action: binding.action || '' }
+    chip.textContent = 'press a key…'
+    chip.classList.add('arming')
     if (tipEl) tipEl.style.display = 'none'
+  }
+
+  function armAdd(binding, keybox) {
+    cancelArm()
+    const temp = document.createElement('span')
+    temp.className = 'help-key arming'
+    temp.textContent = 'press a key…'
+    const add = keybox.querySelector('.help-add')
+    keybox.insertBefore(temp, add)
+    armed = { kind: 'add', binding, temp, action: binding.action || '' }
+    if (tipEl) tipEl.style.display = 'none'
+  }
+
+  function currentOverrides() {
+    return keymap && keymap.overrides && typeof keymap.overrides === 'object' && !Array.isArray(keymap.overrides)
+      ? { ...keymap.overrides }
+      : {}
+  }
+
+  function clearActionOverrides(map, action) {
+    for (const k of Object.keys(map)) {
+      if (map[k] === action) delete map[k]
+    }
   }
 
   async function writeKeymap(overrides) {
@@ -105,16 +132,38 @@
 
   async function commitArm(spec) {
     if (!armed) return
-    const action = armed.action
+    const state = armed
+    const action = state.action
     cancelArm()
-    const current = keymap && keymap.overrides && typeof keymap.overrides === 'object' && !Array.isArray(keymap.overrides)
-      ? keymap.overrides
-      : {}
-    const map = { ...current }
-    for (const k of Object.keys(map)) {
-      if (map[k] === action) delete map[k]
+    const binding = state.binding
+    const keysNow = Array.isArray(binding.keys) ? binding.keys.map(String) : []
+    let next = keysNow.slice()
+    if (state.kind === 'switch') {
+      const idx = next.indexOf(state.oldKey)
+      if (idx >= 0) next[idx] = spec
+      else next.push(spec)
+      next = next.filter((k, i) => next.indexOf(k) === i)
+    } else if (!next.includes(spec)) {
+      next.push(spec)
     }
-    map[spec] = action
+    const map = currentOverrides()
+    clearActionOverrides(map, action)
+    const defaults = Array.isArray(binding.default) ? binding.default.map(String) : []
+    if (!sameKeys(next, defaults)) {
+      for (const k of next) map[k] = action
+    }
+    await writeKeymap(map)
+  }
+
+  async function resetGroup(groupRows) {
+    cancelArm()
+    const actions = new Set(groupRows.map((b) => b.action))
+    const map = currentOverrides()
+    const before = JSON.stringify(map)
+    for (const k of Object.keys(map)) {
+      if (actions.has(map[k])) delete map[k]
+    }
+    if (JSON.stringify(map) === before) return
     await writeKeymap(map)
   }
 
@@ -277,6 +326,7 @@
 
   function render() {
     if (!overlay) return
+    cancelArm()
     const box = overlay.firstChild
     while (box.firstChild) box.removeChild(box.firstChild)
     if (tipEl) tipEl.style.display = 'none'
@@ -286,17 +336,23 @@
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
       .help-table{display:flex;flex-direction:column}
-      .help-group{display:flex;align-items:center;gap:6px;margin:12px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+      .help-group{display:flex;align-items:center;gap:6px;margin:13px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
       .help-group:first-child{margin-top:4px}
       .help-dot{width:8px;height:8px;border-radius:2px;display:inline-block;flex:0 0 auto}
+      .help-group-reset{font:inherit;font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:#8fa0b3;background:transparent;border:1px solid rgba(255,255,255,.16);border-radius:3px;padding:1px 6px;cursor:pointer;margin-left:2px}
+      .help-group-reset:hover{color:#e6eef7;background:rgba(255,255,255,.08)}
       .help-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px}
-      .help-cell{display:flex;align-items:baseline;gap:10px;padding:3px 6px;border-radius:4px;min-width:0}
+      .help-cell{display:flex;align-items:center;gap:10px;padding:3px 6px;border-radius:4px;min-width:0}
       .help-cell.hot{background:rgba(255,255,255,.1)}
-      .help-keys{flex:0 0 9em;color:#ffd479;white-space:normal;font:inherit;border:0;background:transparent;padding:0;text-align:left}
-      button.help-keys{cursor:pointer}
-      button.help-keys:hover{text-decoration:underline}
-      button.help-keys.changed{color:#ffb347;text-decoration:underline dotted}
-      button.help-keys.arming{color:#fff;background:rgba(255,255,255,.14);border-radius:3px;padding:0 4px}
+      .help-keybox{flex:0 0 11.5em;display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+      .help-key{display:inline-flex;align-items:center;color:#ffd479;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.24);border-radius:4px;padding:1px 6px;font:inherit;line-height:1.35;white-space:nowrap}
+      button.help-key{cursor:pointer}
+      button.help-key:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45)}
+      .help-key.changed{color:#ffb347;border-color:rgba(255,180,80,.55)}
+      .help-key.arming{color:#fff;border-color:#fff;background:rgba(255,255,255,.14)}
+      .help-add{flex:0 0 auto;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;padding:0;color:#9fb0c2;background:transparent;border:1px solid rgba(255,255,255,.2);border-radius:4px;font:inherit;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
+      .help-cell:hover .help-add,.help-add:focus-visible{opacity:1}
+      .help-add:hover{color:#fff;background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45)}
       .help-label{color:#e6eef7;min-width:0}
       .help-reset{font:inherit;font-size:11px;color:#e6eef7;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:2px 8px;cursor:pointer}
       .help-reset:hover{background:rgba(255,255,255,.16)}
@@ -307,7 +363,7 @@
     const head = document.createElement('div')
     head.style.cssText = 'display:flex;align-items:center;gap:10px;margin-bottom:8px;letter-spacing:.02em'
     const title = document.createElement('span')
-    title.textContent = 'keyboard shortcuts — click a key to rebind · Esc or ? to close'
+    title.textContent = 'keyboard shortcuts — click a key to switch · hover + to add · Esc or ? to close'
     title.style.cssText = 'opacity:.65;flex:1 1 auto'
     const status = document.createElement('span')
     status.className = 'help-status'
@@ -498,6 +554,18 @@
       dot.className = 'help-dot'
       dot.style.background = colorFor(groupName)
       h.append(dot, document.createTextNode(groupName))
+      if (groupList.some((b) => !FIXED_ACTIONS.has(b.action))) {
+        const groupReset = document.createElement('button')
+        groupReset.type = 'button'
+        groupReset.className = 'help-group-reset'
+        groupReset.textContent = 'restore defaults'
+        groupReset.title = `restore the ${groupName} bindings to the default keymap`
+        groupReset.addEventListener('click', (event) => {
+          event.stopPropagation()
+          void resetGroup(groupList)
+        })
+        h.appendChild(groupReset)
+      }
       table.appendChild(h)
 
       const byAction = new Map(groupList.map((b) => [b.action, b]))
@@ -525,25 +593,45 @@
           cell.dataset.action = b.action || ''
           const keyText = (b.keys || []).join(' / ') || '—'
           const editable = !FIXED_ACTIONS.has(b.action)
-          const keys = document.createElement(editable ? 'button' : 'span')
-          keys.className = 'help-keys'
-          keys.textContent = keyText
+          const keybox = document.createElement('div')
+          keybox.className = 'help-keybox'
           const defaultsText = Array.isArray(b.default) ? b.default.join(' / ') : ''
+          const changed = editable && !sameKeys(b.keys, b.default)
+          const specs = Array.isArray(b.keys) ? b.keys.map(String) : []
+          for (const spec of (specs.length ? specs : ['—'])) {
+            const chip = document.createElement(editable ? 'button' : 'span')
+            chip.className = 'help-key'
+            if (editable && changed) chip.classList.add('changed')
+            chip.textContent = spec
+            if (editable) {
+              chip.type = 'button'
+              chip.title = defaultsText
+                ? `default: ${defaultsText} — click and press a new key (Esc cancels)`
+                : 'click and press a new key (Esc cancels)'
+              chip.addEventListener('click', (event) => {
+                event.stopPropagation()
+                armSwitch(b, chip, spec)
+              })
+            }
+            keybox.appendChild(chip)
+          }
           if (editable) {
-            keys.type = 'button'
-            keys.title = defaultsText
-              ? `default: ${defaultsText} — click and press a new key (Esc cancels)`
-              : 'click and press a new key (Esc cancels)'
-            if (!sameKeys(b.keys, b.default)) keys.classList.add('changed')
-            keys.addEventListener('click', (event) => {
+            const add = document.createElement('button')
+            add.type = 'button'
+            add.className = 'help-add'
+            add.textContent = '+'
+            add.setAttribute('aria-label', `add another shortcut for ${b.label || b.action}`)
+            add.title = 'add another shortcut'
+            add.addEventListener('click', (event) => {
               event.stopPropagation()
-              arm(b, keys, keyText)
+              armAdd(b, keybox)
             })
+            keybox.appendChild(add)
           }
           const label = document.createElement('span')
           label.className = 'help-label'
           label.textContent = b.label || b.action
-          cell.append(keys, label)
+          cell.append(keybox, label)
           cell.addEventListener('pointerenter', (event) => {
             clearHover()
             cell.classList.add('hot')
