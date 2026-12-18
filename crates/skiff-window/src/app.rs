@@ -2515,6 +2515,49 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            // A page's `target="_blank"` / `window.open` is not a window instance: skiff's windows
+            // are main and sidecars, created only by its own keys and verbs. Cancel CEF's default
+            // popup (which would be a top-level window no strip, key table or session knows) and
+            // open the URL as a new tab of the originating window instead; a background
+            // disposition keeps it behind the current tab.
+            let Some(browser) = browser else { return 1 };
+            let url = target_url.map(|s| s.to_string()).unwrap_or_default();
+            if !(url.starts_with("http://")
+                || url.starts_with("https://")
+                || url.starts_with("skiff://"))
+            {
+                crate::trace(&format!("popup: dropped {url:?}"));
+                return 1;
+            }
+            let Some(strip) = strip_of(browser) else {
+                return 1;
+            };
+            let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+            crate::trace(&format!(
+                "popup: {url} -> {} of instance {}",
+                if background { "background tab" } else { "tab" },
+                strip.instance.get()
+            ));
+            strip.open(&url, !background, 0);
+            1
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             // The browser exists — which is the first moment anybody can name it. `browser_view_create`
             // returns only a view, and CEF makes the browser behind it asynchronously; a strip that

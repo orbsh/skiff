@@ -63,6 +63,19 @@ its store row and browser identity: the old browser closes without `/page_close`
 reopened in the target instance (creating sidecar N when needed) with the same `page_id`, then the
 target window is raised. The active-page mark and the session hold follow the page.
 
+### New windows from pages
+
+A page's own request for a new window — `target="_blank"` on a link, or `window.open` — is not a
+window instance. skiff's instances (main and sidecars) are created only by its keys and verbs;
+letting Chromium make a popup would produce a top-level window no strip, key table, session or store
+knows. `LifeSpanHandler::on_before_popup` therefore cancels the popup (returns `1`) and opens the
+target URL as a **new tab of the originating window** (foreground for a normal new-tab/new-window
+disposition, background for `NEW_BACKGROUND_TAB`, e.g. middle-click). Non-web URLs (`mailto:`,
+`about:blank` scripts) are dropped with a trace line. A link's target is the page's own markup:
+Miniflux's external link only gets `target="_blank"` when its user preference
+`open_external_links_in_new_tab` is on; without it the anchor has no target and navigates the current
+tab, as any plain link does.
+
 ### Markers and state
 
 The prefix mark on an index row and in the `p` list states the window instance, not a mode:
