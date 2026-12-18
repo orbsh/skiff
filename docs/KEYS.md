@@ -30,13 +30,13 @@ otherwise what it already does (browser scrolling, closing an overlay) is right.
 
 Hints (`s`) point at something already drawn; the omnibar (`o`) takes a name you type. A destination
 defaults to **the window you are in**; a digit prefix selects another window instance (`0` = main,
-`1..9` = sidecar N) and `t` / `Alt+o` open a new sidecar (ADR-0011):
+`1..9` = sidecar N); `Alt+o` opens a new sidecar (ADR-0011). `t` is unbound:
 
-| | this page / this window | new tab, this window | new sidecar |
+| | this page / this window | new tab, this window | another window instance |
 | --- | --- | --- | --- |
-| hint | `s` (or `<digit>s` for instance `digit`) | `S` | `t` |
+| hint | `s` | `S` | `<digit>s` (`0` = main, `1..9` = sidecar N) |
 | hint, background | — | `Alt+Shift+s` | — |
-| omnibar | `o` | `O` | `Alt+o` |
+| omnibar | `o` | `O` | `Alt+o` (new sidecar) |
 
 `q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
 swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Alt+Shift+s`
@@ -44,9 +44,10 @@ swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Al
 forms bound yet.
 
 A digit prefix names a window instance: bare `s` stays in the window it was pressed in; `0s` targets
-main, `1s`–`9s` target sidecar N. If the target is the current window the hint behaves as here; if it
-is another window the page opens as a new tab there, raising that window, and sidecar N is created
-when it does not exist. A row in the index is moved to the named instance when it is already live in
+main, `1s`–`9s` target sidecar N. While the digit waits, the status bar shows it to the left of the
+page progress (background from `hintPrefixBg`), clearing when the digit is consumed or cancelled.
+If the target is the current window the hint behaves as here; if it is another window the page opens
+as a new tab there, raising that window, and sidecar N is created when it does not exist. A row in the index is moved to the named instance when it is already live in
 another one (same instance: only focused). `Alt+digit` directly moves the current page to that
 instance.
 
@@ -63,7 +64,7 @@ instead of replacing the page; reload and `#fragment` jumps stay in place.
 | `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, hook, adblock, event, extractor, setting, keys, about) |
 | `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the window instance (square = main, numbered corners = sidecar N) |
 | `:` | `command` | the blank omnibar command line |
-| `s` / `<digit>s` / `S` / `t` | `hint` / digit prefix / `hintTab` / `hintSidecar` | hint here (or into instance `digit`) / new tab here / new sidecar window |
+| `s` / `<digit>s` / `S` | `hint` / digit prefix / `hintTab` | hint here (or into instance `digit`) / new tab here |
 | `Alt+Shift+s` | `hintTabBg` | hint into a background tab of this window, without switching |
 | `Alt+digit` | `moveTo` | move the current page to window instance `0` (main) or `N` (sidecar N) |
 | `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / new sidecar window |

@@ -15,14 +15,15 @@ tab (ADR-0011 supersedes ADR-0003 and withdraws ADR-0009): two or three windows 
 separate instances, arranged by the window manager.
 
 A followed link's destination defaults to the window it was started in; a digit prefix names another
-instance, and `t` / `Alt+o` open a new sidecar:
+instance, and `Alt+o` opens a new sidecar:
 
     s           follow a link here (this window)
     1s ... 9s   follow it into sidecar N (0s into main); sidecar N is created if absent
     S           ... in a new tab of this window
     Alt+Shift+s ... in a background tab of this window
-    t           ... in a new sidecar window
     Alt+digit   move the current page to that window instance
+
+`t` is unbound: a sidecar reached by hint is always named by its digit, never spawned blindly.
 
 `o` / `O` / `Alt+o` are the omnibar's answer to here / new tab / new sidecar. The index row marker and
 the `p` list show the instance: a square for main, four corners with the number for sidecar N. The whole
@@ -38,7 +39,7 @@ key table, and the keys deliberately left free, are in `docs/ADR-0006-strip-and-
 
 The console is not a third thing. It is a tab (`skiff://panel/`) among the others, so closing it kills nothing: not the store, not the other windows, not the keys.
 
-**Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With a url it opens a **new tab in the current window** when one exists (the focused window, else main, else the first) and makes a window only when there is none; `Alt+o` / `t` / a digit-prefixed hint request a sidecar window of their own. With no url it is the browser as you left it: the last session's window instances restored when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/tab_open`) down that lease. Clicking a row's title in the index uses the same verb: a held row is focused (raising its window), and a closed or unheld row opens as a tab in that console's window, never as a new window.
+**Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With a url it opens a **new tab in the current window** when one exists (the focused window, else main, else the first) and makes a window only when there is none; `Alt+o` / a digit-prefixed hint request a sidecar window of their own. With no url it is the browser as you left it: the last session's window instances restored when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/tab_open`) down that lease. Clicking a row's title in the index uses the same verb: a held row is focused (raising its window), and a closed or unheld row opens as a tab in that console's window, never as a new window.
 
 `skiffd check`, `save`, `md`, `collect`, `export` and `import` never create a window; `export`/`import` are the NDJSON history interchange (`<data>/history.ndjson`, RFC 3339, idempotent max-fold) and have daemon verbs `/export` and `/import`. The CLI verbs `open`, `ui`, `ctx`, `tag` and `adblock` are thin clients of the daemon's unix socket too: `open <url>` asks for `/open`, `ui <view>` routes `/console_view` to the console window, `ctx [name]` reads `/forest` or switches via `/ctx_set`, `tag` edits the forest and `adblock` edits the store's rules. When a browser process is running, `collect`/`md` and background thumbnails are captured inside that process over its control socket (`/osr_capture`, `/osr_batch`) on the same profile, so a saved or exported page sees the session the windows already have; otherwise they use the same profile root as a fresh CEF process. Why the windows live in one process of their own — and why a window per process was built and then given up — is `docs/ADR-0002-one-process.md`; the off-screen half is `docs/ADR-0007-offscreen-collect.md`.
 

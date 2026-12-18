@@ -108,7 +108,7 @@ where
         start(socket)?;
     }
     // External opens join the current window as a tab; cold start has no strip, so the browser
-    // process makes the first window. `Alt+o`/`t` still call `/window_open` without `tab` (sidecar).
+    // process makes the first window. `Alt+o` still calls `/window_open` without `tab` (sidecar).
     let answer = request(socket, &json!({ "verb": "/window_open", "url": url, "tab": true }))?;
     if answer.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(answer)

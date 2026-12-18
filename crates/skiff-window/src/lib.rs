@@ -380,9 +380,17 @@ pub fn attach_desktop(desktop: std::sync::Arc<dyn Desktop>) {
 pub trait Registry: Send + Sync {
     /// Add a window; the returned id is what frames name.
     fn register(&self, pid: u32, sink: Sink) -> String;
-    /// Replace what this window holds: its pages, whether it has a console tab, and its instance
-    /// number (`0` = main, `N` = sidecar N). `false` means it is no longer registered.
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool;
+    /// Replace what this window holds: its pages, whether it has a console tab, its instance
+    /// number (`0` = main, `N` = sidecar N), and its active page id (`0` = none yet). `false` means
+    /// it is no longer registered.
+    fn update(
+        &self,
+        id: &str,
+        pages: Vec<(u64, String)>,
+        console: bool,
+        instance: u32,
+        active_page: u64,
+    ) -> bool;
     /// Forget a window (it is closing).
     fn unregister(&self, id: &str) -> bool;
 }

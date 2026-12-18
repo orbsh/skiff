@@ -55,6 +55,9 @@ export function mount(scope: Scope): View {
   let limit = PAGE_BATCH;
   let activeId: number | null = activePage[0]();
   let prevActiveId: number | null = activeId;
+  // Every window's current page (one per window). The console's own active id arrives through the
+  // signal above; the others ride `/windows` and `/windows_changed`, so the index can mark all of them.
+  let activeIds = new Set<number>();
   // Which window instance each live page is showing in: 0 = main, N = sidecar N. Pushed by the
   // daemon on every window report; a page without an entry is not in any window.
   let pageInstances = new Map<number, number>();
@@ -267,8 +270,11 @@ export function mount(scope: Scope): View {
   };
   const applyWindows = (rows: any[]) => {
     const next = new Map<number, number>();
+    const nextActive = new Set<number>();
     for (const w of rows || []) {
       const instance = Number(w?.instance) || 0;
+      const activePageId = Number(w?.active_page) || 0;
+      if (activePageId) nextActive.add(activePageId);
       for (const held of w?.pages || []) {
         if (held?.page_id) next.set(Number(held.page_id), instance);
       }
@@ -276,7 +282,14 @@ export function mount(scope: Scope): View {
     const changed =
       next.size !== pageInstances.size ||
       [...next].some(([id, instance]) => pageInstances.get(id) !== instance);
-    if (changed) { pageInstances = next; renderTree(); }
+    const activeChanged =
+      nextActive.size !== activeIds.size ||
+      [...nextActive].some((id) => !activeIds.has(id));
+    if (changed) pageInstances = next;
+    if (changed || activeChanged) {
+      activeIds = nextActive;
+      renderTree();
+    }
   };
   const loadWindows = async () => {
     try {
@@ -314,10 +327,11 @@ export function mount(scope: Scope): View {
     if (p.opened_at) return p.opened_at;
     return p.last_open || 0;
   };
+  const isActive = (id: number) => id === activeId || activeIds.has(id);
   const hit = (p: Page) => {
-    // The current page is never filtered out of the index: it is the one row the reader may need to
-    // scroll back to (and the rule that keeps it in the list outranks a transient filter).
-    if (activeId != null && p.id === activeId) return true;
+    // Every window's current page is never filtered out of the index: it is the row the reader may
+    // need to scroll back to, and the rule outranks a transient filter.
+    if (isActive(p.id)) return true;
     if (pageFilter === "unread" && p.read) return false;
     if (pageFilter === "pin" && !p.pinned) return false;
     if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id))) return false;
@@ -514,7 +528,7 @@ export function mount(scope: Scope): View {
   const renderRow = (nd: Node): HTMLElement => {
     const p = nd.p;
     const node = el("div", {
-      class: "node" + (p.closed ? " closed" : "") + (activeId === p.id && !p.closed ? " on" : ""),
+      class: "node" + (p.closed ? " closed" : "") + (isActive(p.id) && !p.closed ? " on" : ""),
       style: `--depth: ${nd.depth}`,
       "data-page-id": String(p.id),
     });
@@ -786,6 +800,8 @@ export function mount(scope: Scope): View {
   scope.onDelta((d) => {
     if (d.pages?.length || d.gone?.length) { patchPages(d.pages || [], d.gone || []); }
     if (d.roots?.length || d.roots_gone?.length) { patchRoots(d.roots || [], d.roots_gone || []); }
+    for (const id of d.gone || []) activeIds.delete(id);
+    for (const row of d.pages || []) if (row.closed) activeIds.delete(row.id);
     // A closed page cannot stay the active row: closing it marks the row read/closed in the same
     // delta, and the browser's clear push can be missed while the console tab is hidden.
     if (activeId != null) {
@@ -818,6 +834,7 @@ export function mount(scope: Scope): View {
       if (row && row.closed) next = null;
     }
     const changed = next !== prevActiveId;
+    if (prevActiveId != null && prevActiveId !== next) activeIds.delete(prevActiveId);
     prevActiveId = next;
     activeId = next;
     // A changed active row may need to appear despite a filter or a collapsed parent; the row
@@ -828,7 +845,7 @@ export function mount(scope: Scope): View {
     } else {
       for (const node of tree.querySelectorAll(".node")) {
         const rowId = Number((node as HTMLElement).dataset.pageId || 0);
-        node.classList.toggle("on", activeId === rowId);
+        node.classList.toggle("on", isActive(rowId));
       }
     }
   });

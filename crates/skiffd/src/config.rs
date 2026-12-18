@@ -63,6 +63,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             // and a reader tuning hints should not have to look there
             ("fg", "hintFg"),
             ("bg", "hintBg"),
+            ("prefixBg", "hintPrefixBg"),
             ("borderColor", "hintBorderColor"),
             ("borderWidth", "hintBorderWidth"),
             ("blur", "hintBlur"),
@@ -226,6 +227,7 @@ const COLOR_KEYS: &[&str] = &[
     "insertBg",
     "hintFg",
     "hintBg",
+    "hintPrefixBg",
     "hintBorderColor",
     "cmdBg",
     "cmdFg",
@@ -412,6 +414,7 @@ const LABELS: &[(&str, &str)] = &[
     // Link hints
     ("hintFg", "Label text colour"),
     ("hintBg", "Label background"),
+    ("hintPrefixBg", "Typed digit background"),
     ("hintBorderColor", "Border colour"),
     ("hintBorderWidth", "Border width"),
     ("hintBlur", "Label blur"),
@@ -537,6 +540,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "hintBg",
         "Background colour of link hint labels. Its transparency is controlled by label opacity.",
+    ),
+    (
+        "hintPrefixBg",
+        "Background colour of the typed window-instance digit chip shown in the status bar while the digit waits for its hint key.",
     ),
     (
         "hintBorderColor",
@@ -1646,6 +1653,7 @@ scroll { stepLines 4 }
         );
         assert_eq!(cfg["hintOpacity"], json!(0.42));
         assert_eq!(cfg["hintFontSize"], json!(14));
+        assert_eq!(cfg["hintPrefixBg"], json!("oklch(0.38 0.12 250)"));
         assert_eq!(cfg["seqTimeout"], json!(1200));
         assert_eq!(cfg["thumbnails"], json!(true));
         assert_eq!(cfg["thumbWidth"], json!(420));

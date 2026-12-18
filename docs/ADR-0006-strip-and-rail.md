@@ -233,7 +233,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 
 | key | meaning |
 | --- | --- |
-| `s` / `<digit>s` / `S` / `Alt+Shift+s` / `t` | hints: this window's page, an instance chosen by number, a new tab here, a background tab here, a new sidecar window (ADR-0011) |
+| `s` / `<digit>s` / `S` / `Alt+Shift+s` | hints: this window's page, an instance chosen by number, a new tab here, a background tab here (ADR-0011); `t` is unbound |
 | `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new sidecar), the same three (`q`/`Q` are `o`/`O`'s second names) |
 | `Alt+digit` | move the current page to window instance `0` (main) or `N` (sidecar N) |
 | `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for main and four corners with the number for sidecar N |
@@ -262,10 +262,10 @@ The same modifier settles the destination a hint (or an omnibar entry) has, with
 Shift is the same verb elsewhere in this window, Alt is the omnibar aimed at a sidecar, and a digit
 prefix names a window instance (`0` = main, `N` = sidecar N; no digit = the current window):
 
-| | this page / this window | new tab, this window | new sidecar |
+| | this page / this window | new tab, this window | another window instance |
 | --- | --- | --- | --- |
-| hint | `s` (or `<digit>s` for instance `digit`) | `S` (background: `Alt+Shift+s`) | `t` |
-| omnibar | `o` | `O` | `Alt+o` |
+| hint | `s` | `S` (background: `Alt+Shift+s`) | `<digit>s` (`0` = main, `1..9` = sidecar N) |
+| omnibar | `o` | `O` | `Alt+o` (new sidecar) |
 
 A hint with a digit prefix targets that window instance: the same instance as the current window
 behaves as here; another instance opens the page as a new tab there and raises that window, creating
@@ -286,7 +286,7 @@ Five keys name nothing skiff has, and each is unbound for a reason rather than b
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
-| `t` | now bound to `hintSidecar` (ADR-0011); it no longer means mudra's tag prompt |
+| `t` | unbound (`hintSidecar` retired; use `<digit>s` to target a window instance) |
 | `0`–`9` | a digit prefix is the window-instance selector (`1s` = hint into sidecar 1); a bare digit waits for `s`, and `Alt+digit` moves the page (ADR-0011) |
 
 ## Consequences

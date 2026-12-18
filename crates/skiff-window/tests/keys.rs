@@ -69,10 +69,10 @@ fn s_and_o_pick_a_destination_by_modifier() {
         shortcut(b'S', true),
         Some(Action::Session(session::HINT_TAB_BG))
     );
-    assert_eq!(
-        shortcut(b't', false),
-        Some(Action::Session(session::HINT_SIDECAR))
-    );
+    // `t` opened a sidecar without naming where it would land; sidecars are reached through
+    // `<digit>s` so the target window is explicit, and `t` is free.
+    assert_eq!(shortcut(b't', false), None);
+    assert_eq!(shortcut(b't', true), None);
     // Alt+s / Alt+Shift+o / Alt+Shift+w were the swarm destinations; swarm is gone, so they are free.
     assert_eq!(shortcut(b's', true), None);
     assert_eq!(shortcut(b'O', true), None);
@@ -260,23 +260,18 @@ fn p_lists_active_pages_in_the_omnibar() {
 #[test]
 fn a_session_beside_the_console_lands_in_a_tab_and_a_sidecar_stays_one() {
     // The console never navigates, so the omnibar's in-place destination becomes a tab there; a hint's
-    // instance destination is handled by `/open_in` (console opens a tab rather than loading in place),
-    // and `t` (sidecar) keeps its meaning.
+    // instance destination is handled by `/open_in` (console opens a tab rather than loading in place).
     assert_eq!(session::HINT.beside(), session::HINT);
     assert_eq!(session::HINT_TAB.beside(), session::HINT_TAB);
-    assert_eq!(session::HINT_SIDECAR.beside(), session::HINT_SIDECAR);
     assert_eq!(session::OMNIBAR.beside(), session::OMNIBAR_TAB);
     assert_eq!(session::OMNIBAR_TAB.beside(), session::OMNIBAR_TAB);
     assert_eq!(session::OMNIBAR_WINDOW.beside(), session::OMNIBAR_WINDOW);
 }
 
 #[test]
-fn t_opens_a_hint_in_a_new_sidecar() {
-    // ADR-0009's tiling key is gone with the pane model; `t` now names the sidecar destination.
-    assert_eq!(
-        shortcut(b't', false),
-        Some(Action::Session(session::HINT_SIDECAR))
-    );
+fn t_is_free_after_the_sidecar_hint_was_retired() {
+    // `t` used to open a sidecar with no number; sidecar targets are `<digit>s` only.
+    assert_eq!(shortcut(b't', false), None);
     assert_eq!(shortcut(b't', true), None);
 }
 

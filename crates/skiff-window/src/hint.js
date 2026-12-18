@@ -2,11 +2,10 @@
 //
 // Installed with every page context (ipc.rs), not injected on the keypress: the label pool and the
 // label's glass are config reads, and a script that only exists for the length of one press has
-// nowhere to keep the answer. `__skiff_hint("instance", N, explicit)` is the entry point for `s` and
-// its digit prefix: N is the target window instance (0 = main, 1..9 = sidecar N), defaulting to the
-// window the reader is in; `explicit` says whether a digit named it. `__skiff_hint("tab" | "tab-bg"
-// | "sidecar")` are `S`, `Alt+Shift+s` and `t`. The browser process is the only thing that can make
-// a tab or a window (ADR-0006).
+// nowhere to keep the answer. `__skiff_hint("instance", N, explicit)` is the entry point for `s`
+// and its digit prefix: N is the target window instance (0 = main, 1..9 = sidecar N), and
+// `explicit` says whether a digit named it. `__skiff_hint("tab" | "tab-bg")` are `S` and
+// `Alt+Shift+s`. The browser process is the only thing that can make a tab or a window (ADR-0006).
 //
 // The behaviour is mudra's, key for key. Codes are laid out one character wide until the pool runs out
 // and only then two, so no code is the prefix of another and a typed character either narrows the set
@@ -118,7 +117,7 @@
     ask('/config').then(applyConfig)
   }
 
-  /** Black or white, whichever has the higher contrast against a hex or `rgb()` background. */
+  /** Black or white, whichever has the higher contrast against a colour background. */
   function readable(bg) {
     const text = String(bg || '').trim()
     let rgb = null
@@ -130,6 +129,23 @@
     } else {
       const call = /^rgba?\(([^)]+)\)$/i.exec(text)
       if (call) rgb = call[1].split(',').slice(0, 3).map(Number)
+    }
+    if (!rgb || rgb.some((v) => !Number.isFinite(v))) {
+      // oklch()/hsl()/named colours: let the browser paint one pixel and read it back.
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = 1
+        canvas.height = 1
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        if (ctx) {
+          ctx.clearRect(0, 0, 1, 1)
+          ctx.fillStyle = '#000000'
+          ctx.fillStyle = text
+          ctx.fillRect(0, 0, 1, 1)
+          const d = ctx.getImageData(0, 0, 1, 1).data
+          if (d[3] > 0) rgb = [d[0], d[1], d[2]]
+        }
+      } catch { /* canvas unavailable: fall through */ }
     }
     if (!rgb || rgb.some((v) => !Number.isFinite(v))) return null
     const lin = rgb.map((v) => {
@@ -285,15 +301,14 @@
   }
 
   /** Where a hint can send what it found: this page, this window's new tab (foreground or
-   * background), a new sidecar window, or a chosen window instance (`0` = main, `N` = sidecar N;
-   * `explicit` = the reader typed the digit, so a live row is moved there rather than only raised). */
+   * background), or a chosen window instance (`0` = main, `N` = sidecar N; `explicit` = the reader
+   * typed the digit, so a live row is moved there rather than only raised). */
   function follow(url, dest) {
     if (dest.kind === 'tab' || dest.kind === 'tab-bg') {
       const body = { url }
       if (dest.kind === 'tab-bg') body.background = true
       return tell('/tab_open', body)
     }
-    if (dest.kind === 'sidecar') return tell('/window_open', { url })
     if (dest.kind === 'instance') {
       return tell('/open_in', { url, instance: dest.instance, explicit: dest.explicit })
     }
@@ -338,9 +353,7 @@
     if (rowId) {
       done()
       ring(el)
-      if (dest.kind === 'sidecar') {
-        tell('/window_open', { url: href || '', page_id: rowId })
-      } else if (dest.kind === 'tab-bg') {
+      if (dest.kind === 'tab-bg') {
         tell('/tab_open', { url: href || '', page_id: rowId, background: true })
       } else if (dest.kind === 'tab') {
         tell('/tab_open', { url: href || '', page_id: rowId })
@@ -378,8 +391,6 @@
       dest = { kind: 'instance', instance: Number.isFinite(n) && n >= 0 ? n : 0, explicit: !!explicit }
     } else if (arg === 'tab' || arg === 'tab-bg') {
       dest = { kind: arg }
-    } else if (arg === 'sidecar') {
-      dest = { kind: 'sidecar' }
     } else {
       dest = { kind: 'instance', instance: 0, explicit: false }
     }

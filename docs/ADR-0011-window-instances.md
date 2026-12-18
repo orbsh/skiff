@@ -47,10 +47,12 @@ A hint's destination defaults to **the window it was started in**, not to main:
 | `<digit>s` / `<digit>s` prefix | hint into window instance `0` (main) or `1..9` (sidecar N) |
 | `S` | hint into a new tab of this window |
 | `Alt+Shift+s` | hint into a background tab of this window |
-| `t` | hint into a new sidecar window |
 | `o` / `O` / `Alt+o` | omnibar here / new tab here / new sidecar window |
 
-When a digit names an instance, the destination is **explicit**:
+When a digit names an instance, the status bar shows the typed digit to the left of the page
+progress (background from `hintPrefixBg`) until the prefix is consumed or cancelled. The
+destination is **explicit**:
+
 
 - target = current window → the hint behaves as in-place (`here`), as if no digit were typed;
 - target ≠ current window → open a new tab there, raising that window; create sidecar N if it does
@@ -85,7 +87,9 @@ The prefix mark on an index row and in the `p` list states the window instance, 
 
 The daemon pushes `/windows_changed {windows: [...]}` to every console window whenever the inventory
 changes (register, report, unregister); the panel and omnibar draw the markers from that instead of
-polling `/windows`. Each `/window_pages` report carries `instance`.
+polling `/windows`. Each `/window_pages` report carries `instance` and `active_page`; the index
+highlights every window's current page, so there can be several active rows at once and the instance
+marker on the left already says which window each belongs to.
 
 The session hold is per window: `{instance, console, tabs: [{id, url, title}]}` records. Restore
 recreates one window per recorded instance; main is always restored, and an older flat page list
@@ -117,7 +121,9 @@ path remains only as the fallback when no backend answers.
 ## Consequences
 
 - Keymap: `hintWindow` (`Alt+s`) and `hintSwarmBg` (`Alt+Shift+o`, `Alt+Shift+w`) are deleted;
-  `hintSidecar` (`t`) is added; `omnibarWindow` keeps `Alt+o` and is described as sidecar;
+  `<digit>s` names a window instance and shows the typed digit in the status bar until consumed;
+  `t` is unbound (it used to open a sidecar without naming where it would land). `omnibarWindow` keeps `Alt+o` and is
+  described as sidecar;
   `Alt+digit` is a new action (`MoveTo`).
 - A window without tabs closes with `z` on its last tab. `Z` closes the page, marks it unread, and
   returns to the index tab of the same window (opening a console tab there when it has none).

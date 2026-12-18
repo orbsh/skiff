@@ -1206,6 +1206,10 @@ fn watch(
                     .get("instance")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32;
+                let active_page = value
+                    .get("active_page")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let pages: Vec<(u64, String)> = value
                     .get("pages")
                     .and_then(Value::as_array)
@@ -1219,7 +1223,7 @@ fn watch(
                             .collect()
                     })
                     .unwrap_or_default();
-                inventory.update(id, pages, console, instance);
+                inventory.update(id, pages, console, instance, active_page);
                 reply(r#"{"ok":true}"#)?;
             }
             "/window_unregister" => {

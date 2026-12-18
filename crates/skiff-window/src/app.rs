@@ -461,6 +461,9 @@ impl Strip {
         self.active_page.set(id);
         let code = format!("window.__skiff_set_active && window.__skiff_set_active({id})");
         with_console_of(self, &code);
+        // The index marks every window's current page, not only the console's own window, so the
+        // active id rides the inventory report too.
+        self.publish();
     }
 
     /// The tab that holds this browser.
@@ -686,18 +689,19 @@ impl Strip {
             }
         }
         let instance = self.instance.get();
+        let active_page = self.active_page.get();
         crate::trace(&format!(
-            "window {id} (instance {instance}) reports {} page(s), console {console}",
+            "window {id} (instance {instance}) reports {} page(s), console {console}, active {active_page}",
             pages.len()
         ));
-        if registry.update(&id, pages.clone(), console, instance) {
+        if registry.update(&id, pages.clone(), console, instance, active_page) {
             return;
         }
         // Not registered any more (the daemon dropped the registration — a failed frame does that, and
         // so does a daemon restart). A window nobody can route to is a window whose rows do nothing, so
         // register again rather than keep publishing into nothing.
         let fresh = registry.register(std::process::id(), sink());
-        registry.update(&fresh, pages, console, instance);
+        registry.update(&fresh, pages, console, instance, active_page);
         *self.registration.borrow_mut() = Some(fresh);
     }
 }
@@ -1044,6 +1048,7 @@ wrap_keyboard_handler! {
             _os_event: Option<&mut cef::sys::_XEvent>,
             _is_keyboard_shortcut: Option<&mut i32>,
         ) -> i32 {
+            let mut browser = browser;
             let Some(event) = event else { return 0 };
             // RAWKEYDOWN is the pre-IME press. Swallowing CHAR as well would eat the key entirely.
             if event.type_ != KeyEventType::RAWKEYDOWN {
@@ -1107,20 +1112,26 @@ wrap_keyboard_handler! {
             }
             // A destination digit: `1s` = hint into sidecar 1. Bare digits are a prefix, not a
             // command; the next key must be `s` within the sequence window, or the digit is dropped
-            // and the key acts normally.
+            // and the key acts normally. While it waits, the page's status bar shows the digit to
+            // the left of its progress; consuming the prefix clears it.
             if !claimed && !typing && !alt {
                 let pending = DIGIT_PREFIX.with(|slot| slot.take());
-                if let Some((target, at)) = pending
-                    && at.elapsed() <= SEQUENCE_WAIT
-                    && key == b's'
-                {
-                    return i32::from(session_target(browser, target, true));
+                if let Some((target, at)) = pending {
+                    if at.elapsed() <= SEQUENCE_WAIT && key == b's' {
+                        show_prefix(&mut browser, "");
+                        return i32::from(session_target(browser, target, true));
+                    }
                 }
                 if key.is_ascii_digit() {
+                    let text = (key as char).to_string();
                     DIGIT_PREFIX.with(|slot| {
                         slot.set(Some((u32::from(key - b'0'), std::time::Instant::now())))
                     });
+                    show_prefix(&mut browser, &text);
                     return 1;
+                }
+                if pending.is_some() {
+                    show_prefix(&mut browser, "");
                 }
             }
             let Some(action) = live_action(key, alt, claimed, typing) else {
@@ -1242,8 +1253,7 @@ impl Move {
 ///
 /// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `a` is the way
 /// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `M` (back to a markdown document's source — `markdown.js` does not keep it), and the digit
-/// prefix (`30g`), which needs a count that outlives one keypress. `t` for tiling is not mudra's `t` and
-/// stays unbound until the geometry works (ADR-0009).
+/// prefix (`30g`), which needs a count that outlives one keypress. `t` is unbound (it used to name sidecars; ADR-0011).
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
     Some(match (key, alt) {
         // The index, and the surfaces inside it.
@@ -1263,7 +1273,6 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b's', false) => Action::Session(session::HINT),
         (b'S', false) => Action::Session(session::HINT_TAB),
         (b'S', true) => Action::Session(session::HINT_TAB_BG),
-        (b't', false) => Action::Session(session::HINT_SIDECAR),
         (b'o', false) => Action::Session(session::OMNIBAR),
         (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
         (b'q', false) => Action::Session(session::OMNIBAR),
@@ -1360,7 +1369,6 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "hint" => Action::Session(session::HINT),
         "hintTab" => Action::Session(session::HINT_TAB),
         "hintTabBg" => Action::Session(session::HINT_TAB_BG),
-        "hintSidecar" => Action::Session(session::HINT_SIDECAR),
         "omnibar" => Action::Session(session::OMNIBAR),
         "omnibarTab" => Action::Session(session::OMNIBAR_TAB),
         "omnibarWindow" => Action::Session(session::OMNIBAR_WINDOW),
@@ -1441,7 +1449,6 @@ pub mod session {
         Hint,
         HintTab,
         HintTabBg,
-        HintSidecar,
         Omnibar,
         OmnibarTab,
         OmnibarWindow,
@@ -1458,7 +1465,6 @@ pub mod session {
                 }
                 Session::HintTab => "window.__skiff_hint && window.__skiff_hint(\"tab\")",
                 Session::HintTabBg => "window.__skiff_hint && window.__skiff_hint(\"tab-bg\")",
-                Session::HintSidecar => "window.__skiff_hint && window.__skiff_hint(\"sidecar\")",
                 Session::Omnibar => "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")",
                 Session::OmnibarTab => "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")",
                 Session::OmnibarWindow => {
@@ -1484,7 +1490,6 @@ pub mod session {
     pub const HINT: Session = Session::Hint;
     pub const HINT_TAB: Session = Session::HintTab;
     pub const HINT_TAB_BG: Session = Session::HintTabBg;
-    pub const HINT_SIDECAR: Session = Session::HintSidecar;
     pub const OMNIBAR: Session = Session::Omnibar;
     pub const OMNIBAR_TAB: Session = Session::OmnibarTab;
     pub const OMNIBAR_WINDOW: Session = Session::OmnibarWindow;
@@ -2339,6 +2344,19 @@ fn error_page_failed_url(url: &str) -> Option<String> {
         Some(failed)
     } else {
         None
+    }
+}
+
+/// Put the typed window-instance digit (or an empty string) in the page's status bar. The status
+/// bar clears it on its own after the sequence window, so a digit whose next key never came does
+/// not outlive its moment.
+fn show_prefix(browser: &mut Option<&mut Browser>, text: &str) {
+    let code = format!(
+        "window.__skiff_prefix && window.__skiff_prefix({})",
+        serde_json::json!(text)
+    );
+    if let Some(frame) = browser.as_deref_mut().and_then(|b| b.main_frame()) {
+        frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
     }
 }
 

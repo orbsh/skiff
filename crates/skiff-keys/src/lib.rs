@@ -24,7 +24,6 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "hint", group: "Modes", label: "hint here", help: "follow a link in this page", keys: &["s"] },
     Binding { action: "hintTab", group: "Modes", label: "hint in tab", help: "follow a link in a new tab", keys: &["S"] },
     Binding { action: "hintTabBg", group: "Modes", label: "hint in background tab", help: "follow a link in a new tab without switching to it", keys: &["Alt+Shift+s"] },
-    Binding { action: "hintSidecar", group: "Modes", label: "hint in sidecar", help: "follow a link in a new sidecar window", keys: &["t"] },
     Binding { action: "omnibar", group: "Modes", label: "open", help: "open a url or search in this page", keys: &["o", "q"] },
     Binding { action: "omnibarTab", group: "Modes", label: "open in tab", help: "open a url or search in a new tab", keys: &["O", "Q"] },
     Binding { action: "omnibarWindow", group: "Modes", label: "open in sidecar", help: "open a url or search in a new sidecar window", keys: &["Alt+o"] },

@@ -46,6 +46,9 @@ pub struct WindowInfo {
     pub console: bool,
     /// The window's instance number: `0` = main, `N` = sidecar N.
     pub instance: u32,
+    /// The page this window currently shows (`0` = none yet): the index highlights every window's
+    /// current page, so the inventory carries one per window.
+    pub active_page: u64,
     pub pages: Vec<Held>,
 }
 
@@ -103,6 +106,7 @@ impl Inventory {
                 pid,
                 console: false,
                 instance: 0,
+                active_page: 0,
                 pages: Vec::new(),
             },
             sink,
@@ -120,6 +124,7 @@ impl Inventory {
         pages: Vec<(u64, String)>,
         console: bool,
         instance: u32,
+        active_page: u64,
     ) -> bool {
         let mut inner = self.lock();
         inner.clock += 1;
@@ -129,6 +134,7 @@ impl Inventory {
         };
         entry.info.console = console;
         entry.info.instance = instance;
+        entry.info.active_page = active_page;
         entry.info.pages = pages
             .into_iter()
             .filter(|(page_id, _)| *page_id != 0)
@@ -175,6 +181,7 @@ impl Inventory {
                     "pid": w.info.pid,
                     "console": w.info.console,
                     "instance": w.info.instance,
+                    "active_page": w.info.active_page,
                     "pages": w.info.pages.iter().map(|h| json!({
                         "page_id": h.page_id,
                         "target_id": h.target_id,
@@ -318,8 +325,15 @@ impl skiff_window::Registry for Inventory {
         Inventory::register(self, pid, sink)
     }
 
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool {
-        Inventory::update(self, id, pages, console, instance)
+    fn update(
+        &self,
+        id: &str,
+        pages: Vec<(u64, String)>,
+        console: bool,
+        instance: u32,
+        active_page: u64,
+    ) -> bool {
+        Inventory::update(self, id, pages, console, instance, active_page)
     }
 
     fn unregister(&self, id: &str) -> bool {
@@ -345,6 +359,7 @@ mod tests {
             pid: 1,
             console,
             instance: 0,
+            active_page: 0,
             pages,
         }
     }
@@ -430,7 +445,7 @@ mod tests {
     #[test]
     fn a_report_from_an_unregistered_window_changes_nothing() {
         let inventory = Inventory::new();
-        assert!(!inventory.update("w9", vec![(4, "w1".into())], false, 0));
+        assert!(!inventory.update("w9", vec![(4, "w1".into())], false, 0, 0));
         assert!(inventory.windows().is_empty());
     }
 }

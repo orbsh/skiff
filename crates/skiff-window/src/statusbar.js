@@ -30,6 +30,7 @@
     findBg: 'oklch(0.956 0.055 96.2)',
     findFg: 'oklch(0.344 0.007 48.5)',
     findOpacity: 0.62,
+    hintPrefixBg: 'oklch(0.38 0.12 250)',
     consoleRowTagPath: false,
   }
 
@@ -43,6 +44,7 @@
   let msgEl = null
   let tagsEl = null
   let leftEl = null
+  let prefixEl = null
   let scrollEl = null
   let ui = null
   let tagUi = null
@@ -58,8 +60,11 @@
   let commentSaving = false
   let consoleBar = null
   let consoleMsgEl = null
+  let consolePrefixEl = null
   let consoleScrollEl = null
   let consoleHint = ''
+  let prefix = ''
+  let prefixT = 0
   let insertMode = window.__skiff_editable === true
   let message = ''
   let messageT = 0
@@ -186,7 +191,8 @@
       `--skiff-h:${cfg.statusHeight}px;--skiff-font:${cfg.statusFont};`,
       `--skiff-blur:${cfg.statusBlur}px;`,
       `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};--skiff-cmd-fg:${cfg.cmdFg};` +
-      `--skiff-find-bg:${withAlpha(cfg.findBg, cfg.findOpacity)};--skiff-find-fg:${cfg.findFg};`,
+      `--skiff-find-bg:${withAlpha(cfg.findBg, cfg.findOpacity)};--skiff-find-fg:${cfg.findFg};` +
+      `--skiff-prefix-bg:${cfg.hintPrefixBg};--skiff-prefix-fg:${fgFor(cfg.hintPrefixBg, 'auto')};`,
       '}',
       '#skiff-bar{background:var(--skiff-bar-bg);color:var(--skiff-bar-fg);',
       'height:var(--skiff-h);font:var(--skiff-font);}',
@@ -239,10 +245,13 @@
     const left = document.createElement('span')
     left.id = 'skiff-bar-left'
     left.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto;pointer-events:auto'
+    const prefixNode = document.createElement('span')
+    prefixNode.id = 'skiff-bar-prefix'
+    prefixNode.style.cssText = 'display:none;flex:0 0 auto;padding:0 4px;border-radius:2px;font-weight:600;background:var(--skiff-prefix-bg);color:var(--skiff-prefix-fg)'
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-scroll'
     scroll.style.cssText = 'flex:0 0 auto;min-width:3.2em;text-align:right;opacity:0.8'
-    b.append(title, msg, tagsNode, left, scroll)
+    b.append(title, msg, tagsNode, left, prefixNode, scroll)
     root.appendChild(b)
 
     el = root
@@ -251,6 +260,7 @@
     msgEl = msg
     tagsEl = tagsNode
     leftEl = left
+    prefixEl = prefixNode
     scrollEl = scroll
 
     b.addEventListener('mouseover', (e) => {
@@ -364,10 +374,41 @@
     titleEl.textContent = title
     titleEl.dataset.hint = page && page.title && page.url ? page.url : ''
     paintScroll()
+    paintPrefix()
     paintMessage()
     paintControls()
     refreshCommentCard()
   }
+
+  // The typed window-instance digit (`1s` = hint into sidecar 1) waiting in the status bar, left of
+  // the page progress. The browser pushes it on the digit key and clears it when the prefix is
+  // consumed or dropped; the timer clears a digit whose next key never came.
+  function paintPrefix() {
+    for (const node of [prefixEl, consolePrefixEl]) {
+      if (!node) continue
+      node.textContent = prefix
+      node.style.display = prefix ? '' : 'none'
+    }
+  }
+  const PREFIX_WAIT = 1200
+  function setPrefix(text) {
+    prefix = String(text == null ? '' : text)
+    if (prefixT) {
+      clearTimeout(prefixT)
+      prefixT = 0
+    }
+    if (prefix) {
+      prefixT = setTimeout(() => {
+        prefixT = 0
+        prefix = ''
+        paintPrefix()
+        paintConsole()
+      }, PREFIX_WAIT)
+    }
+    paintPrefix()
+    paintConsole()
+  }
+  window.__skiff_prefix = setPrefix
 
   function paintMessage() {
     if (msgEl) msgEl.textContent = message || hint || link || ''
@@ -395,12 +436,13 @@
       }
     }
     if (consoleScrollEl) consoleScrollEl.textContent = pos
+    paintPrefix()
     const text = message || consoleHint || ''
     if (consoleMsgEl) {
       consoleMsgEl.textContent = text
       consoleMsgEl.style.display = text ? '' : 'none'
     }
-    consoleBar.style.display = text || pos ? 'inline-flex' : 'none'
+    consoleBar.style.display = text || pos || prefix ? 'inline-flex' : 'none'
   }
 
   function mountConsole() {
@@ -419,13 +461,17 @@
     const msg = document.createElement('span')
     msg.id = 'skiff-bar-console-msg'
     msg.style.cssText = 'flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.9'
+    const prefixNode = document.createElement('span')
+    prefixNode.id = 'skiff-bar-console-prefix'
+    prefixNode.style.cssText = 'display:none;flex:0 0 auto;padding:0 4px;border-radius:2px;font-weight:600;background:var(--skiff-prefix-bg);color:var(--skiff-prefix-fg)'
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-console-scroll'
     scroll.style.cssText = 'flex:0 0 auto;opacity:0.8'
-    b.append(msg, scroll)
+    b.append(msg, prefixNode, scroll)
     root.appendChild(b)
     consoleBar = b
     consoleMsgEl = msg
+    consolePrefixEl = prefixNode
     consoleScrollEl = scroll
     const hoverHint = (event) => {
       const node = event.target && event.target.closest ? event.target : null

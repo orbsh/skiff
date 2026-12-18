@@ -346,7 +346,14 @@ impl skiff_window::Registry for SocketRegistry {
         id
     }
 
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool {
+    fn update(
+        &self,
+        id: &str,
+        pages: Vec<(u64, String)>,
+        console: bool,
+        instance: u32,
+        active_page: u64,
+    ) -> bool {
         let Some(lease) = self.find(id) else {
             return false;
         };
@@ -358,6 +365,7 @@ impl skiff_window::Registry for SocketRegistry {
             "verb": "/window_pages",
             "console": console,
             "instance": instance,
+            "active_page": active_page,
             "pages": rows,
         })
         .to_string();
