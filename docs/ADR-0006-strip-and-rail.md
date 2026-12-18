@@ -23,20 +23,21 @@ things follow, and both are the point:
 
 The console's `PAGE` view keeps showing **every row**, not only the open ones. It is the archive with a
 marker on what happens to be open; hiding closed rows would make it a task switcher, which is not what
-it is for. One row is the active page — the visible pane of the focused window, in either window mode —
-and it wears the console's selection mark (chip colour + amber edge), not a row someone pressed: the
-browser process owns every window, so it answers the question directly and pushes `__skiff_set_active`
-to every console page (a console loaded later reads `/active_page`). Switching to the console tab does
-not clear the mark: the index is read *from* the console while the page it names was the last one on
-screen.
+it is for. One row is the active page — the visible tab of the focused window (a window instance,
+see ADR-0011) — and it wears the console's selection mark (chip colour + amber edge), not a row
+someone pressed: the browser process owns every window, so it answers the question directly and
+pushes `__skiff_set_active` to the console page (a console loaded later reads `/active_page`).
+Switching to the console tab does not clear the mark: the index is read *from* the console while the
+page it names was the last one on screen. Each window instance has its own active page: a console in
+main is not told what a sidecar is showing.
 
-Pages opened from the console or a hint land in the strip, the console included. **Swarm windows are the
-exception**: one page, one window, no strip (ADR-0003's tiling is why it exists). A swarm page still
-appears in the console's `PAGE` view like any other page — it is a page the browser holds, just not one
-this window's strip keeps.
+Pages opened from the console or a hint land in the strip of the window they were opened in, the
+console included. Every window is a **window instance** (ADR-0011): `0` is main and `N` is sidecar N;
+each has its own strip, and a page opened in another instance appears in the console's `PAGE` view
+and the `p` list marked with that instance (square for main, numbered four corners for sidecar N).
 
-An eventual tab may hold **several tiles** (a split inside a tab). Not implemented; recorded here so the
-strip's model does not assume one view per tab forever.
+A tab is one browser view: tiling inside a tab (ADR-0009) was withdrawn with ADR-0011; side-by-side
+pages are separate window instances that the WM arranges.
 
 ## The rail
 
@@ -45,12 +46,11 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - width: the same as the scrollbar's — **one line**, 4 px (logical) by default, sitting on the window's edge (`inset` 0); both numbers are configurable;
 - the scrollbar is a background-less thin bar; the rail sits at the left, the scrollbar at the right, and both are that same width;
 - **one chip per tab**, a solid block each, with a gap between them; the group is vertically centred.
-  A plain page is one chip (weight 1). A tiled tab is one **group chip** whose panes share its interior
-  (weight N = panes); the console is the tab-like group whose surfaces share its interior (weight N =
-  surfaces). Separate tabs never merge — the gap between chips says "another tab starts here". One bar
-  divided into bands was the first design and it was wrong: with several pages the bands ran together
-  into one continuous strip, and the one thing an indicator must show — where one page ends and the next
-  begins — was the one thing it could not;
+  A plain page is one chip (weight 1); the console is the tab-like group whose surfaces share its
+  interior (weight N = surfaces). Separate tabs never merge — the gap between chips says "another
+  tab starts here". One bar divided into bands was the first design and it was wrong: with several
+  pages the bands ran together into one continuous strip, and the one thing an indicator must show —
+  where one page ends and the next begins — was the one thing it could not;
 - every chip is a **solid block of colour**, and what separates the active page from the rest is strength
   rather than a frame: the active chip is at full opacity, the others are the same colours at half. That
   is how a carousel draws its dots, and it is the only treatment that survives a four-pixel width — a
@@ -69,22 +69,14 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   88 each; a 2-pane group + one page gives group = 2 × page; with only a 2-page group it caps at 252;
 - **hovering a chip shows a card**, not the chip itself: the page's collected thumbnail to the right of the gutter with the full title wrapped below it (a card with the title alone when no thumbnail has been collected yet — hovering reads `/thumb` and never renders; a missing one kicks a background capture and asks again). A four-pixel chip cannot show a page; the card is the off-screen render cached under `<data>/thumbs/<id>.webp` (ADR-0007).
 
-A tab that holds several **tiled pages** is one group chip, divided into one sub-band per tile, each in
-that tile's theme colour; clicking a sub-band activates that pane (the rail sends `/rail_activate {index,
-pane}`), clicking the surrounding hit rectangle activates the tab. The hit rectangle extends outward to
-the page edge: the visual inset gap is air to the eye but not to the pointer, and nothing inside the
-page content past the chip is part of the hit area (`.hit` width = `inset + width`). Hovering the group
-shows the card for the tab's own page (the console's page id is 0, so a console chip or one of its surface
-parts shows the wrapped title alone; a pane part shows that pane's card). The same rule makes the console's
-surfaces one group chip with one sub-band per surface.
-
-**A tab's own surfaces colour its chip's interior.** The console used to carry a rotated column of words
-down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`); that column is gone.
-The page publishes what it can be — name and colour, nine of them (`keys` joined in 2026-12-16) — and the
-console's chip divides internally into nine parts, the current one bright, the rest dimmed. The chip stays
-one object: its outside is the console's own boundary, its inside is what the console is made of. Hovering
-names the surface, lowercase, because those words have always been lowercase. A click sets the surface: the
-rail is injected into the console's own page, so the click is a call in that page, not a message.
+**The console's own surfaces colour its chip's interior.** The console used to carry a rotated column
+of words down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`);
+that column is gone. The page publishes what it can be — name and colour, nine of them (`keys` joined
+in 2026-12-16) — and the console's chip divides internally into nine parts, the current one bright, the
+rest dimmed. The chip stays one object: its outside is the console's own boundary, its inside is what
+the console is made of. Hovering names the surface, lowercase, because those words have always been
+lowercase. A click sets the surface: the rail is injected into the console's own page, so the click is
+a call in that page, not a message.
 
 The `about` surface is static build metadata: the version always, and when the console was built inside a git checkout, the short commit sha and its subject (with `-dirty` when the work tree was not clean). `crates/skiff-panel/ui/build.sh` runs git and writes `ui/src/about.generated.ts` before invoking `tsc`; a build without `.git` shows only the version.
 
@@ -149,7 +141,7 @@ exist (`/rail_state`) and tells it what was clicked (`/rail_activate`). Three co
 naming:
 
 - it cannot be displaced by a layout, because it is `position: fixed` in the page's own compositor;
-- every page shows it, so there is no window without a strip, in either mode;
+- every page shows it, so there is no window without a strip, in any window instance;
 - its numbers are **logical pixels** — the same number looks the same on every display.
   A four-pixel chip authored in CSS paints seven physical pixels on a 1.75× display, and the reader is
   the one who notices.
@@ -160,7 +152,7 @@ surface (ADR-0009). What is available is to make the copies read as one fixed ba
 two places: the browser process pokes **every tab's** frame on each state change (`Strip::notify`, not
 only the visible one), so a hidden tab already holds the current geometry, colours and active marks when
 it is shown; and `rail.js` keeps one stable DOM node per chip and updates its styles in place, rebuilding
-the chip list only when its structure changes (tab added/removed, pane/section count changed). Switching
+the chip list only when its structure changes (tab added/removed, section count changed). Switching
 from the index to a page consequently flips visibility and opacity, not a freshly painted rail.
 
 ### Where the colours and thumbnails come from
@@ -219,16 +211,17 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 
 | key | meaning |
 | --- | --- |
-| `s` / `S` / `Alt+s` / `Alt+Shift+s` / `Alt+Shift+o` | hints: foreground and background destinations below (`Alt+Shift+w` aliases `Alt+Shift+o`) |
-| `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new window), the same three (`q`/`Q` are `o`/`O`'s second names) |
-| `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for a nest window and four corners for a swarm window |
+| `s` / `<digit>s` / `S` / `Alt+Shift+s` / `t` | hints: this window's page, an instance chosen by number, a new tab here, a background tab here, a new sidecar window (ADR-0011) |
+| `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new sidecar), the same three (`q`/`Q` are `o`/`O`'s second names) |
+| `Alt+digit` | move the current page to window instance `0` (main) or `N` (sidecar N) |
+| `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for main and four corners with the number for sidecar N |
 | `a` | toggle the index tab |
 | `:` | the blank omnibar command line (commands `open`, `new`, `console`, `pages`, `q`, and user-defined ones) |
 | `Alt+a` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, walking the window's tabs in MRU order (most recently viewed first), wrapping (`j` down/older, `k` up/newer) |
 | `x` / `c` | the same MRU walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
-| `z` | close this page, marking it read; on the console it does nothing; a main-window page only closes its tab, while the last page of a window without a console (swarm) takes the window with it |
-| `Z` | close this page, mark it unread, and return to the index of the window holding the console (a swarm window closes and raises another window's console) |
+| `z` | close this page, marking it read; on the console it does nothing; the last tab of a window closes the window with it |
+| `Z` | close this page, mark it unread, and return to the index tab of the same window (opening one there when the window has none) |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |
 | `j` / `k` | one line down / up |
@@ -243,17 +236,20 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 
 The plain key is the move a reader repeats and its shift form the one taken when skipping ahead, which is why `d` is half a page and `D` a whole one, and why `SPC` is page-down's second spelling — where a thumb already rests. The arithmetic is the page's (`scroll.js`): a keypress says *what* moved, never *how much*, because only the page knows its own line height and viewport.
 
-The same modifier settles the destination a hint (or an omnibar entry) has, without a mode switch — Shift is the same verb elsewhere in this window, Alt a window of its own:
+The same modifier settles the destination a hint (or an omnibar entry) has, without a mode switch —
+Shift is the same verb elsewhere in this window, Alt is the omnibar aimed at a sidecar, and a digit
+prefix names a window instance (`0` = main, `N` = sidecar N; no digit = the current window):
 
-| | this tab | new tab, this window | swarm window |
+| | this page / this window | new tab, this window | new sidecar |
 | --- | --- | --- | --- |
-| hint | `s` | `S` | `Alt+s` |
-| hint, background | — | `Alt+Shift+s` | `Alt+Shift+o` / `Alt+Shift+w` |
+| hint | `s` (or `<digit>s` for instance `digit`) | `S` (background: `Alt+Shift+s`) | `t` |
 | omnibar | `o` | `O` | `Alt+o` |
 
-Background hints are `hintTabBg` (`Alt+Shift+s`: a hidden tab in this window, no switch) and
-`hintSwarmBg` (`Alt+Shift+o` / `Alt+Shift+w`: a swarm window created without taking focus from the
-window the reader was in). The omnibar's background forms remain unbound.
+A hint with a digit prefix targets that window instance: the same instance as the current window
+behaves as here; another instance opens the page as a new tab there and raises that window, creating
+sidecar N when it does not exist. A live row from the index is moved to the named instance; in the
+same instance it is only focused. `Alt+digit` moves the current page to the named instance directly.
+The omnibar's background forms remain unbound (ADR-0011).
 
 Ctrl and Meta are never taken — a press carrying either is the page's or the compositor's, and the handler lets it through untouched. Alt is ours, because the strip needs keys no page may claim.
 
@@ -265,11 +261,11 @@ Five keys name nothing skiff has, and each is unbound for a reason rather than b
 
 | key | why not |
 | --- | --- |
-| `t` | mudra's tag prompt: tags are the console's, and `a` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `b` | password fill: no page-side fill exists in skiff yet |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
-| `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
+| `t` | now bound to `hintSidecar` (ADR-0011); it no longer means mudra's tag prompt |
+| `0`–`9` | a digit prefix is the window-instance selector (`1s` = hint into sidecar 1); a bare digit waits for `s`, and `Alt+digit` moves the page (ADR-0011) |
 
 ## Consequences
 

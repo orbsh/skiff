@@ -2,8 +2,8 @@
 //!
 //! `config` — the three KDL layers (shipped default, user, machine-local), keys and aliases.
 //! `os` — the places where the OS is actually asked something: paths, flock, signals.
-//! `wm` — the window-manager capability the swarm mode uses (niri today); a capability, not a
-//! requirement (docs/ADR-0003-window-modes.md).
+//! `wm` — the window-manager seam: list windows and raise one (niri today); a capability, not a
+//! requirement (docs/ADR-0011-window-instances.md).
 //! `verbs` — the request/answer surface, shared by the socket carrier and the console's CEF IPC.
 //! `client` — the far end of that socket: how a process that does not own the store reaches it. A
 //! window links, registers and sends its verbs through here; nothing in it opens a store.

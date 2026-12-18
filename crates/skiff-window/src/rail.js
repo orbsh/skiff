@@ -149,31 +149,6 @@
   function chips_of(tabs) {
     const chips = []
     for (const tab of tabs) {
-      const panes = Array.isArray(tab.panes) ? tab.panes : []
-      if (panes.length > 1) {
-        // A tiled tab is one group: N panes share its chip, and count as N pages of rail space.
-        chips.push({
-          index: tab.index,
-          page_id: tab.page_id || 0,
-          pane: null,
-          title: tab.title || '',
-          colour: tab.colour || FALLBACK,
-          active: !!tab.active,
-          sections: null,
-          view: '',
-          weight: panes.length,
-          kind: 'panes',
-          parts: panes.map((pane) => ({
-            name: pane.title || '',
-            page_id: pane.page_id || 0,
-            title: pane.title || '',
-            colour: pane.colour || FALLBACK,
-            active: !!pane.active,
-            pane: pane.index,
-          })),
-        })
-        continue
-      }
       const sections = sections_of(tab)
       if (sections) {
         // The console is the tab-like group: its surfaces are its pages.
@@ -407,9 +382,7 @@
           if (!current) return
           const part = (current.parts || [])[j]
           if (!part) return
-          if (current.kind === 'panes') {
-            ask({ verb: '/rail_activate', index: current.index, pane: part.pane })
-          } else if (typeof window.__skiff_set_view === 'function') {
+          if (typeof window.__skiff_set_view === 'function') {
             window.__skiff_set_view(part.name)
             // The signal moves the page at once; the rail follows on the next turn of the loop.
             setTimeout(refresh, 60)
@@ -458,7 +431,7 @@
       parts.forEach((part, j) => {
         const sub = node.subs[j]
         if (!sub) return
-        const current = chip.kind === 'panes' ? !!part.active : part.name === chip.view
+        const current = part.name === chip.view
         const strength = expand ? 1 : chip.active && !current ? 0.5 : 1
         node.strengths[j] = strength
         sub.style.flex = '1 1 0'

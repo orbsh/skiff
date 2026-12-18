@@ -148,19 +148,42 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::hint_done(browser_id);
             Some(r#"{"ok":true}"#.to_string())
         }
-        // A window of its own: swarm mode, one page, no strip. `page_id` is present when the daemon
-        // asked for it (`/reopen`: a row was clicked), and it is what the arriving page reports, so the
-        // row revives instead of a second row appearing for the same url.
+        // A window of its own: a sidecar instance (main when none exists). A page already live
+        // elsewhere is raised; `page_id` is the row the new window revives (a closed row was clicked).
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
-            let background =
-                value.get("background").and_then(serde_json::Value::as_bool) == Some(true);
-            if background {
-                crate::app::open_window_background(url, page_id);
-            } else {
-                crate::app::open_or_move_window(url, page_id);
-            }
+            crate::app::open_sidecar(url, page_id);
+            Some(r#"{"ok":true}"#.to_string())
+        }
+        // A hint/omnibar destination naming a window instance (`instance` 0 = main, N = sidecar N) and
+        // whether the digit was explicit (a live row is moved rather than merely followed).
+        "/open_in" => {
+            let url = value
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let instance = value
+                .get("instance")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as u32;
+            let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
+            let explicit = value
+                .get("explicit")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            Some(crate::app::open_in(
+                browser, instance, url, page_id, explicit,
+            ))
+        }
+        // The daemon's window inventory changed: push it to every console page (the square/corners
+        // markers and the sidecar map draw from it).
+        "/windows_changed" => {
+            let windows = value
+                .get("windows")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            crate::app::windows_changed(windows);
             Some(r#"{"ok":true}"#.to_string())
         }
         // The daemon's way of raising a page: `/focus_page` names the page and the target the window
@@ -182,7 +205,7 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 crate::app::open_tab_at(browser, url, foreground, page_id);
             } else if let Some(window) = value.get("window").and_then(serde_json::Value::as_str) {
                 // A daemon frame names the window the console lives in: an index click opens a tab
-                // there rather than a new swarm window.
+                // there rather than a new sidecar window.
                 crate::app::open_tab_in_window(window, url, page_id, foreground);
             } else {
                 crate::app::open_tab_at(browser, url, foreground, page_id);
@@ -193,17 +216,7 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/rail_state" => Some(crate::app::rail_state(browser)),
         "/rail_activate" => {
             let index = value.get("index")?.as_u64()?;
-            // `pane` is present when the band was a sub-band: a tiled tab's band names which pane.
-            let pane = value.get("pane").and_then(serde_json::Value::as_u64);
-            crate::app::rail_activate(browser, index, pane);
-            Some(r#"{"ok":true}"#.to_string())
-        }
-        // What the tiling actually produced: views and their bounds, as CEF has them.
-        "/tile_info" => Some(crate::app::tile_info(browser)),
-        // A hint taken into the same tab, beside the page: a new pane, not a new window.
-        "/tile_open" => {
-            let url = value.get("url")?.as_str()?;
-            crate::app::tile_at(browser, url);
+            crate::app::rail_activate(browser, index);
             Some(r#"{"ok":true}"#.to_string())
         }
         // Whether the focused element takes text: `s`, `d`, `z` are the page's while one does. The
@@ -211,7 +224,10 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/editable" => {
             let value = value.get("value")?.as_bool()?;
             let browser_id = browser.map(|b| b.identifier()).unwrap_or(0);
-            Some(json!({ "ok": true, "editable": crate::app::set_editable(browser_id, value) }).to_string())
+            Some(
+                json!({ "ok": true, "editable": crate::app::set_editable(browser_id, value) })
+                    .to_string(),
+            )
         }
         // A page reporting the colour it thinks it is.
         "/page_color" => {
@@ -224,7 +240,10 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // rather than read off the page, because the rail is drawn in *every* tab.
         "/sections" => {
             let sections = value.get("sections")?.as_array()?.clone();
-            let view = value.get("view").and_then(serde_json::Value::as_str).unwrap_or("");
+            let view = value
+                .get("view")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             crate::app::set_sections(browser, sections, view);
             Some(r#"{"ok":true}"#.to_string())
         }
@@ -245,9 +264,9 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 .unwrap_or("page");
             Some(crate::app::console_view(browser, view))
         }
-        // The page the reader is looking at, across every window: the console asks once when its
-        // panel loads, and gets later moves pushed through `__skiff_set_active`.
-        "/active_page" => Some(crate::app::active_page()),
+        // The page the reader is looking at in this window: the console asks once when its panel
+        // loads, and gets later moves pushed through `__skiff_set_active`.
+        "/active_page" => Some(crate::app::active_page(browser)),
         // Every open page across all windows, with its window mode; the omnibar's `p` list reads it.
         "/active_pages" => Some(crate::app::active_pages()),
         // Which store row this pane is showing; the page's status bar reads itself by this id.
@@ -534,7 +553,12 @@ pub fn received(frame: Option<&mut Frame>, message: Option<&mut ProcessMessage>)
     // thread and resolve the page promise when it answers, instead of blocking CEF's UI thread.
     if serde_json::from_str::<serde_json::Value>(&request)
         .ok()
-        .and_then(|value| value.get("verb").and_then(serde_json::Value::as_str).map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("verb")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
         .as_deref()
         == Some("/fill_password")
         && let Some(dispatcher) = ASYNC_INVOKE.get()

@@ -6,7 +6,8 @@
 //! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
 //! is what was wrong.
 use skiff_window::app::{
-    Action, Move, Yank, action_for_name, closable, closes_window, next_tab_index, session, shortcut, take, yank,
+    Action, Move, Yank, action_for_name, closable, closes_window, next_tab_index, session,
+    shortcut, take, yank,
 };
 
 #[test]
@@ -28,7 +29,10 @@ fn default_keymap_agrees_with_the_shortcut_table() {
 
 #[test]
 fn colon_opens_the_command_line() {
-    assert_eq!(shortcut(b':', false), Some(Action::Session(session::COMMAND)));
+    assert_eq!(
+        shortcut(b':', false),
+        Some(Action::Session(session::COMMAND))
+    );
     assert_eq!(shortcut(b':', true), None);
 }
 
@@ -37,8 +41,14 @@ fn a_is_the_index_page_and_alt_a_is_its_menu() {
     // `q`/`a` swapped 2026-12-16: the index moved to `a`, the omnibar took `q` as `o`'s second name.
     assert_eq!(shortcut(b'a', false), Some(Action::Console));
     assert_eq!(shortcut(b'a', true), Some(Action::ConsoleMenu));
-    assert_eq!(shortcut(b'q', false), Some(Action::Session(session::OMNIBAR)));
-    assert_eq!(shortcut(b'Q', false), Some(Action::Session(session::OMNIBAR_TAB)));
+    assert_eq!(
+        shortcut(b'q', false),
+        Some(Action::Session(session::OMNIBAR))
+    );
+    assert_eq!(
+        shortcut(b'Q', false),
+        Some(Action::Session(session::OMNIBAR_TAB))
+    );
     assert_eq!(shortcut(b'q', true), None);
 }
 
@@ -51,14 +61,39 @@ fn alt_c_was_retired_for_alt_q() {
 #[test]
 fn s_and_o_pick_a_destination_by_modifier() {
     assert_eq!(shortcut(b's', false), Some(Action::Session(session::HINT)));
-    assert_eq!(shortcut(b'S', false), Some(Action::Session(session::HINT_TAB)));
-    assert_eq!(shortcut(b'S', true), Some(Action::Session(session::HINT_TAB_BG)));
-    assert_eq!(shortcut(b's', true), Some(Action::Session(session::HINT_WINDOW)));
-    assert_eq!(shortcut(b'O', true), Some(Action::Session(session::HINT_SWARM_BG)));
-    assert_eq!(shortcut(b'W', true), Some(Action::Session(session::HINT_SWARM_BG)));
-    assert_eq!(shortcut(b'o', false), Some(Action::Session(session::OMNIBAR)));
-    assert_eq!(shortcut(b'O', false), Some(Action::Session(session::OMNIBAR_TAB)));
-    assert_eq!(shortcut(b'o', true), Some(Action::Session(session::OMNIBAR_WINDOW)));
+    assert_eq!(
+        shortcut(b'S', false),
+        Some(Action::Session(session::HINT_TAB))
+    );
+    assert_eq!(
+        shortcut(b'S', true),
+        Some(Action::Session(session::HINT_TAB_BG))
+    );
+    assert_eq!(
+        shortcut(b't', false),
+        Some(Action::Session(session::HINT_SIDECAR))
+    );
+    // Alt+s / Alt+Shift+o / Alt+Shift+w were the swarm destinations; swarm is gone, so they are free.
+    assert_eq!(shortcut(b's', true), None);
+    assert_eq!(shortcut(b'O', true), None);
+    assert_eq!(shortcut(b'W', true), None);
+    assert_eq!(
+        shortcut(b'o', false),
+        Some(Action::Session(session::OMNIBAR))
+    );
+    assert_eq!(
+        shortcut(b'O', false),
+        Some(Action::Session(session::OMNIBAR_TAB))
+    );
+    assert_eq!(
+        shortcut(b'o', true),
+        Some(Action::Session(session::OMNIBAR_WINDOW))
+    );
+    // Alt+digit moves the current page to a window instance: 0 = main, 1..9 = sidecar N.
+    for n in 0..=9u32 {
+        assert_eq!(shortcut(b'0' + n as u8, true), Some(Action::MoveTo(n)));
+        assert_eq!(shortcut(b'0' + n as u8, false), None);
+    }
 }
 
 #[test]
@@ -102,7 +137,10 @@ fn e_and_d_move_half_a_page_and_their_shift_forms_a_whole_one() {
 fn h_j_k_l_move_one_line_at_a_time() {
     assert_eq!(shortcut(b'k', false), Some(Action::Scroll(Move::Line(-1))));
     assert_eq!(shortcut(b'j', false), Some(Action::Scroll(Move::Line(1))));
-    assert_eq!(shortcut(b'h', false), Some(Action::Scroll(Move::Column(-1))));
+    assert_eq!(
+        shortcut(b'h', false),
+        Some(Action::Scroll(Move::Column(-1)))
+    );
     assert_eq!(shortcut(b'l', false), Some(Action::Scroll(Move::Column(1))));
 }
 
@@ -161,10 +199,9 @@ fn z_closes_and_shift_z_closes_without_marking_read() {
     assert_eq!(shortcut(b'Z', false), Some(Action::CloseUnread));
     // Each of these named something skiff does not have, or has somewhere else. A key bound to nothing is
     // worse than a free one, so they are named here rather than forgotten:
-    //   `t` tag this page      — tags are the console's, and `a` is the way there
     //   `P` switch page        — the strip is that list
     //   `M` a markdown's source— `markdown.js` does not keep the frontmatter's url
-    for key in [b't', b'P', b'M'] {
+    for key in [b'P', b'M'] {
         assert_eq!(shortcut(key, false), None, "{}", key as char);
     }
     // `b` got its page half with `/fill_password`.
@@ -189,15 +226,24 @@ fn closing_the_active_tab_lands_on_the_next_tab_not_the_index() {
 
 #[test]
 fn z_closes_a_tab_and_only_an_empty_strip_takes_its_window() {
-    assert!(closes_window(0), "a window with no tabs left closes with its last tab");
-    assert!(!closes_window(1), "a nest keeps its console after its last page");
-    assert!(!closes_window(2), "a two-tab window loses a tab and survives");
+    assert!(
+        closes_window(0),
+        "a window with no tabs left closes with its last tab"
+    );
+    assert!(
+        !closes_window(1),
+        "a window with its console still open survives"
+    );
+    assert!(
+        !closes_window(2),
+        "a two-tab window loses a tab and survives"
+    );
 }
 
 #[test]
 fn the_console_is_never_closed() {
-    // The index is the window's floor: a nest window always holds it, so `z` can empty the pages
-    // out of a window but never the window out of its console.
+    // The index is a tab like any other, except `z` never closes it: `z` can empty the pages out of a
+    // window but never the window out of its console.
     assert!(!closable("skiff://panel/"));
     assert!(!closable("skiff://panel/?surface=tag"));
     assert!(closable("https://example.org"));
@@ -212,21 +258,25 @@ fn p_lists_active_pages_in_the_omnibar() {
 }
 
 #[test]
-fn a_session_beside_the_console_lands_in_a_tab_and_alt_still_makes_a_window() {
-    // The console never navigates, so an in-place destination is not available there: `s` and `S` both
-    // open a tab beside it, and `Alt+s` keeps its meaning.
-    assert_eq!(session::HINT.beside(), session::HINT_TAB);
+fn a_session_beside_the_console_lands_in_a_tab_and_a_sidecar_stays_one() {
+    // The console never navigates, so the omnibar's in-place destination becomes a tab there; a hint's
+    // instance destination is handled by `/open_in` (console opens a tab rather than loading in place),
+    // and `t` (sidecar) keeps its meaning.
+    assert_eq!(session::HINT.beside(), session::HINT);
     assert_eq!(session::HINT_TAB.beside(), session::HINT_TAB);
-    assert_eq!(session::HINT_WINDOW.beside(), session::HINT_WINDOW);
+    assert_eq!(session::HINT_SIDECAR.beside(), session::HINT_SIDECAR);
     assert_eq!(session::OMNIBAR.beside(), session::OMNIBAR_TAB);
     assert_eq!(session::OMNIBAR_TAB.beside(), session::OMNIBAR_TAB);
     assert_eq!(session::OMNIBAR_WINDOW.beside(), session::OMNIBAR_WINDOW);
 }
 
 #[test]
-fn t_stays_unbound_until_the_geometry_works() {
-    // ADR-0009: a key that opens a page nobody can see is worse than a key that does nothing.
-    assert_eq!(shortcut(b't', false), None);
+fn t_opens_a_hint_in_a_new_sidecar() {
+    // ADR-0009's tiling key is gone with the pane model; `t` now names the sidecar destination.
+    assert_eq!(
+        shortcut(b't', false),
+        Some(Action::Session(session::HINT_SIDECAR))
+    );
     assert_eq!(shortcut(b't', true), None);
 }
 
@@ -253,9 +303,18 @@ fn a_hint_or_omnibar_session_keeps_every_key() {
 
 #[test]
 fn the_table_is_untouched_when_the_page_claims_nothing() {
-    assert_eq!(take(b'd', false, false, false), Some(Action::Scroll(Move::Half(1))));
-    assert_eq!(take(b'g', false, false, false), Some(Action::Scroll(Move::Top)));
-    assert_eq!(take(b's', false, false, false), Some(Action::Session(session::HINT)));
+    assert_eq!(
+        take(b'd', false, false, false),
+        Some(Action::Scroll(Move::Half(1)))
+    );
+    assert_eq!(
+        take(b'g', false, false, false),
+        Some(Action::Scroll(Move::Top))
+    );
+    assert_eq!(
+        take(b's', false, false, false),
+        Some(Action::Session(session::HINT))
+    );
     assert_eq!(take(b'z', false, false, false), Some(Action::Close));
     assert_eq!(take(b'a', false, false, false), Some(Action::Console));
     assert_eq!(take(b'a', true, false, false), Some(Action::ConsoleMenu));

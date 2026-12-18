@@ -5,7 +5,7 @@
 ## 前置（2026-12-14）
 
 - [x] 立项与命名 — skiff / `skiffd` / `skiff://panel/` / `window.__skiff_invoke` / `skiff:before_navigate` — 见 `docs/ideas` 前身（mudra `docs/ideas/skiff-cef.md`）与 README
-- [x] 架构文档 — 两种窗口形态（swarm / nest，两者同时存在）、四态 hint、单进程裁决 — `docs/ADR-0001..0003`
+- [x] 架构文档 — 单进程裁决 — `docs/ADR-0001..0002`；窗口模型 2026-12-18 改为 **窗口实例**（main + sidecar N，`docs/ADR-0011-window-instances.md`，取代 ADR-0003 的 swarm/nest，撤回 ADR-0009 的 tab 内分栏）
 - [x] 名字占位 — 远端 `git@github-orbit:orbsh/skiff.git` 与 `git@iffy.me:ai/skiff.git` 都已可读写（push 落到两处）；旧的 `iffy.me:infra/skiff` 说法作废
 
 ## P1 — 把 mudra 搬过来（能用的直接复制）
@@ -64,6 +64,8 @@
 - [x] 批量采集 141 页是作业（一页一次整渲染，1280×900 = 4.6MB/帧），不是每次导航的税 — 2026-12-16 核对落地：导航/`/page_open` 不触发采集；采集只在 `/collect`（保存链接后台）、`/focus_page`/`/reopen` 的 `kick_capture`（已有 thumb+palette 即跳过）、`/shot` 缺图 kick，以及 `skiffd md` 的独立批量作业；没有 per-navigation capture 路径。
 
 ## P3 — 窗口模式与 hint 四态
+
+- [x] **窗口实例：删 swarm/nest、tab 内 pane 与大部分 WM 依赖** — 2026-12-18（用户裁决）：swarm 是 chromium `--app` + WM 控制的技术限制不是特性，没有 swarm 自然没有 nest。改为窗口实例模型（ADR-0011）：每窗一个 OS 窗口 + strip，实例号 0=main、N=sidecar N（标题 `skiff — <page>` / `skiff N — <page>`），main 关闭时最小号 sidecar 升格 main；`Tab` 回到单 browser view，删 `layout()`/`tile_*`/`/tile_open`/`/tile_info`/`/rail_activate {pane}` 与 rail.js panes 子带。键位：删 `hintWindow`(Alt+s)、`hintSwarmBg`(Alt+Shift+o/w)，新增 `hintSidecar`=`t`，撤 ADR-0009 后 `t` 复用；`Alt+数字` 新增 `MoveTo(n)` 移动当前页到实例 n（`/open_in` 路径，`MoveRequest` + `MovePage`，原 browser 关掉不报 `/page_close`，目标实例按需新建）。hint 数字前缀：裸 `s` 目标=当前窗口实例，`<digit>s` 显式指向 0/N；对齐 hint.js `dest={kind:'instance'|'tab'|'tab-bg'|'sidecar'}`、omnibar.js `sidecar` 文案与 `instanceMarker`。多窗口状态同步：`Inventory` 记 `instance`，`/window_pages` 带 instance，增删改后推 `/windows_changed` 给 console 窗口；panel page.ts 撤 200ms 轮询与 `swarmPages`，改 `pageInstances` Map + `__skiff_windows`，行标记 main=方框、sidecar N=四角+数字 N。会话按窗口恢复：`/session_hold`/`/session` 带 `windows:[{instance,console,tabs}]`（兼容 flat `pages`），`restore()` 按实例建窗。WM 收缩：`wm.rs` 只留窗口列表 + `focus`/`raise(title,pid)`（按含实例号的标题匹配），经 `skiff_window::Desktop` 接在浏览器进程，删 workspace/width/move 类型与调用；新窗不显式放置、不记列宽/工作区/尺寸约束。测试：`cargo test --workspace --features skiffd/window` 全绿；面板 dist 已重建。未做：真窗口核对侧窗流程（抬窗/推送/升格）与 launcher 按标题聚焦。
 
 - [x] 外链采集有缩略图但标题抓成平台名/域名 — 2026-12-16（用户反馈）：离屏采集的 `document.title` 在微信文章页停在 `Weixin Official Accounts Platform` / `mp.weixin.qq.com`，真实标题在 `meta[property=og:title]` / `#activity-name` / `h1`；同时 `Loading::on_load_error` 未判断主帧，微信推广子 iframe 的 `ERR_CONNECTION_RESET` 会直接中断整个采集（导致没有缩略图/标题）。修：`on_load_end` 注入 `TITLE_JS` 把非泛化候选写回 `document.title`，让 `on_title_change` 带出真标题；`on_load_error` 只对主帧失败 `finish`，子帧错误忽略。实测三个微信 URL 返回真实标题；已重抓并修正当前首页前几行（402–406）的缩略图/标题。
 - [x] 主窗口卡死 / 加入新页面就冻结 — 2026-12-16（用户反馈）：根因不是无头线程自己卡住，而是 daemon 的全局 `Verbs` 互斥锁被同步截图任务长时间占用（旧 `/collect` 在锁内跑 `save::save` 完整采集，`/shot` 在锁内跑 `save::capture`，慢页面/超时可锁 15–20s）；浏览器 UI 线程上报 `/page_open`、`/page_title` 和页面脚本的 `/page_get` 等都是同步 daemon 调用（60s timeout），于是整窗冻结。修复：`/collect` 先 `no_thumb` 落行立即返回，再后台采集（未给标题时采集完成后经 `/page_title` 补）；`/shot` 缺图只 `kick_capture` 并立即返回 `thumbnail not ready`（rail 不缓存空结果并 1.2s 后重试 `/thumb`）；采集编码（调色板直方图 + WebP）移出 UI 线程到工作线程，Settle 空帧最多重试 3 次×500ms；`on_before_close` 按 `browser_id` 匹配且用 `EMBEDDED` 区分浏览器进程/独立 collect，`ForceEnd` 1.5s 兜底清 `JOB`（修 `collector is already capturing` 永久卡死），`seq` 防旧任务延迟清理误杀新任务。实测：缺图 `/shot` 0.001s 返回、后台采集期间 daemon `/config` 0–1ms；`/collect` 8ms 返回，后台补缩略图/标题；慢页面超时后下一次 `/osr_capture` 正常；`/reopen` 与外部 `skiffd window <url>` 仍开当前窗口新标签且响应正常。

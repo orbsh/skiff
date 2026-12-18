@@ -2,8 +2,11 @@
 //
 // Installed with every page context (ipc.rs), not injected on the keypress: the label pool and the
 // label's glass are config reads, and a script that only exists for the length of one press has
-// nowhere to keep the answer. `__skiff_hint("here"|"tab"|"window")` is the whole entry point; the
-// browser process is the only thing that can make a tab or a window (ADR-0006).
+// nowhere to keep the answer. `__skiff_hint("instance", N, explicit)` is the entry point for `s` and
+// its digit prefix: N is the target window instance (0 = main, 1..9 = sidecar N), defaulting to the
+// window the reader is in; `explicit` says whether a digit named it. `__skiff_hint("tab" | "tab-bg"
+// | "sidecar")` are `S`, `Alt+Shift+s` and `t`. The browser process is the only thing that can make
+// a tab or a window (ADR-0006).
 //
 // The behaviour is mudra's, key for key. Codes are laid out one character wide until the pool runs out
 // and only then two, so no code is the prefix of another and a typed character either narrows the set
@@ -258,22 +261,20 @@
     if (open) tell('/session_done', {})
   }
 
-  /** Where a hint can send what it found: this page, this strip's new tab (foreground or background),
-   * or a window of its own (foreground or background). */
-  function follow(url, mode) {
-    if (mode === 'tab' || mode === 'tab-bg' || mode === 'window' || mode === 'swarm-bg' || mode === 'tile') {
-      const verb =
-        mode === 'tab' || mode === 'tab-bg'
-          ? '/tab_open'
-          : mode === 'tile'
-            ? '/tile_open'
-            : '/window_open'
+  /** Where a hint can send what it found: this page, this window's new tab (foreground or
+   * background), a new sidecar window, or a chosen window instance (`0` = main, `N` = sidecar N;
+   * `explicit` = the reader typed the digit, so a live row is moved there rather than only raised). */
+  function follow(url, dest) {
+    if (dest.kind === 'tab' || dest.kind === 'tab-bg') {
       const body = { url }
-      if (mode === 'tab-bg' || mode === 'swarm-bg') body.background = true
-      return tell(verb, body)
+      if (dest.kind === 'tab-bg') body.background = true
+      return tell('/tab_open', body)
     }
-    // In place, even for a link that would open a tab of its own: this mode's promise is that the page
-    // you are reading is the page that changes.
+    if (dest.kind === 'sidecar') return tell('/window_open', { url })
+    if (dest.kind === 'instance') {
+      return tell('/open_in', { url, instance: dest.instance, explicit: dest.explicit })
+    }
+    // A same-page anchor and an aborted session: stay where the reader is.
     location.assign(url)
   }
 
@@ -290,7 +291,7 @@
     setTimeout(() => mark.remove(), 180)
   }
 
-  function activate(el, mode) {
+  function activate(el, dest) {
     // A text field is an insert-mode destination, not a click: focus it so the caret and the
     // insert-mode status colour both happen, exactly as `i` does.
     if (window.__skiff_is_text_field && window.__skiff_is_text_field(el)) {
@@ -307,27 +308,30 @@
     const anchor = el.closest('a')
     const href = anchor && anchor.href
     // A page row in the index names a store row: take it by page_id instead of opening its raw url in
-    // a second tab (which minted a duplicate row the index then showed twice). Alt+s asks for a
-    // swarm window, so it goes through /window_open with the id: browser side resolves that id to
-    // the live pane (moving it out of a nest tab) or opens a fresh swarm window for a closed row.
+    // a second tab (which minted a duplicate row the index then showed twice). `s` / `Ns` goes
+    // through /open_in with the target instance: the browser raises a live row's own window (moving
+    // it when the digit named another instance), or opens a closed row in the chosen window.
     const rowId = anchor && anchor.getAttribute && Number(anchor.getAttribute('data-skiff-page-id') || 0)
     if (rowId) {
       done()
       ring(el)
-      if (mode === 'window' || mode === 'tile' || mode === 'swarm-bg') {
-        tell('/window_open', {
+      if (dest.kind === 'sidecar') {
+        tell('/window_open', { url: href || '', page_id: rowId })
+      } else if (dest.kind === 'tab-bg') {
+        tell('/tab_open', { url: href || '', page_id: rowId, background: true })
+      } else if (dest.kind === 'tab') {
+        tell('/tab_open', { url: href || '', page_id: rowId })
+      } else {
+        tell('/open_in', {
           url: href || '',
           page_id: rowId,
-          background: mode === 'swarm-bg',
+          instance: dest.instance,
+          explicit: dest.explicit,
         })
-      } else if (mode === 'tab-bg') {
-        tell('/tab_open', { url: href || '', page_id: rowId, background: true })
-      } else {
-        tell('/focus_page', { page_id: rowId })
       }
       return
     }
-    // A same-page anchor is a jump, not a page: no tab, no window, whatever the session's verb.
+    // A same-page anchor is a jump, not a page: no tab, no window, whatever the destination.
     const jump =
       href && anchor.hash && anchor.pathname === location.pathname && anchor.search === location.search
     done()
@@ -336,15 +340,26 @@
     if (box.top < 0 || box.bottom > innerHeight) {
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
-    if (href && jump && mode === 'here') return void (location.hash = anchor.hash)
-    if (href && /^https?:/i.test(href)) return follow(href, mode)
+    if (href && jump && dest.kind === 'instance' && !dest.explicit) return void (location.hash = anchor.hash)
+    if (href && /^https?:/i.test(href)) return follow(href, dest)
     // Anything else — a div tile, a button — means "click me", and a click is how that is said.
     ring(el)
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   }
 
-  function start(mode) {
+  function start(arg, target, explicit) {
     remove()
+    let dest
+    if (arg === 'instance') {
+      const n = Number(target)
+      dest = { kind: 'instance', instance: Number.isFinite(n) && n >= 0 ? n : 0, explicit: !!explicit }
+    } else if (arg === 'tab' || arg === 'tab-bg') {
+      dest = { kind: arg }
+    } else if (arg === 'sidecar') {
+      dest = { kind: 'sidecar' }
+    } else {
+      dest = { kind: 'instance', instance: 0, explicit: false }
+    }
     const els = clickable()
     if (!els.length) return 'no clickable elements'
     const pool = skin.chars.length > 1 ? skin.chars : 'asdfghjkl;'
@@ -372,13 +387,13 @@
     })
     document.documentElement.appendChild(root)
 
-    session = { root, nodes, typed: '', mode, pool, onKey, onClick }
+    session = { root, nodes, typed: '', dest, pool, onKey, onClick }
 
     function paint() {
       const typed = session.typed
       const hits = session.nodes.filter((n) => n.code.startsWith(typed))
       // The code that is the whole of what was typed is the answer: no longer code has it as a prefix.
-      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.mode)
+      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.dest)
       // Nothing matches: the session ends rather than sitting there swallowing keys that cannot land.
       if (!hits.length) return done()
       repaint()
@@ -410,7 +425,7 @@
       if (!hit) return
       event.preventDefault()
       event.stopPropagation()
-      activate(hit.el, session.mode)
+      activate(hit.el, session.dest)
     }
 
     // A viewport that moved or resized under the labels: every position is now a lie.

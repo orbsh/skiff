@@ -1,7 +1,7 @@
 # ADR-0009 — Tiling inside a tab is wired, and does not lay out yet
 
-Status: **blocked** (2026-12-14). The model, the verbs and the rail's sub-bands are in place; the
-geometry is not, and the finding is what this ADR records.
+Status: **Withdrawn by ADR-0011** (2026-12-18). The pane model was removed: a tab is one browser view
+again, and side-by-side pages are separate window instances (main + sidecar N) that the WM tiles.
 
 ## What is built
 

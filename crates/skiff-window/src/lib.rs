@@ -259,8 +259,8 @@ fn boot_with(cache_dir: &Path, windowless: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub mod app;
 mod adblock;
+pub mod app;
 /// The daemon is not there any more: report it and end the message loop (see [`app::gone`]).
 pub use app::{NavVerdict, gone, lost, set_adblock_rules, set_keybindings, set_navigation_gate};
 mod batch;
@@ -359,6 +359,11 @@ pub fn host(
 /// that holds its own store posts it to CEF's UI thread. `Err` means the window is gone.
 pub type Sink = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+/// Install the compositor's window-raise implementation (the daemon calls this before CEF boots).
+pub fn attach_desktop(desktop: std::sync::Arc<dyn Desktop>) {
+    let _ = app::attach_desktop(desktop);
+}
+
 /// What a window must be able to tell the side that routes clicks, and what that side must be able to
 /// ask of the window.
 ///
@@ -369,10 +374,19 @@ pub type Sink = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>
 pub trait Registry: Send + Sync {
     /// Add a window; the returned id is what frames name.
     fn register(&self, pid: u32, sink: Sink) -> String;
-    /// Replace what this window holds. `false` means it is no longer registered.
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool) -> bool;
+    /// Replace what this window holds: its pages, whether it has a console tab, and its instance
+    /// number (`0` = main, `N` = sidecar N). `false` means it is no longer registered.
+    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool;
     /// Forget a window (it is closing).
     fn unregister(&self, id: &str) -> bool;
+}
+
+/// The compositor's half of raising a window: CEF's own `activate`/`bring_to_top` covers X11, macOS
+/// and Windows, but a Wayland compositor has no global activation and needs its own call (niri's
+/// `focus-window`). The browser process asks this seam after CEF, with the window's title and pid;
+/// the daemon installs an implementation, and a build without one is a no-op.
+pub trait Desktop: Send + Sync {
+    fn raise(&self, title: &str, pid: u32);
 }
 
 /// Whether this build carries the window layer at all. `skiffd` builds without CEF (store, config and

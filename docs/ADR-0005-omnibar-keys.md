@@ -18,7 +18,9 @@ on the page. Open/new is a *say* verb: it summons an input and waits for a name.
 
 ## Decision
 
-`o` opens the omnibar in place, `O` opens it aimed at a new tab of this window, and `Alt+o` at a window of its own — `Alt+s` is the same spelling for a hint. `s`/`S` keep the hints. `q`/`Q` are the omnibar's other two names, in place and in a new tab: they were left unbound at first and came back with the rest of mudra's table, because a key that did something in mudra and nothing here reads as a broken keyboard. (`a`/`A` were that pair for a day; the `q`/`a` swap of 2026-12-16 moved `a` to the index toggle and `Alt+a` to the console's surface menu, and `q`/`Q` took the second pair's place.)
+`o` opens the omnibar in place, `O` opens it aimed at a new tab of this window, and `Alt+o` at a
+sidecar window of its own — the digit prefix on `s` (`Ns`) is the hint's spelling for a chosen window
+instance (ADR-0011). `s`/`S` keep the hints. `q`/`Q` are the omnibar's other two names, in place and in a new tab: they were left unbound at first and came back with the rest of mudra's table, because a key that did something in mudra and nothing here reads as a broken keyboard. (`a`/`A` were that pair for a day; the `q`/`a` swap of 2026-12-16 moved `a` to the index toggle and `Alt+a` to the console's surface menu, and `q`/`Q` took the second pair's place.)
 
 The omnibar is the component: one field that takes an address, a search, and (next) `:verb` commands.
 

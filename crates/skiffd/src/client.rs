@@ -104,7 +104,7 @@ pub fn probe(socket: &Path) -> Result<(), String> {
 /// A window's lease on the daemon: a connection the daemon keeps.
 ///
 /// One lease per window, because a window is what the daemon routes a click to (one process may hold
-/// several windows in swarm mode, and each of them is its own registration).
+/// several window instances, and each of them is its own registration).
 pub struct Lease {
     socket: PathBuf,
     /// The name the daemon gave this registration (`w1`); frames name it back.
@@ -144,8 +144,12 @@ impl Lease {
                 socket.display()
             )
         })?;
-        let value: Value = serde_json::from_str(&answer)
-            .map_err(|e| format!("skiffd on {}: bad registration answer {answer:?}: {e}", socket.display()))?;
+        let value: Value = serde_json::from_str(&answer).map_err(|e| {
+            format!(
+                "skiffd on {}: bad registration answer {answer:?}: {e}",
+                socket.display()
+            )
+        })?;
         if value.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(format!(
                 "skiffd on {} refused this window: {answer}",
@@ -155,7 +159,12 @@ impl Lease {
         let id = value
             .get("window")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("skiffd on {}: answer names no window: {answer}", socket.display()))?
+            .ok_or_else(|| {
+                format!(
+                    "skiffd on {}: answer names no window: {answer}",
+                    socket.display()
+                )
+            })?
             .to_string();
         // From here on the read must block until the daemon closes the connection: that EOF is the
         // signal this window reports, so a timeout would turn "the daemon died" into "it was slow".
@@ -186,7 +195,10 @@ impl Lease {
             .map_err(|e| format!("lease lock poisoned: {e}"))?;
         write_line(&mut *up, line).map_err(|e| {
             self.lost.store(true, Ordering::Relaxed);
-            format!("lost the connection to the daemon at {}: {e}", self.socket.display())
+            format!(
+                "lost the connection to the daemon at {}: {e}",
+                self.socket.display()
+            )
         })
     }
 
@@ -283,8 +295,8 @@ impl Lease {
 #[cfg(feature = "window")]
 pub struct SocketRegistry {
     socket: PathBuf,
-    /// Every live registration in this process, by the daemon's id. A process may hold several windows
-    /// (swarm mode), and each of them is a window the daemon routes to separately.
+    /// Every live registration in this process, by the daemon's id. A process may hold several window
+    /// instances, and each of them is a window the daemon routes to separately.
     leases: Mutex<Vec<Arc<Lease>>>,
 }
 
@@ -334,7 +346,7 @@ impl skiff_window::Registry for SocketRegistry {
         id
     }
 
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool) -> bool {
+    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool {
         let Some(lease) = self.find(id) else {
             return false;
         };
@@ -345,6 +357,7 @@ impl skiff_window::Registry for SocketRegistry {
         let line = serde_json::json!({
             "verb": "/window_pages",
             "console": console,
+            "instance": instance,
             "pages": rows,
         })
         .to_string();

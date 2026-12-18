@@ -26,25 +26,33 @@ A key that carries no text (`Home`, `End`, arrows, `Esc`, `Tab`) arrives with ch
 in the table. `Esc` is handled by `editable.js` when a field has the caret (blur + normal mode);
 otherwise what it already does (browser scrolling, closing an overlay) is right.
 
-## Destinations: two families, three places
+## Destinations: window instances
 
-Hints (`s`) point at something already drawn; the omnibar (`o`) takes a name you type. Both share
-one destination rule — plain is here, Shift is a new tab of this window, Alt is a window of its own:
+Hints (`s`) point at something already drawn; the omnibar (`o`) takes a name you type. A destination
+defaults to **the window you are in**; a digit prefix selects another window instance (`0` = main,
+`1..9` = sidecar N) and `t` / `Alt+o` open a new sidecar (ADR-0011):
 
-| | this tab | new tab, this window | swarm window |
+| | this page / this window | new tab, this window | new sidecar |
 | --- | --- | --- | --- |
-| hint | `s` | `S` | `Alt+s` |
-| hint, background | — | `Alt+Shift+s` | `Alt+Shift+o` / `Alt+Shift+w` |
+| hint | `s` (or `<digit>s` for instance `digit`) | `S` | `t` |
+| hint, background | — | `Alt+Shift+s` | — |
 | omnibar | `o` | `O` | `Alt+o` |
 
 `q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
-swap moved `a` to the index toggle and `Alt+a` to the console surface menu). Background hints open
-without focusing: `Alt+Shift+s` (`hintTabBg`) adds a hidden tab in this window, and `Alt+Shift+o`
-or `Alt+Shift+w` (`hintSwarmBg`) creates a swarm window without activating it. The omnibar has no
-background forms bound yet.
+swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Alt+Shift+s`
+(`hintTabBg`) adds a hidden tab in this window without switching to it; the omnibar has no background
+forms bound yet.
+
+A digit prefix names a window instance: bare `s` stays in the window it was pressed in; `0s` targets
+main, `1s`–`9s` target sidecar N. If the target is the current window the hint behaves as here; if it
+is another window the page opens as a new tab there, raising that window, and sidecar N is created
+when it does not exist. A row in the index is moved to the named instance when it is already live in
+another one (same instance: only focused). `Alt+digit` directly moves the current page to that
+instance.
 
 On the console page (which never navigates — ADR-0006) an in-place hint or omnibar session is moved
-beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
+beside the console: `s` and `S` both open a tab, and a digit-prefixed hint to another instance opens
+there.
 
 ## Default keys (all can be overridden by `keys { }`)
 
@@ -52,11 +60,12 @@ beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
 | --- | --- | --- |
 | `a` | `index` | toggle the index tab: from a page to the console, from the index back to the page that was showing |
 | `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, hook, adblock, event, extractor, setting, keys, about) |
-| `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the nest/swarm marker |
+| `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the window instance (square = main, numbered corners = sidecar N) |
 | `:` | `command` | the blank omnibar command line |
-| `s` / `S` / `Alt+s` | `hint` / `hintTab` / `hintWindow` | hint here / new tab / swarm window |
-| `Alt+Shift+s` / `Alt+Shift+o` (`Alt+Shift+w`) | `hintTabBg` / `hintSwarmBg` | hint into a background tab / background swarm window, without switching or focusing |
-| `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / swarm window |
+| `s` / `<digit>s` / `S` / `t` | `hint` / digit prefix / `hintTab` / `hintSidecar` | hint here (or into instance `digit`) / new tab here / new sidecar window |
+| `Alt+Shift+s` | `hintTabBg` | hint into a background tab of this window, without switching |
+| `Alt+digit` | `moveTo` | move the current page to window instance `0` (main) or `N` (sidecar N) |
+| `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / new sidecar window |
 | `i` | `insert` | put the caret in the page's first text field |
 | `?` | `help` | keymap overlay (`help.js` reads `/keymap`, shows effective keys by group) |
 | `c` / `Alt+j` | `nextTab` | next tab, walking this window's tabs in MRU order (wrapping) |
@@ -71,8 +80,8 @@ beside the console: `s` and `S` both open a tab, `Alt+s` still opens a window.
 | `m` | `exportMd` | export the page as markdown (ADR-0008) |
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
-| `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a swarm window closes the window |
-| `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index (a swarm window closes and raises another window's console) |
+| `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
+| `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |
 | `Ctrl+i` | — | toggle this tab's DevTools (fixed browser shortcut, not remapped by `keys { }`) |
 
 The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
@@ -96,11 +105,12 @@ preview, placeholder) with built-in commands:
   destination is the key's destination.
 - `console` — the console's surfaces in the fixed order; picking one switches the console tab and
   view. `Alt+a` prefills it.
-- `pages` — the open pages across all windows, with the nest/swarm marker; picking focuses the page.
-  `p` prefills it.
+- `pages` — the open pages across all windows, with the window-instance marker (square = main,
+  numbered four corners = sidecar N); picking focuses the page and raises its window. `p` prefills it.
 - `q` — close the current page (`/close_self`; refused on the console).
 - `gh` and any top-level `commands { }` entry — a URL template with `{q}` filled URL-encoded, a
-  description, placeholder and destination (`here` / `tab` / `window`).
+  description, placeholder and destination (`here` / `tab` / `sidecar`; `window` is accepted as a
+  legacy spelling of `sidecar`).
 
 Alt+digit takes the numbered row directly. A bare command name followed by Enter fills `name `.
 The field is a plain `<input type="text" autocomplete="off">` placed by ratios (top third, half the
@@ -183,7 +193,6 @@ launch/setup groups: extraction rules are also mirrored as store rows (see `docs
 
 | key | why not |
 | --- | --- |
-| `t` | mudra's tag prompt: tags are the console's, and `a` is the way there. `t` for tiling is a different key and stays unbound until a tile can be laid out at all (ADR-0009) |
 | `P` | mudra's uppercase page list: the open-page list is lowercase `p` (omnibar `pages`) |
 | `M` | back to a markdown document's source: `markdown.js` does not keep the frontmatter's url |
-| `0`–`9` | the count prefix (`30g`): it needs a count that outlives one keypress |
+| `0`–`9` | a digit prefix is the window-instance selector (`1s` = hint into sidecar 1); `Alt+digit` moves the current page, and a bare digit waits for `s` (ADR-0011) |

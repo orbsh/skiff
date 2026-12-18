@@ -128,7 +128,8 @@ impl Verbs {
         let Some(inventory) = self.inventory.as_ref() else {
             return;
         };
-        let frame = json!({ "verb": "/adblock_changed", "rules": self.effective_adblock() }).to_string();
+        let frame =
+            json!({ "verb": "/adblock_changed", "rules": self.effective_adblock() }).to_string();
         inventory.broadcast(&frame);
     }
 
@@ -321,55 +322,110 @@ impl Verbs {
             .filter(|(_, p)| p.closed_at == 0 && p.url.starts_with("http"))
             .map(|(k, p)| (p.opened_at, k.id, p.url, p.title))
             .collect();
-        let held = self.held_pages()?;
-        let mut pages: Vec<Value> = Vec::with_capacity(held.len() + open.len());
-        for entry in &held {
-            // A row that is still open knows the title it was given (the page's own `on_title_change`), and
-            // the instant it opened; the hold is what says the page was on screen, not what it was called.
-            let row = open.iter().find(|(_, id, ..)| *id == entry.id);
+        let held = self.held_windows()?;
+        let page_json = |id: u64, url: &str, title: &str| -> Value {
+            // A row that is still open knows the title it was given (the page's own
+            // `on_title_change`), and the instant it opened; the hold is what says the page was on
+            // screen, not what it was called.
+            let row = open.iter().find(|(_, open_id, ..)| *open_id == id);
             let opened = row.map(|(opened, ..)| *opened).unwrap_or(0);
             let title = match row {
                 Some((_, _, _, title)) if !title.is_empty() => title.clone(),
-                _ => entry.title.clone(),
+                _ => title.to_string(),
             };
-            pages.push(json!({
-                "id": entry.id,
-                "url": entry.url,
-                "title": title,
-                "opened_at": opened,
-            }));
-        }
+            json!({ "id": id, "url": url, "title": title, "opened_at": opened })
+        };
+        // Every page the hold names, in the windows it names them in: the browser process restores
+        // window instances from this, one strip per window instance.
+        let held_ids: Vec<u64> = held
+            .iter()
+            .flat_map(|w| w.tabs.iter().map(|t| t.id))
+            .collect();
+        let mut windows: Vec<Value> = held
+            .iter()
+            .map(|w| {
+                let tabs: Vec<Value> = w
+                    .tabs
+                    .iter()
+                    .map(|t| page_json(t.id, &t.url, &t.title))
+                    .collect();
+                json!({ "instance": w.instance, "console": w.console, "tabs": tabs })
+            })
+            .collect();
         let mut rest: Vec<&(u64, u64, String, String)> = open
             .iter()
-            .filter(|(_, id, ..)| !held.iter().any(|entry| entry.id == *id))
+            .filter(|(_, id, ..)| !held_ids.contains(id))
             .collect();
         // Opened order, not id order: a session comes back the way it was made, and a strip is a sequence.
         rest.sort_by_key(|(opened, ..)| *opened);
-        for (opened, id, url, title) in rest {
-            pages.push(json!({ "id": id, "url": url, "title": title, "opened_at": opened }));
+        let extra: Vec<Value> = rest
+            .iter()
+            .map(|(_, id, url, title)| page_json(*id, url, title))
+            .collect();
+        if !extra.is_empty() {
+            match windows
+                .iter_mut()
+                .find(|w| w.get("instance").and_then(Value::as_u64) == Some(0))
+            {
+                Some(main) => {
+                    if let Some(tabs) = main.get_mut("tabs").and_then(Value::as_array_mut) {
+                        tabs.extend(extra.iter().cloned());
+                    }
+                }
+                None => windows.insert(0, json!({ "instance": 0, "console": true, "tabs": extra })),
+            }
         }
-        Ok(json!({ "pages": pages }))
+        // The flat list stays for callers that only want every page in order (the index's open rows);
+        // it is the windows flattened.
+        let mut pages: Vec<Value> = Vec::new();
+        for w in &windows {
+            if let Some(tabs) = w.get("tabs").and_then(Value::as_array) {
+                pages.extend(tabs.iter().cloned());
+            }
+        }
+        Ok(json!({ "pages": pages, "windows": windows }))
     }
 
     /// Write down what a browser process says it is showing. The one writer of the one slot.
     ///
     /// What cannot be restored is dropped here rather than at the restore: a row id is what revives a page
     /// (`/reopen`'s mechanism), and an address that is not http is not one a reader went to (`skiff://` is
-    /// chrome, `about:blank` is nothing). An empty list is written as an empty list — a session that ended
-    /// with nothing on screen must not be quietly replaced by the one before it.
+    /// chrome, `about:blank` is nothing). One record per window instance: its number, whether it holds
+    /// a console tab, its pages in strip order. An empty list is written as an empty list — a session
+    /// that ended with nothing on screen must not be quietly replaced by the one before it.
     fn session_hold(&mut self, req: &Value) -> Result<Value, String> {
-        let pages: Vec<Value> = req
-            .get("pages")
+        let windows: Vec<HeldWindow> = req
+            .get("windows")
             .and_then(Value::as_array)
-            .map(|pages| pages.iter().filter_map(held_page).map(|page| held_json(&page)).collect())
+            .map(|windows| windows.iter().filter_map(held_window).collect())
             .unwrap_or_default();
-        self.write_held(&pages)?;
-        Ok(json!({ "held": pages.len() }))
+        // Back-compat: a flat `pages` list is one main window.
+        let windows = if windows.is_empty() {
+            let tabs: Vec<HeldPage> = req
+                .get("pages")
+                .and_then(Value::as_array)
+                .map(|pages| pages.iter().filter_map(held_page).collect())
+                .unwrap_or_default();
+            if tabs.is_empty() {
+                Vec::new()
+            } else {
+                vec![HeldWindow {
+                    instance: 0,
+                    console: true,
+                    tabs,
+                }]
+            }
+        } else {
+            windows
+        };
+        let count: usize = windows.iter().map(|w| w.tabs.len()).sum();
+        self.write_held(&windows)?;
+        Ok(json!({ "held": count, "windows": windows.len() }))
     }
 
-    /// The pages in the session slot; empty when there are none (and when the slot cannot be read, which
-    /// opens the index rather than refusing to start).
-    fn held_pages(&self) -> Result<Vec<HeldPage>, String> {
+    /// The windows in the session slot; empty when there are none (and when the slot cannot be read,
+    /// which opens the index rather than refusing to start).
+    fn held_windows(&self) -> Result<Vec<HeldWindow>, String> {
         let text = self
             .store
             .state_text(skiff_store::state::SESSION)
@@ -380,15 +436,34 @@ impl Verbs {
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             return Ok(Vec::new());
         };
-        Ok(value
+        let windows: Vec<HeldWindow> = value
+            .get("windows")
+            .and_then(Value::as_array)
+            .map(|windows| windows.iter().filter_map(held_window).collect())
+            .unwrap_or_default();
+        if !windows.is_empty() {
+            return Ok(windows);
+        }
+        // Older slot shape: a flat page list becomes one main window.
+        let tabs: Vec<HeldPage> = value
             .get("pages")
             .and_then(Value::as_array)
             .map(|pages| pages.iter().filter_map(held_page).collect())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if tabs.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Ok(vec![HeldWindow {
+                instance: 0,
+                console: true,
+                tabs,
+            }])
+        }
     }
 
-    fn write_held(&mut self, pages: &[Value]) -> Result<(), String> {
-        let body = json!({ "pages": pages }).to_string();
+    fn write_held(&mut self, windows: &[HeldWindow]) -> Result<(), String> {
+        let rows: Vec<Value> = windows.iter().map(held_window_json).collect();
+        let body = json!({ "windows": rows }).to_string();
         self.store
             .put_state_text(skiff_store::state::SESSION, &body)
             .map_err(err)
@@ -398,14 +473,19 @@ impl Verbs {
     /// window (`/close` has no window half yet). Without this the page would come back on the next start —
     /// the hold is the one place that knows it was on screen.
     fn forget_held(&mut self, page_id: u64) -> Result<(), String> {
-        let held = self.held_pages()?;
-        if !held.iter().any(|page| page.id == page_id) {
+        let windows = self.held_windows()?;
+        if !windows
+            .iter()
+            .any(|w| w.tabs.iter().any(|page| page.id == page_id))
+        {
             return Ok(());
         }
-        let kept: Vec<Value> = held
-            .iter()
-            .filter(|page| page.id != page_id)
-            .map(held_json)
+        let kept: Vec<HeldWindow> = windows
+            .into_iter()
+            .filter_map(|mut w| {
+                w.tabs.retain(|page| page.id != page_id);
+                if w.tabs.is_empty() { None } else { Some(w) }
+            })
             .collect();
         self.write_held(&kept)
     }
@@ -544,6 +624,44 @@ struct HeldPage {
     id: u64,
     url: String,
     title: String,
+}
+
+/// One window instance's session hold: its number (`0` = main, `N` = sidecar N), whether it held a
+/// console tab, and its pages in strip order.
+struct HeldWindow {
+    instance: u32,
+    console: bool,
+    tabs: Vec<HeldPage>,
+}
+
+/// A hold window entry: its instance number and its usable tabs.
+fn held_window(value: &Value) -> Option<HeldWindow> {
+    let instance = value.get("instance").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let console = value
+        .get("console")
+        .and_then(Value::as_bool)
+        .unwrap_or(instance == 0);
+    let tabs: Vec<HeldPage> = value
+        .get("tabs")
+        .and_then(Value::as_array)
+        .map(|tabs| tabs.iter().filter_map(held_page).collect())
+        .unwrap_or_default();
+    if tabs.is_empty() && instance != 0 {
+        return None;
+    }
+    Some(HeldWindow {
+        instance,
+        console,
+        tabs,
+    })
+}
+
+fn held_window_json(window: &HeldWindow) -> Value {
+    json!({
+        "instance": window.instance,
+        "console": window.console,
+        "tabs": window.tabs.iter().map(held_json).collect::<Vec<Value>>(),
+    })
 }
 
 /// A hold entry, if it is something a restore can use: a row id and an http address.
@@ -1202,7 +1320,11 @@ impl Verbs {
             };
             out.insert(
                 k.id,
-                (path.clone(), prefix.is_empty(), Some(t.rank as i32).filter(|r| *r != 0)),
+                (
+                    path.clone(),
+                    prefix.is_empty(),
+                    Some(t.rank as i32).filter(|r| *r != 0),
+                ),
             );
             if let Some(kids) = by_parent.get(&(k.id as i64)) {
                 for &c in kids {
@@ -1512,9 +1634,10 @@ impl Verbs {
     /// The browser process's control socket, for captures and `/exec_js` that must share its
     /// profile/session.
     fn control_socket(&self) -> Option<std::path::PathBuf> {
-        let daemon = self.daemon_socket.clone().or_else(|| {
-            crate::client::socket_path(&self.config, None).ok()
-        })?;
+        let daemon = self
+            .daemon_socket
+            .clone()
+            .or_else(|| crate::client::socket_path(&self.config, None).ok())?;
         Some(crate::exec::browser_socket(&daemon))
     }
 
@@ -1624,10 +1747,7 @@ impl Verbs {
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
-        let path = self
-            .data_dir
-            .join("thumbs")
-            .join(format!("{page_id}.json"));
+        let path = self.data_dir.join("thumbs").join(format!("{page_id}.json"));
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Ok(json!({ "ok": true, "page_id": page_id, "colors": [] }));
         };
@@ -1647,10 +1767,7 @@ impl Verbs {
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
-        let path = self
-            .data_dir
-            .join("thumbs")
-            .join(format!("{page_id}.webp"));
+        let path = self.data_dir.join("thumbs").join(format!("{page_id}.webp"));
         let data = match std::fs::read(&path) {
             Ok(bytes) => format!("data:image/webp;base64,{}", base64(&bytes)),
             Err(_) => String::new(),
@@ -1742,7 +1859,11 @@ impl Verbs {
         let head = self.store.event_head().map_err(err)?;
         let (from, take) = match req.get("cursor").and_then(Value::as_u64) {
             Some(cursor) => {
-                let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(50).min(500) as usize;
+                let limit = req
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .min(500) as usize;
                 (cursor, limit)
             }
             None => {
@@ -1848,7 +1969,10 @@ impl Verbs {
 
     /// Write the history table as the NDJSON interchange file.
     fn export_history(&mut self, request: &Value) -> Result<Value, String> {
-        let arg = request.get("path").and_then(Value::as_str).unwrap_or_default();
+        let arg = request
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let path = crate::interchange::resolve_path(arg, &self.data_dir)?;
         let rows = crate::interchange::export(&self.store, &path)?;
         Ok(json!({
@@ -1859,7 +1983,10 @@ impl Verbs {
 
     /// Fold an NDJSON interchange file into the history table (max fold, idempotent).
     fn import_history(&mut self, request: &Value) -> Result<Value, String> {
-        let arg = request.get("path").and_then(Value::as_str).unwrap_or_default();
+        let arg = request
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let path = crate::interchange::resolve_path(arg, &self.data_dir)?;
         let r = crate::interchange::import(&mut self.store, &path)?;
         Ok(json!({
@@ -1888,7 +2015,15 @@ impl Verbs {
         let control = self.control_socket();
         // File the row now (no capture under the dispatcher lock), then let the capture thread
         // fill the thumbnail/palette. The caller gets the row id immediately.
-        let answer = crate::save::save(&mut self.store, &data_dir, url, title, true, ctx, control.as_deref())?;
+        let answer = crate::save::save(
+            &mut self.store,
+            &data_dir,
+            url,
+            title,
+            true,
+            ctx,
+            control.as_deref(),
+        )?;
         if !no_thumb {
             if let Some(page_id) = answer.get("page_id").and_then(Value::as_u64) {
                 let url = answer.get("url").and_then(Value::as_str).unwrap_or(url);
@@ -1999,8 +2134,7 @@ impl Verbs {
                 let options = crate::config::choices_of(info.key)
                     .map(|values| json!(values))
                     .or_else(|| {
-                        crate::config::bool_labels_of(info.key)
-                            .map(|(off, on)| json!([off, on]))
+                        crate::config::bool_labels_of(info.key).map(|(off, on)| json!([off, on]))
                     })
                     .unwrap_or(Value::Null);
                 json!({
@@ -2085,7 +2219,11 @@ impl Verbs {
     /// The browser process knows the id from the `/page_open` answer it stored on the pane; a page
     /// with no row (the console itself, `about:blank`) reports no id and this says nothing.
     fn page_title(&mut self, req: &Value) -> Result<Value, String> {
-        let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
+        let Some(page_id) = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id != 0)
+        else {
             return Ok(json!({ "skipped": "no page id" }));
         };
         let title = req.get("title").and_then(Value::as_str).unwrap_or("");
@@ -2100,16 +2238,18 @@ impl Verbs {
         else {
             return Ok(json!({ "skipped": "no row", "page_id": page_id }));
         };
-        self.store
-            .set_page_title(page_id, title)
-            .map_err(err)?;
+        self.store.set_page_title(page_id, title).map_err(err)?;
         Ok(json!({ "page_id": page_id }))
     }
 
     /// Close the row a browser just closed, by its id. The window reports the id it stored from
     /// `/page_open`; closing the console tab has no row and is a no-op here.
     fn page_close(&mut self, req: &Value) -> Result<Value, String> {
-        let Some(page_id) = req.get("page_id").and_then(Value::as_u64).filter(|id| *id != 0) else {
+        let Some(page_id) = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id != 0)
+        else {
             return Ok(json!({ "skipped": "no page id" }));
         };
         // Capital Z closes, marks unread and goes back to the index; lowercase z/:q and the index

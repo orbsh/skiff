@@ -1,6 +1,8 @@
 # ADR: swarm and nest windows, with four hint destinations
 
-Date: 2026-12-14  Status: **Accepted** — design only.
+Date: 2026-12-14  Status: **Superseded by ADR-0011** (2026-12-18) — swarm was a technical limitation
+of driving chromium `--app` windows, not a feature; window instances (main + sidecar N) replace both
+modes.
 
 ## Context
 

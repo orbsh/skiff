@@ -439,11 +439,35 @@ fn browse() -> Result<(), String> {
     // The registrations this process will take, one per window: each is a connection the daemon keeps, so
     // a click can be routed back here and nothing about the store crosses the wire.
     let registry = client::SocketRegistry::new(socket);
+    // The compositor's half of raising a window: CEF's own activate covers X11/macOS/Windows, a
+    // Wayland compositor needs its own call, keyed by the window title (which carries the instance
+    // number).
+    skiff_window::attach_desktop(std::sync::Arc::new(WmDesktop(std::sync::Mutex::new(
+        skiffd::wm::detect(),
+    ))));
     let outcome = skiff_window::host(&profile, &control, dispatcher, registry);
     // The daemon going away is a failure with a reason, not a window that quietly does nothing.
     match skiff_window::lost() {
         Some(why) => Err(why),
         None => outcome,
+    }
+}
+
+/// The `skiff_window::Desktop` seam over the compositor backend: find the window by its instance
+/// title and focus it.
+#[cfg(feature = "window")]
+struct WmDesktop(std::sync::Mutex<Box<dyn skiffd::wm::Wm>>);
+
+#[cfg(feature = "window")]
+impl skiff_window::Desktop for WmDesktop {
+    fn raise(&self, title: &str, pid: u32) {
+        let outcome = match self.0.lock() {
+            Ok(mut wm) => wm.raise(title, pid),
+            Err(e) => Err(format!("wm lock: {e}")),
+        };
+        if let Err(e) = outcome {
+            skiff_window::trace(&format!("raise {title:?}: {e}"));
+        }
     }
 }
 
@@ -1161,6 +1185,10 @@ fn watch(
                     .get("console")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let instance = value
+                    .get("instance")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32;
                 let pages: Vec<(u64, String)> = value
                     .get("pages")
                     .and_then(Value::as_array)
@@ -1174,7 +1202,7 @@ fn watch(
                             .collect()
                     })
                     .unwrap_or_default();
-                inventory.update(id, pages, console);
+                inventory.update(id, pages, console, instance);
                 reply(r#"{"ok":true}"#)?;
             }
             "/window_unregister" => {

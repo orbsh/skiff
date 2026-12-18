@@ -10,19 +10,19 @@
 //! Which also retires an earlier idea: no winit. CEF Views already creates real OS windows, and a
 //! window we do not have to hand a handle to is a window CEF can own end to end.
 //!
-//! A window holds a **strip** of tabs, and a tab is a browser view: the console is one tab among them,
-//! because the console is a page (ADR-0006). Switching is `set_visible` — every tab keeps its browser
-//! alive and its scroll position, which is the whole difference between a tab and a reload. `z` closes
-//! the tab; the last one closing closes the window; the process ends with the last window.
+//! A window holds a **strip** of tabs, and a tab is one browser view: the console is a tab among
+//! them, because the console is a page (ADR-0006). Switching is `set_visible` — every tab keeps its
+//! browser alive and its scroll position, which is the whole difference between a tab and a reload.
+//! `z` closes the tab; the last one closing closes the window; the process ends with the last window.
 //!
-//! Windows also exist *outside* a strip (swarm mode, `Alt+s`): one page, one window, no tabs. Same
-//! objects — a strip of one whose strip nothing draws.
-//!
-//! **One process holds all of them.** A second window is not a second browser process: it is a request
-//! (`/window_open`) over the control socket in [`crate::host`], answered here on the UI thread. That is
-//! what one profile buys — every window of this process shares one cookie jar, one login, one
-//! `localStorage` — and it is also the only shape CEF has: chromium's `ProcessSingleton` refuses a
-//! second process on the same profile, which is what the `cef-cache/w<pid>` workaround used to be for.
+//! Every window is a **window instance**: one OS window and its own strip. One instance is `main`
+//! (number 0, the default opener), the rest are `sidecar N` (numbered from 1). Layout belongs to the
+//! window manager; a tile is simply another instance the WM places. **One process holds all of them.**
+//! A second window is not a second browser process: it is a request (`/window_open`) over the control
+//! socket in [`crate::host`], answered here on the UI thread. That is what one profile buys — every
+//! window of this process shares one cookie jar, one login, one `localStorage` — and it is also the
+//! only shape CEF has: chromium's `ProcessSingleton` refuses a second process on the same profile,
+//! which is what the `cef-cache/w<pid>` workaround used to be for.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -149,7 +149,8 @@ fn adblock_blocks(url: &str, resource_type: &str) -> bool {
     let Ok(slot) = ADBLOCK.lock() else {
         return false;
     };
-    slot.as_ref().is_some_and(|rules| rules.blocks(url, resource_type))
+    slot.as_ref()
+        .is_some_and(|rules| rules.blocks(url, resource_type))
 }
 
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
@@ -157,8 +158,7 @@ pub const CONSOLE: &str = "skiff://panel/";
 
 /// The one call that tells a page's chrome to redraw itself: the rail re-asks what the strip holds, and
 /// the scrollbar re-asks the numbers it was drawn from. Both are the strip, so one call moves both.
-const CHROME_POKE: &str =
-    "window.__skiff_rail_poke && window.__skiff_rail_poke(); \
+const CHROME_POKE: &str = "window.__skiff_rail_poke && window.__skiff_rail_poke(); \
      window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
      window.__skiff_hint_poke && window.__skiff_hint_poke(); \
      window.__skiff_omnibar_poke && window.__skiff_omnibar_poke(); \
@@ -169,8 +169,7 @@ const CHROME_POKE: &str =
 /// restore focus to the control that had it, and a reader who pressed `a` meant "show the index",
 /// not "start typing". Blur after the focus pass has settled, so the view's own `set_focus` cannot
 /// put the caret back.
-const CONSOLE_BLUR: &str =
-    "setTimeout(() => { const el = document.activeElement; \
+const CONSOLE_BLUR: &str = "setTimeout(() => { const el = document.activeElement; \
      if (el && el !== document.body && el.blur) el.blur(); }, 0)";
 
 /// Pages are laid out 1:1 with device pixels, the way mudra's chromium does on this 1.75x display. One
@@ -204,26 +203,22 @@ thread_local! {
     /// the wait is finite, and a sequence that outlived its moment must not swallow the next key.
     static YANK_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 
-    /// The page the reader is looking at, across every window in this process (`0` = none yet).
-    ///
-    /// One browser process owns every window, so this is a fact it can answer — unlike mudra's
-    /// extension, which could only remember the row the console clicked because the browser lived in
-    /// other processes. Switching to the console tab does not clear it: the index is looked at *from*
-    /// the console while the page it names is still the last one on screen, and a list that forgets
-    /// its active row the moment it is opened says nothing at all. It moves on any page becoming the
-    /// visible pane of a window (tab switch, focus pane, load, window activation) and clears when that
-    /// page goes away.
-    static ACTIVE_PAGE: Cell<u64> = const { Cell::new(0) };
+    /// A destination digit waiting for the `s` that starts a hint session into that window instance.
+    /// A prefix, not a mode: any other key drops it and acts normally, and the wait is finite.
+    static DIGIT_PREFIX: Cell<Option<(u32, std::time::Instant)>> = const { Cell::new(None) };
 
     /// Pages by recency of viewing, most recent first — the order `p` lists live pages in and
     /// `x`/`c` (with `Alt+j`/`Alt+k`) walk. Every page becoming the visible pane touches it through
-    /// `set_active_page`; the console (page id 0) is never in it.
+    /// `set_active`; the console (page id 0) is never in it.
     static RECENT: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 
     /// True only while an `x`/`c` step is showing the tab it picked. A step must not promote the
     /// page it lands on to the head of `RECENT`: with a stable order the next press walks on to the
     /// next older tab instead of bouncing between the last two.
     static STEPPING: Cell<bool> = const { Cell::new(false) };
+
+    /// The next hold-slot id for a window instance's session record (never reused).
+    static NEXT_HOLD: Cell<u64> = const { Cell::new(1) };
 }
 
 /// A second owned reference to a CEF browser (the collector keeps the browser it created).
@@ -316,43 +311,42 @@ impl Pane {
     }
 }
 
-/// One tab: the window's whole area, divided among one or more **panes**.
+/// One tab: a browser view and the address it was opened with.
 ///
-/// A tab with one pane is an ordinary tab. A tab with several is the tiled case: the panes share the
-/// area side by side, each with its own browser, and the tab's band in the indicator subdivides to match
-/// (ADR-0006). `focused` is the pane that has the keys.
+/// The address is kept because "is the console in this strip" has to be answerable without asking the
+/// browser, and because a tab created in the background is never loaded by the code that made it.
 struct Tab {
-    panes: Vec<Pane>,
-    focused: Cell<usize>,
+    pane: Pane,
 }
 
 impl Tab {
     fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64) -> Self {
         Tab {
-            panes: vec![Pane::new(view, url, id, page_id)],
-            focused: Cell::new(0),
+            pane: Pane::new(view, url, id, page_id),
         }
     }
 
-    /// The pane that has the keys. Always valid: a tab is never empty (the last pane closes the tab).
     fn pane(&self) -> &Pane {
-        &self.panes[self.focused.get().min(self.panes.len().saturating_sub(1))]
+        &self.pane
     }
 
     fn url(&self) -> &str {
-        &self.panes[0].url
+        &self.pane.url
     }
 
     fn browser(&self) -> Option<Browser> {
-        self.pane().browser()
+        self.pane.browser()
     }
 
     fn holds(&self, id: i32) -> bool {
-        self.panes.iter().any(|pane| pane.has(id))
+        self.pane.has(id)
     }
 }
 
 /// One window's tabs, in strip order. `active` is the index that is visible.
+///
+/// `instance` is the window's identity: `0` = main, `N` = sidecar N. It lives in a shared `Cell`
+/// because the title handler only holds the window slot and must read the number after a promotion.
 pub struct Strip {
     window: WindowSlot,
     tabs: RefCell<Vec<Tab>>,
@@ -364,6 +358,13 @@ pub struct Strip {
     /// The name this window registered under (`w1`, `w2`, …). `None` until CEF has made the OS window:
     /// a strip is a data structure before it is a window, and the daemon routes to windows that exist.
     registration: RefCell<Option<String>>,
+    /// `0` = main, `N` = sidecar N.
+    instance: Rc<Cell<u32>>,
+    /// The last page this window showed on screen. Switching to the console tab does not clear it:
+    /// the index is read *from* the console while the page it names is still the last one on screen.
+    active_page: Cell<u64>,
+    /// The window's slot in the session hold, fixed for the window's life.
+    hold: u64,
 }
 
 impl Strip {
@@ -377,46 +378,64 @@ impl Strip {
 
     /// Tell the process what page is active, when this window's visible pane is a page.
     ///
-    /// The console's visible tab is not a page, so switching to it keeps whatever was active before
-    /// (see `ACTIVE_PAGE`): the index must still mark the page the reader came from.
+    /// The console's visible tab is not a page, so switching to it keeps whatever was active before:
+    /// the index must still mark the page the reader came from.
     fn report_active(&self) {
         let id = self.visible_page();
         if id != 0 {
-            set_active_page(id);
+            self.set_active(id);
         }
     }
+
+    /// Record `id` as this window's active page (and move it to the head of the process's recency),
+    /// pushing it to the console tab of *this* window when it changed.
+    pub fn set_active(&self, id: u64) {
+        if id != 0 && !STEPPING.get() {
+            RECENT.with(|recent| {
+                let mut recent = recent.borrow_mut();
+                recent.retain(|&r| r != id);
+                recent.insert(0, id);
+                recent.truncate(64);
+            });
+        }
+        if self.active_page.get() == id {
+            return;
+        }
+        self.active_page.set(id);
+        let code = format!("window.__skiff_set_active && window.__skiff_set_active({id})");
+        with_console_of(self, &code);
+    }
+
     /// The tab that holds this browser.
     fn index_of(&self, browser: &Browser) -> Option<usize> {
         let id = browser.identifier();
         self.tabs.borrow().iter().position(|tab| tab.holds(id))
     }
 
-    /// Nothing but the chosen tab is visible. A hidden tab keeps its browsers, their history and their
-    /// scroll positions — that is the point of a tab.
+    /// Nothing but the chosen tab is visible. A hidden tab keeps its browser, its history and its
+    /// scroll position — that is the point of a tab.
     fn show(&self, index: usize) {
         let tabs = self.tabs.borrow();
         if index >= tabs.len() {
             return;
         }
         for (i, tab) in tabs.iter().enumerate() {
-            for pane in &tab.panes {
-                let view = View::from(&pane.view);
-                view.set_visible(i32::from(i == index));
-            }
+            let view = View::from(&tab.pane.view);
+            view.set_visible(i32::from(i == index));
         }
+        let console = tabs[index].url().starts_with(CONSOLE);
         drop(tabs);
         self.active.set(index);
         self.report_active();
-        self.layout();
         if let Some(browser) = self.tabs.borrow()[index].browser() {
-            if self.tabs.borrow()[index].url().starts_with(CONSOLE) {
+            if console {
                 if let Some(frame) = browser.main_frame() {
                     let code = CefString::from(CONSOLE_BLUR);
                     frame.execute_java_script(Some(&code), None, 0);
                     // The console's active row is pushed on every page change, but a hidden tab may
                     // miss pushes; showing it is the moment to hand it the current mark (and poke
                     // the scroll/return hook) so the highlight can never stay on the previous page.
-                    let active = ACTIVE_PAGE.with(|active| active.get());
+                    let active = self.active_page.get();
                     let sync = format!(
                         "window.__skiff_set_active && window.__skiff_set_active({active}); \
                          window.dispatchEvent(new Event('skiff-console-shown'))"
@@ -431,104 +450,6 @@ impl Strip {
         self.notify();
     }
 
-    /// Ask CEF to lay the window out again.
-    ///
-    /// The window is a horizontal box with every child at flex 1, so the division is CEF's: the panes of
-    /// a tiled tab share the width, and a resize re-divides without anyone computing rectangles. What is
-    /// left here is the nudge — a child that just became visible is not in the previous layout pass.
-    fn layout(&self) {
-        self.apply_bounds();
-        // CEF re-fills a child view on its own layout pass, and that pass runs after the call that made
-        // a pane visible (measured: 436 / 873 — the first pane kept its half, the second was refilled).
-        // One turn later the same numbers are applied again, after CEF's.
-        let Some(strip) = STRIPS.with(|strips| {
-            strips
-                .borrow()
-                .iter()
-                .find(|candidate| std::ptr::eq(candidate.as_ref(), self))
-                .cloned()
-        }) else {
-            return;
-        };
-        let mut task = Relayout::new(strip);
-        post_delayed_task(ThreadId::UI, Some(&mut task), 16);
-    }
-
-    /// The bounds themselves: equal shares of the window, left to right.
-    fn apply_bounds(&self) {
-        let Some(window) = self.window.borrow().as_ref().map(retain) else {
-            return;
-        };
-        let bounds = window.bounds();
-        let (w, h) = (bounds.width.max(1), bounds.height.max(1));
-        let tabs = self.tabs.borrow();
-        let Some(tab) = tabs.get(self.active.get()) else {
-            return;
-        };
-        let count = tab.panes.len().max(1) as i32;
-        for (i, pane) in tab.panes.iter().enumerate() {
-            let view = View::from(&pane.view);
-            // Equal shares, left to right; the last takes the remainder so the widths add up to the
-            // window even when the division is not exact.
-            let x = w * i as i32 / count;
-            let width = if i as i32 + 1 == count {
-                w - x
-            } else {
-                w / count
-            };
-            view.set_bounds(Some(&Rect {
-                x,
-                y: 0,
-                width,
-                height: h,
-            }));
-            // A view's bounds are not the browser's: the browser is told to re-read its view, and a
-            // browser that is not told keeps the viewport it had (measured: a pane with 437px of bounds
-            // and a page that reported `innerWidth` 0).
-            if let Some(host) = pane.browser().and_then(|b| b.host()) {
-                host.was_resized();
-            }
-        }
-    }
-
-    /// Which pane of the active tab has the keys. `None` when the index names no pane.
-    fn focus_pane(&self, pane: usize) {
-        let tabs = self.tabs.borrow();
-        let Some(tab) = tabs.get(self.active.get()) else {
-            return;
-        };
-        if pane >= tab.panes.len() {
-            return;
-        }
-        tab.focused.set(pane);
-        if let Some(host) = tab.panes[pane].browser().and_then(|b| b.host()) {
-            host.set_focus(1);
-        }
-        drop(tabs);
-        self.report_active();
-        self.notify();
-    }
-
-    /// Split the active tab: `url` becomes a second (third, …) pane beside the current one, and takes
-    /// the keys. Tiling is per tab, not per window, which is what makes "one tab, several pages" a tab.
-    fn tile(&self, url: &str) -> Option<usize> {
-        let index = self.active.get();
-        let (view, id) = make_view(&self.window, url)?;
-        if let Some(window) = self.window.borrow().as_ref() {
-            let mut child = View::from(&view);
-            window.add_child_view(Some(&mut child));
-            child.set_visible(0);
-        }
-        let mut tabs = self.tabs.borrow_mut();
-        let tab = tabs.get_mut(index)?;
-        tab.panes.push(Pane::new(view, url, id, 0));
-        let added = tab.panes.len() - 1;
-        tab.focused.set(added);
-        drop(tabs);
-        self.show(index);
-        Some(added)
-    }
-
     /// Poke the chrome in **every tab**, not only the visible one: each tab draws its own copy of the
     /// rail, and a hidden tab left un-poked paints stale geometry/active marks the instant it is shown
     /// — the flicker the rail had when jumping from the index to another page. With every copy kept
@@ -538,8 +459,7 @@ impl Strip {
         let tabs = self.tabs.borrow();
         let frames: Vec<_> = tabs
             .iter()
-            .flat_map(|tab| tab.panes.iter())
-            .filter_map(|pane| pane.browser())
+            .filter_map(|tab| tab.pane.browser())
             .filter_map(|browser| browser.main_frame())
             .collect();
         drop(tabs);
@@ -555,7 +475,7 @@ impl Strip {
     /// on an unheld row), named at pane creation so the first `/page_open` carries it — the URL is
     /// not the identity and there is no URL-keyed revive table to race with.
     fn open(&self, url: &str, foreground: bool, page_id: u64) -> Option<usize> {
-        let (view, id) = make_view(&self.window, url)?;
+        let (view, id) = make_view(&self.window, self.instance.clone(), url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
             window.add_child_view(Some(&mut child));
@@ -604,7 +524,7 @@ impl Strip {
             .tabs
             .borrow()
             .iter()
-            .map(|tab| tab.pane().page_id.get())
+            .map(|tab| tab.pane.page_id.get())
             .collect();
         let len = ids.len();
         if len < 2 {
@@ -656,10 +576,9 @@ impl Strip {
         crate::trace(&format!("window {id} unregistered"));
     }
 
-    /// Say what this window holds: one row per browser that knows its page, plus whether a console tab
-    /// is among them. Called whenever that changes — a `/page_open` answer, a tab closing, a tab
-    /// opening, an activation. It is the inventory's only source of truth, so it is sent often and is
-    /// three numbers per tab.
+    /// Say what this window holds: one row per browser that knows its page, whether a console tab is
+    /// among them, and its instance number. Called whenever that changes — a `/page_open` answer, a tab
+    /// closing, a tab opening, an activation, a role change. It is the inventory's only source of truth.
     fn publish(&self) {
         let Some(registry) = registry() else { return };
         let Some(id) = self.registration.borrow().clone() else {
@@ -673,41 +592,29 @@ impl Strip {
                 if tab.url().starts_with(CONSOLE) {
                     console = true;
                 }
-                for pane in &tab.panes {
-                    let Some(browser) = pane.browser() else { continue };
-                    let page = pane.page_id.get();
-                    if page != 0 {
-                        pages.push((page, format!("w{}", browser.identifier())));
-                    }
+                let Some(browser) = tab.browser() else {
+                    continue;
+                };
+                let page = tab.pane.page_id.get();
+                if page != 0 {
+                    pages.push((page, format!("w{}", browser.identifier())));
                 }
             }
         }
+        let instance = self.instance.get();
         crate::trace(&format!(
-            "window {id} reports {} page(s), console {console}",
+            "window {id} (instance {instance}) reports {} page(s), console {console}",
             pages.len()
         ));
-        if registry.update(&id, pages.clone(), console) {
+        if registry.update(&id, pages.clone(), console, instance) {
             return;
         }
         // Not registered any more (the daemon dropped the registration — a failed frame does that, and
         // so does a daemon restart). A window nobody can route to is a window whose rows do nothing, so
         // register again rather than keep publishing into nothing.
         let fresh = registry.register(std::process::id(), sink());
-        registry.update(&fresh, pages, console);
+        registry.update(&fresh, pages, console, instance);
         *self.registration.borrow_mut() = Some(fresh);
-    }
-}
-
-// Apply the tiling again, one UI turn later than CEF's own layout pass.
-wrap_task! {
-    struct Relayout {
-        strip: Rc<Strip>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            self.strip.apply_bounds();
-        }
     }
 }
 
@@ -816,8 +723,8 @@ wrap_task! {
     }
 }
 
-/// Raise the window that holds `target_id` (`w7`) and activate that tab and pane. The answer is JSON
-/// because the frame's caller is a verb, and a verb's answer is what the console reads.
+/// Raise the window that holds `target_id` (`w7`) and activate that tab. The answer is JSON because
+/// the frame's caller is a verb, and a verb's answer is what the console reads.
 pub fn focus_target(target_id: &str) -> String {
     let id: i32 = match target_id.trim_start_matches('w').parse() {
         Ok(id) => id,
@@ -831,33 +738,60 @@ pub fn focus_target(target_id: &str) -> String {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for (index, tab) in tabs.iter().enumerate() {
-                if let Some(pane) = tab.panes.iter().position(|p| p.has(id)) {
-                    return Some((strip.clone(), index, pane));
+                if tab.holds(id) {
+                    return Some((strip.clone(), index));
                 }
             }
         }
         None
     });
-    let Some((strip, index, pane)) = hit else {
+    let Some((strip, index)) = hit else {
         return json!({ "ok": false, "err": format!("no window holds {target_id}") }).to_string();
     };
     strip.show(index);
-    strip.focus_pane(pane);
-    // The compositor's half: a tab activated inside a window the user is not looking at is not a
-    // raised page. `bring_to_top` first, then `activate`, so the stack and the focus agree.
+    raise_strip(&strip);
+    strip.publish();
+    json!({ "ok": true, "tab": index }).to_string()
+}
+
+/// Raise a strip's OS window: CEF's own bring-to-top/activate first, then the compositor's seam
+/// (a Wayland compositor needs its own call). Shared by every jump and move that lands in a window.
+fn raise_strip(strip: &Rc<Strip>) {
+    let title = {
+        let tabs = strip.tabs.borrow();
+        let page = tabs
+            .get(strip.active.get())
+            .map(|tab| tab.pane.title.borrow().clone())
+            .unwrap_or_default();
+        window_title(&page, strip.instance.get())
+    };
     if let Some(window) = strip.window.borrow().as_ref().map(retain) {
         window.bring_to_top();
         window.activate();
     }
-    strip.publish();
-    json!({ "ok": true, "tab": index, "pane": pane }).to_string()
+    if let Some(desktop) = DESKTOP.get() {
+        desktop.raise(&title, std::process::id());
+    }
+}
+
+/// Install the compositor seam (one call, before CEF starts).
+pub fn attach_desktop(desktop: Arc<dyn crate::Desktop>) {
+    let _ = DESKTOP.set(desktop);
+}
+
+static DESKTOP: OnceLock<Arc<dyn crate::Desktop>> = OnceLock::new();
+
+/// One page being moved between window instances: its old browser closes asynchronously, and
+/// `do_close` performs the move once the tab is actually gone (it is not a close of the page: no
+/// `/page_close`, no session forget, no row change).
+struct MoveRequest {
+    page_id: u64,
+    url: String,
+    instance: u32,
 }
 
 thread_local! {
-    /// Page ids being moved from a nest tab to a swarm window, with the url to open the new window
-    /// on: their old browser closes asynchronously, and do_close opens the swarm window after the
-    /// tab is actually gone, so it is not a close of the page (no `/page_close`, no forget).
-    static MOVING: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+    static MOVING: RefCell<Vec<MoveRequest>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The strip holding `browser`, copied out of the thread-local so the borrow does not outlive the call.
@@ -910,10 +844,15 @@ fn paper() -> BrowserSettings {
 ///
 /// The returned [`PaneId`] is the pane's half of the same fact the client holds: CEF makes the browser
 /// asynchronously, so the id is not knowable here — it is written into this slot from `on_after_created`,
-/// before any load, any title and any close can ask for it.
-fn make_view(window: &WindowSlot, url: &str) -> Option<(BrowserView, PaneId)> {
+/// before any load, any title and any close can ask for it. The window's instance number rides along
+/// in a shared `Cell` so the title handler (`Chrome`) can name the window with it.
+fn make_view(
+    window: &WindowSlot,
+    instance: Rc<Cell<u32>>,
+    url: &str,
+) -> Option<(BrowserView, PaneId)> {
     let id: PaneId = Rc::new(Cell::new(0));
-    let mut client = SkiffClient::new(window.clone(), id.clone());
+    let mut client = SkiffClient::new(window.clone(), id.clone(), instance);
     let target = CefString::from(url);
     let settings = paper();
     let mut view_delegate = SkiffBrowserView::new();
@@ -977,6 +916,14 @@ wrap_keyboard_handler! {
             if shift && key.is_ascii_lowercase() {
                 key = key.to_ascii_uppercase();
             }
+            // With Alt, some layouts deliver a dead/zero character for digits; the Windows virtual key
+            // still carries the digit. Restore it so `Alt+1` is `move to sidecar 1`.
+            if alt && !key.is_ascii_digit() {
+                let vk = (event.windows_key_code & 0xff) as u8;
+                if vk.is_ascii_digit() {
+                    key = vk;
+                }
+            }
             // A `y` waiting for its second key takes this one — and only if it is one of the two. Any
             // other key acts as if the sequence had never started: a swallowed keystroke reads as a
             // broken keyboard, and the wait has expired by then, so nothing stays pending for ever.
@@ -987,6 +934,24 @@ wrap_keyboard_handler! {
             {
                 return i32::from(yank_now(browser, what));
             }
+            // A destination digit: `1s` = hint into sidecar 1. Bare digits are a prefix, not a
+            // command; the next key must be `s` within the sequence window, or the digit is dropped
+            // and the key acts normally.
+            if !claimed && !typing && !alt {
+                let pending = DIGIT_PREFIX.with(|slot| slot.take());
+                if let Some((target, at)) = pending
+                    && at.elapsed() <= SEQUENCE_WAIT
+                    && key == b's'
+                {
+                    return i32::from(session_target(browser, target, true));
+                }
+                if key.is_ascii_digit() {
+                    DIGIT_PREFIX.with(|slot| {
+                        slot.set(Some((u32::from(key - b'0'), std::time::Instant::now())))
+                    });
+                    return 1;
+                }
+            }
             let Some(action) = live_action(key, alt, claimed, typing) else {
                 return 0;
             };
@@ -995,6 +960,7 @@ wrap_keyboard_handler! {
                 Action::ConsoleMenu => menu(browser),
                 Action::StepTab(by) => step_tab(browser, by),
                 Action::Session(call) => session(browser, call),
+                Action::MoveTo(instance) => move_to(browser, instance),
                 Action::Close => close(browser),
                 Action::CloseUnread => close_without_reading(browser),
                 Action::Scroll(mv) => scroll(browser, mv),
@@ -1021,6 +987,8 @@ pub enum Action {
     ConsoleMenu,
     StepTab(isize),
     Session(session::Session),
+    /// `Alt+digit`: move the current page to window instance `0` (main) or `N` (sidecar N).
+    MoveTo(u32),
     Close,
     /// Capital `Z`: close the tab without marking the page read.
     CloseUnread,
@@ -1121,15 +1089,15 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b's', false) => Action::Session(session::HINT),
         (b'S', false) => Action::Session(session::HINT_TAB),
         (b'S', true) => Action::Session(session::HINT_TAB_BG),
-        (b's', true) => Action::Session(session::HINT_WINDOW),
-        (b'O', true) => Action::Session(session::HINT_SWARM_BG),
-        (b'W', true) => Action::Session(session::HINT_SWARM_BG),
+        (b't', false) => Action::Session(session::HINT_SIDECAR),
         (b'o', false) => Action::Session(session::OMNIBAR),
         (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
         (b'q', false) => Action::Session(session::OMNIBAR),
         (b'O', false) => Action::Session(session::OMNIBAR_TAB),
         (b'Q', false) => Action::Session(session::OMNIBAR_TAB),
-        // The open pages across every window, as an omnibar list with the window-mode marker.
+        // `Alt+digit`: move this page to window instance 0 (main) or N (sidecar N).
+        (b'0'..=b'9', true) => Action::MoveTo(u32::from(key - b'0')),
+        // The open pages across every window, as an omnibar list with the instance marker.
         (b'p', false) => Action::Session(session::PAGES),
         // Moving in the page.
         (b'e', false) => Action::Scroll(Move::Half(-1)),
@@ -1193,8 +1161,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "hint" => Action::Session(session::HINT),
         "hintTab" => Action::Session(session::HINT_TAB),
         "hintTabBg" => Action::Session(session::HINT_TAB_BG),
-        "hintWindow" => Action::Session(session::HINT_WINDOW),
-        "hintSwarmBg" => Action::Session(session::HINT_SWARM_BG),
+        "hintSidecar" => Action::Session(session::HINT_SIDECAR),
         "omnibar" => Action::Session(session::OMNIBAR),
         "omnibarTab" => Action::Session(session::OMNIBAR_TAB),
         "omnibarWindow" => Action::Session(session::OMNIBAR_WINDOW),
@@ -1274,8 +1241,7 @@ pub mod session {
         Hint,
         HintTab,
         HintTabBg,
-        HintWindow,
-        HintSwarmBg,
+        HintSidecar,
         Omnibar,
         OmnibarTab,
         OmnibarWindow,
@@ -1287,24 +1253,26 @@ pub mod session {
         /// The call into the page script that starts this session.
         pub fn call(self) -> &'static str {
             match self {
-                Session::Hint => "window.__skiff_hint && window.__skiff_hint(\"here\")",
+                Session::Hint => {
+                    "window.__skiff_hint && window.__skiff_hint(\"instance\", 0, false)"
+                }
                 Session::HintTab => "window.__skiff_hint && window.__skiff_hint(\"tab\")",
                 Session::HintTabBg => "window.__skiff_hint && window.__skiff_hint(\"tab-bg\")",
-                Session::HintWindow => "window.__skiff_hint && window.__skiff_hint(\"window\")",
-                Session::HintSwarmBg => "window.__skiff_hint && window.__skiff_hint(\"swarm-bg\")",
+                Session::HintSidecar => "window.__skiff_hint && window.__skiff_hint(\"sidecar\")",
                 Session::Omnibar => "window.__skiff_omnibar && window.__skiff_omnibar(\"open\")",
                 Session::OmnibarTab => "window.__skiff_omnibar && window.__skiff_omnibar(\"tab\")",
-                Session::OmnibarWindow => "window.__skiff_omnibar && window.__skiff_omnibar(\"window\")",
+                Session::OmnibarWindow => {
+                    "window.__skiff_omnibar && window.__skiff_omnibar(\"sidecar\")"
+                }
                 Session::Command => "window.__skiff_omnibar && window.__skiff_omnibar(\"command\")",
                 Session::Pages => "window.__skiff_omnibar && window.__skiff_omnibar(\"pages\")",
             }
         }
 
         /// The same session for a page that must not be navigated away from: in place becomes a tab,
-        /// and a window stays a window.
+        /// and a sidecar stays a sidecar.
         pub fn beside(self) -> Self {
             match self {
-                Session::Hint | Session::HintTab => Session::HintTab,
                 Session::Omnibar | Session::OmnibarTab => Session::OmnibarTab,
                 other => other,
             }
@@ -1316,8 +1284,7 @@ pub mod session {
     pub const HINT: Session = Session::Hint;
     pub const HINT_TAB: Session = Session::HintTab;
     pub const HINT_TAB_BG: Session = Session::HintTabBg;
-    pub const HINT_WINDOW: Session = Session::HintWindow;
-    pub const HINT_SWARM_BG: Session = Session::HintSwarmBg;
+    pub const HINT_SIDECAR: Session = Session::HintSidecar;
     pub const OMNIBAR: Session = Session::Omnibar;
     pub const OMNIBAR_TAB: Session = Session::OmnibarTab;
     pub const OMNIBAR_WINDOW: Session = Session::OmnibarWindow;
@@ -1374,38 +1341,67 @@ fn help(browser: Option<&mut Browser>) -> bool {
 /// for a round trip to ask.
 const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
 
-
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
 /// `ipc::OMNIBAR`), so this is one call — and until the page reports the session over, its keys are the
 /// page's to read.
-///
-/// The console is the one page that never navigates, so an in-place session started there is moved to
-/// the next destination that is not this tab: `s` and `S` both open a tab, `Alt+s` still opens a window.
-/// The rule is here, once, because the page cannot see the strip and the key table cannot see the page.
-fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
-    let Some(browser) = browser else {
-        return false;
-    };
-    let kind = if strip_of(browser).is_some_and(|strip| strip.on_console()) {
-        kind.beside()
-    } else {
-        kind
-    };
+fn start_session(browser: &mut Browser, code: &str) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
     set_session_open(browser.identifier(), true);
-    frame.execute_java_script(Some(&CefString::from(kind.call())), None, 0);
+    frame.execute_java_script(Some(&CefString::from(code)), None, 0);
     true
+}
+
+/// `s`: a hint session whose destination instance defaults to the window the reader is in — bare
+/// `s` in sidecar 1 targets sidecar 1, and in main targets main.
+fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
+    let Some(browser) = browser else {
+        return false;
+    };
+    let strip = strip_of(browser);
+    let console = strip.as_ref().is_some_and(|strip| strip.on_console());
+    let code = match kind {
+        session::Session::Hint => {
+            let instance = strip
+                .as_ref()
+                .map(|strip| strip.instance.get())
+                .unwrap_or(0);
+            format!("window.__skiff_hint && window.__skiff_hint(\"instance\", {instance}, false)")
+        }
+        session::Session::Omnibar if console => session::Session::OmnibarTab.call().to_string(),
+        other => other.call().to_string(),
+    };
+    start_session(browser, &code)
+}
+
+/// `1s`: a hint session whose destination is instance `target` (0 = main, N = sidecar N), explicit,
+/// so a row already living elsewhere is moved rather than merely followed.
+fn session_target(browser: Option<&mut Browser>, target: u32, explicit: bool) -> bool {
+    let Some(browser) = browser else {
+        return false;
+    };
+    let code =
+        format!("window.__skiff_hint && window.__skiff_hint(\"instance\", {target}, {explicit})");
+    start_session(browser, &code)
+}
+
+fn move_to(browser: Option<&mut Browser>, instance: u32) -> bool {
+    let Some(browser) = browser else {
+        return false;
+    };
+    move_page(browser, instance)
 }
 
 fn console(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    let Some(strip) = strip_of(&browser) else { return false };
+    let Some(strip) = strip_of(&browser) else {
+        return false;
+    };
     if strip.on_console() {
         // `a` on the index returns to the page that was showing (the selected/active page; hints
         // update it as the reader jumps around).
-        let id = ACTIVE_PAGE.with(|active| active.get());
+        let id = strip.active_page.get();
         if id == 0 {
             return false;
         }
@@ -1413,7 +1409,7 @@ fn console(browser: Option<&mut Browser>) -> bool {
             .tabs
             .borrow()
             .iter()
-            .position(|tab| tab.panes.iter().any(|pane| pane.page_id.get() == id));
+            .position(|tab| tab.pane.page_id.get() == id);
         let Some(index) = found else { return false };
         strip.show(index);
         true
@@ -1430,8 +1426,7 @@ const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"p
 
 /// `Alt+a`: the console's surfaces as a prefilled `console ` line in the omnibar, from whatever page
 /// the reader is on. Nothing here knows their names — the console is the one thing that does.
-const CONSOLE_OMNIBAR_CALL: &str =
-    "window.__skiff_omnibar && window.__skiff_omnibar(\"console\")";
+const CONSOLE_OMNIBAR_CALL: &str = "window.__skiff_omnibar && window.__skiff_omnibar(\"console\")";
 
 fn menu(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
@@ -1466,7 +1461,11 @@ pub fn hint_done(browser_id: i32) {
 
 /// Tell the daemon about this browser's page. The target id is CEF's own browser identifier: unique
 /// inside the process, stable for the life of the browser, and the only name a tab has here.
-fn report(browser: &Browser, verb: &str, more: impl FnOnce(&mut serde_json::Map<String, Value>)) -> String {
+fn report(
+    browser: &Browser,
+    verb: &str,
+    more: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> String {
     let mut body = serde_json::Map::new();
     body.insert("verb".into(), json!(verb));
     body.insert(
@@ -1487,72 +1486,182 @@ fn opened_page(answer: &str) -> Option<u64> {
         .as_u64()
 }
 
-/// A window of its own: swarm mode. The page is alone in it, which is the mode's promise.
-pub fn open_window_at(url: &str) {
-    open_window(url);
-}
-
-/// A window opened *because a row was clicked* (`/reopen`): the url is the row's, and the new pane
-/// carries `page_id` from birth so the first load revives that row by id, not by url.
-///
-/// Returns whether CEF made the window, which is what `/window_open` over the control socket answers.
-pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
-    open_window_with(&[(url.to_string(), page_id)], false, false)
-}
-
-/// A swarm window opened in the background (`hintSwarmBg`): the window exists and its page loads,
-/// but it is not activated and does not take focus from the window the reader was in. A page already
-/// live elsewhere is left where it is — raising it would be the opposite of background.
-pub fn open_window_background(url: &str, page_id: Option<u64>) -> bool {
-    if let Some(pid) = page_id
-        && live_pane(pid).is_some()
-    {
-        return true;
-    }
-    open_window_with(&[(url.to_string(), page_id)], false, true)
-}
-
-/// A page that is currently in a tab and is being opened as a swarm window (Alt+s on an index row):
-/// close the old browser without reporting `/page_close` (the row stays live), then open the swarm
-/// window carrying the same page_id. A page already in a swarm window is only raised.
-pub fn open_or_move_window(url: &str, page_id: Option<u64>) -> bool {
+/// A window of its own with `url` as its tab: the new sidecar instance (or main when no window
+/// exists). A page already live elsewhere is raised rather than duplicated.
+pub fn open_sidecar(url: &str, page_id: Option<u64>) -> bool {
     if let Some(pid) = page_id {
-        if let Some((strip, index, has_console, browser)) = live_pane(pid) {
-            if !has_console {
-                strip.show(index);
-                if let Some(window) = strip.window.borrow().as_ref().map(retain) {
-                    window.bring_to_top();
-                    window.activate();
-                }
-                strip.publish();
-                return true;
-            }
-            MOVING.with(|m| m.borrow_mut().push((pid, url.to_string())));
-            let _ = browser.host().map(|h| h.try_close_browser());
+        if let Some((strip, index, _browser)) = live_page(pid) {
+            strip.show(index);
+            raise_strip(&strip);
+            strip.publish();
             return true;
         }
     }
     open_window_for(url, page_id)
 }
 
-/// Find the live pane showing `page_id`, its tab index and whether that strip is a nest.
-fn live_pane(page_id: u64) -> Option<(Rc<Strip>, usize, bool, Browser)> {
+/// A window opened because it is needed: main when no window exists, else the next free sidecar
+/// number, with `url` as its first tab. `page_id` is the row the new pane is reviving, if any.
+pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
+    let instance = if main_strip().is_none() {
+        Some(0)
+    } else {
+        None
+    };
+    open_window_with(&[(url.to_string(), page_id)], instance == Some(0), instance)
+}
+
+/// Find the live pane showing `page_id`: its strip, tab index, and browser.
+fn live_page(page_id: u64) -> Option<(Rc<Strip>, usize, Browser)> {
     STRIPS.with(|strips| {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for (index, tab) in tabs.iter().enumerate() {
-                for pane in &tab.panes {
-                    if pane.page_id.get() == page_id {
-                        if let Some(browser) = pane.browser() {
-                            let has_console = tabs.iter().any(|t| t.url().starts_with(CONSOLE));
-                            return Some((strip.clone(), index, has_console, browser));
-                        }
+                if tab.pane.page_id.get() == page_id {
+                    if let Some(browser) = tab.browser() {
+                        return Some((strip.clone(), index, browser));
                     }
                 }
             }
         }
         None
     })
+}
+
+/// The strip of window instance `n` (`0` = main, `N` = sidecar N).
+fn instance_strip(n: u32) -> Option<Rc<Strip>> {
+    STRIPS.with(|strips| {
+        strips
+            .borrow()
+            .iter()
+            .find(|strip| strip.instance.get() == n)
+            .cloned()
+    })
+}
+
+fn main_strip() -> Option<Rc<Strip>> {
+    instance_strip(0)
+}
+
+/// The smallest positive sidecar number not used by a live window.
+fn next_sidecar_instance() -> u32 {
+    let used: Vec<u32> = STRIPS.with(|strips| {
+        strips
+            .borrow()
+            .iter()
+            .map(|strip| strip.instance.get())
+            .collect()
+    });
+    let mut n = 1u32;
+    while used.contains(&n) {
+        n += 1;
+    }
+    n
+}
+
+/// Move the page this browser shows to window instance `target` (0 = main, N = sidecar N). The old
+/// browser closes without reporting `/page_close` — the row stays live — and `do_close` hands the page
+/// to the target instance (creating sidecar N when it does not exist). No-op when already there, and
+/// refused on the console.
+fn move_page(browser: &Browser, target: u32) -> bool {
+    let Some(strip) = strip_of(browser) else {
+        return false;
+    };
+    if strip.on_console() || strip.instance.get() == target {
+        return false;
+    }
+    let id = browser.identifier();
+    let (page_id, url) = {
+        let tabs = strip.tabs.borrow();
+        let Some(tab) = tabs.iter().find(|tab| tab.holds(id)) else {
+            return false;
+        };
+        (tab.pane.page_id.get(), tab.url().to_string())
+    };
+    if page_id == 0 {
+        return false;
+    }
+    MOVING.with(|m| {
+        m.borrow_mut().push(MoveRequest {
+            page_id,
+            url,
+            instance: target,
+        })
+    });
+    let _ = browser.host().map(|h| h.try_close_browser());
+    true
+}
+
+/// Put a page into instance `instance`, creating sidecar N (or main) when it does not exist yet.
+fn place_in_instance(instance: u32, url: &str, page_id: u64) -> bool {
+    if let Some(strip) = instance_strip(instance) {
+        let made = strip.open(url, true, page_id).is_some();
+        strip.publish();
+        if made {
+            raise_strip(&strip);
+        }
+        return made;
+    }
+    open_window_with(
+        &[(url.to_string(), Some(page_id))],
+        instance == 0,
+        Some(instance),
+    )
+}
+
+/// `/open_in`: open a link (or a row) in a chosen window instance.
+///
+/// With a `page_id`: a row already live elsewhere is focused — or, when the digit was explicit and it
+/// lives in another instance, **moved** there; a closed row opens in the target instance (creating the
+/// sidecar by that number when absent). A link without a row: into the caller's own instance it
+/// navigates in place (a console tab opens a tab instead), and into another instance it becomes a new
+/// foreground tab there, raising that window.
+pub fn open_in(
+    browser: Option<&Browser>,
+    instance: u32,
+    url: &str,
+    page_id: Option<u64>,
+    explicit: bool,
+) -> String {
+    if let Some(pid) = page_id {
+        if let Some((live_strip, _index, live_browser)) = live_page(pid) {
+            if explicit && live_strip.instance.get() != instance {
+                if move_page(&live_browser, instance) {
+                    return json!({ "ok": true, "moved": pid, "instance": instance }).to_string();
+                }
+                return json!({ "ok": false, "err": "could not move this page" }).to_string();
+            }
+            return focus_target(&format!("w{}", live_browser.identifier()));
+        }
+        return if place_in_instance(instance, url, pid) {
+            json!({ "ok": true, "opened": pid, "instance": instance }).to_string()
+        } else {
+            json!({ "ok": false, "err": "could not open this page" }).to_string()
+        };
+    }
+    let _ = explicit;
+    if let Some(strip) = browser.and_then(strip_of)
+        && strip.instance.get() == instance
+    {
+        if strip.on_console() {
+            let made = strip.open(url, true, 0).is_some();
+            if made {
+                strip.publish();
+            }
+            return json!({ "ok": made, "tab": true }).to_string();
+        }
+        if let Some(frame) = browser.and_then(|b| b.main_frame()) {
+            let target = CefString::from(url);
+            frame.load_url(Some(&target));
+            return json!({ "ok": true, "navigated": true }).to_string();
+        }
+    }
+    if place_in_instance(instance, url, 0) {
+        json!({ "ok": true, "opened": instance }).to_string()
+    } else {
+        json!({ "ok": false, "err": format!("could not open a tab in instance {instance}") })
+            .to_string()
+    }
 }
 
 /// How long a control request may wait for CEF's UI thread before the answer is "no window, and here is
@@ -1579,7 +1688,7 @@ wrap_task! {
             let made = if self.tab {
                 open_tab_or_window(&self.url, self.page_id)
             } else {
-                open_window_for(&self.url, self.page_id)
+                open_sidecar(&self.url, self.page_id)
             };
             let answer = if made {
                 json!({ "ok": true, "url": self.url, "windows": live_windows(), "tab": self.tab })
@@ -1616,15 +1725,12 @@ pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool, page_
     match browser.and_then(strip_of) {
         Some(strip) => {
             strip.open(url, foreground, page_id.unwrap_or(0));
+            strip.publish();
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
         None => {
-            if foreground {
-                open_window_for(url, page_id);
-            } else {
-                open_window_background(url, page_id);
-            }
+            open_window_for(url, page_id);
         }
     }
 }
@@ -1643,7 +1749,12 @@ fn strip_by_registration(id: &str) -> Option<Rc<Strip>> {
 /// Open a tab in the window registered as `window_id`; a frame from `/reopen` or `/focus_page` names
 /// the console's window so an index click becomes a new tab there. A missing strip (a stale
 /// registration) falls back to a new window so the row still opens rather than doing nothing.
-pub fn open_tab_in_window(window_id: &str, url: &str, page_id: Option<u64>, foreground: bool) -> bool {
+pub fn open_tab_in_window(
+    window_id: &str,
+    url: &str,
+    page_id: Option<u64>,
+    foreground: bool,
+) -> bool {
     if let Some(strip) = strip_by_registration(window_id) {
         let made = strip.open(url, foreground, page_id.unwrap_or(0)).is_some();
         if made {
@@ -1651,38 +1762,25 @@ pub fn open_tab_in_window(window_id: &str, url: &str, page_id: Option<u64>, fore
         }
         return made;
     }
-    if foreground {
-        open_window_for(url, page_id)
-    } else {
-        open_window_background(url, page_id)
-    }
+    open_window_for(url, page_id)
 }
 
-/// The window an external open should join: the focused one, else the one holding the console, else
-/// the first. An external tool has no browser of its own to ask.
+/// The window an external open should join: the focused one, else main, else the first. An external
+/// tool has no browser of its own to ask.
 fn current_strip() -> Option<Rc<Strip>> {
     STRIPS.with(|strips| {
         let strips = strips.borrow();
         strips
             .iter()
             .find(|strip| strip.focused.get())
-            .or_else(|| {
-                strips.iter().find(|strip| {
-                    strip
-                        .tabs
-                        .borrow()
-                        .iter()
-                        .any(|tab| tab.url().starts_with(CONSOLE))
-                })
-            })
+            .or_else(|| strips.iter().find(|strip| strip.instance.get() == 0))
             .or_else(|| strips.first())
             .cloned()
     })
 }
 
 /// Open a url as a new tab in the current window, or make a window when none exists. This is what an
-/// external open (`skiffd window <url>`, `ensure_window`) asks for; an explicit `Alt+s`/`Alt+o` still
-/// calls `/window_open` and gets a swarm window.
+/// external open (`skiffd window <url>`, `ensure_window`) asks for.
 pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
     if let Some(strip) = current_strip() {
         let made = strip.open(url, true, page_id.unwrap_or(0)).is_some();
@@ -1784,10 +1882,12 @@ fn key_label(key: u8, alt: bool) -> String {
 
 /// Remember which address failed so `f` can retry it rather than reloading the error document.
 fn remember_failed_url(browser: &Browser, failed: &str) {
-    let Some(strip) = strip_of(browser) else { return };
+    let Some(strip) = strip_of(browser) else {
+        return;
+    };
     let id = browser.identifier();
     let tabs = strip.tabs.borrow();
-    if let Some(pane) = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id)) {
+    if let Some(pane) = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id)) {
         *pane.failed_url.borrow_mut() = Some(failed.to_string());
     }
 }
@@ -1796,15 +1896,17 @@ fn take_failed_url(browser: &Browser) -> Option<String> {
     let strip = strip_of(browser)?;
     let id = browser.identifier();
     let tabs = strip.tabs.borrow();
-    let pane = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id))?;
+    let pane = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id))?;
     pane.failed_url.borrow_mut().take()
 }
 
 fn clear_failed_url(browser: &Browser) {
-    let Some(strip) = strip_of(browser) else { return };
+    let Some(strip) = strip_of(browser) else {
+        return;
+    };
     let id = browser.identifier();
     let tabs = strip.tabs.borrow();
-    if let Some(pane) = tabs.iter().flat_map(|tab| tab.panes.iter()).find(|pane| pane.has(id)) {
+    if let Some(pane) = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id)) {
         pane.failed_url.borrow_mut().take();
     }
 }
@@ -1848,7 +1950,9 @@ fn history(browser: Option<&mut Browser>, by: i32) -> bool {
 fn reload(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
     if let Some(url) = take_failed_url(browser) {
-        let Some(frame) = browser.main_frame() else { return false };
+        let Some(frame) = browser.main_frame() else {
+            return false;
+        };
         let target = CefString::from(url.as_str());
         frame.load_url(Some(&target));
         return true;
@@ -1972,10 +2076,8 @@ fn close_browser(browser: &Browser, mark_read: bool) -> bool {
     let Some(strip) = strip_of(browser) else {
         return false;
     };
-    // The console is the window's floor: it never closes, so `z` / `:q` on it does nothing. The
-    // console never exits through `z`; the window is closed through the window manager. Every other
-    // tab closes tab by tab, and a main window stays with its console; only a window with no console
-    // (a swarm one-page window) goes with its last page.
+    // The console is a tab like any other, except `z` / `:q` never closes it. Every other tab closes
+    // tab by tab; the window goes with its last tab.
     if strip.on_console() {
         return false;
     }
@@ -1985,7 +2087,7 @@ fn close_browser(browser: &Browser, mark_read: bool) -> bool {
         .tabs
         .borrow()
         .iter()
-        .flat_map(|tab| tab.panes.iter())
+        .map(|tab| &tab.pane)
         .find(|pane| pane.has(id))
         .map(|pane| pane.close_unread.set(!mark_read));
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
@@ -2010,11 +2112,9 @@ pub fn close_page_by_id(page_id: u64) -> String {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for tab in tabs.iter() {
-                for pane in &tab.panes {
-                    if pane.page_id.get() == page_id {
-                        if let Some(browser) = pane.browser() {
-                            return Some(browser);
-                        }
+                if tab.pane.page_id.get() == page_id {
+                    if let Some(browser) = tab.browser() {
+                        return Some(browser);
                     }
                 }
             }
@@ -2031,17 +2131,14 @@ pub fn close_page_by_id(page_id: u64) -> String {
 
 /// Whether closing a tab takes its window with it: only when the strip has no tabs left.
 ///
-/// `remaining` is the count after the close. A nest always keeps its console (which cannot be closed),
-/// so it never reaches zero; a swarm window's one page is its last tab and does.
+/// `remaining` is the count after the close. The console tab is never closed by `z`, so a window that
+/// holds one stays until the window manager closes it.
 pub fn closes_window(remaining: usize) -> bool {
     remaining == 0
 }
 
-/// Whether the tab at `url` may be closed at all. The console may not: it is the window's floor —
-/// the index exists in every window, even one with no pages in it, and `a` finds it there
-/// (ADR-0006). `z` on the console does nothing: the console never exits through `z`; closing the
-/// main window is the window manager's job. Every nest window holds the console, so the count a
-/// `z` closes down to is one, and the window closes through the WM.
+/// Whether the tab at `url` may be closed at all. The console may not: `z` on the console does
+/// nothing; closing the index tab is the window manager's job (or closing the whole window).
 pub fn closable(url: &str) -> bool {
     !url.starts_with(CONSOLE)
 }
@@ -2049,6 +2146,7 @@ pub fn closable(url: &str) -> bool {
 wrap_display_handler! {
     struct Chrome {
         window: WindowSlot,
+        instance: Rc<Cell<u32>>,
     }
 
     impl DisplayHandler {
@@ -2071,16 +2169,20 @@ wrap_display_handler! {
                     if let Some(index) = strip.index_of(browser) {
                         let id = browser.identifier();
                         let tabs = strip.tabs.borrow();
-                        if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
-                            *pane.title.borrow_mut() = title.to_string();
-                            page_id = pane.page_id.get();
+                        if let Some(tab) = tabs.get(index) {
+                            if tab.pane.has(id) {
+                                *tab.pane.title.borrow_mut() = title.to_string();
+                                page_id = tab.pane.page_id.get();
+                            }
                         }
                     }
                     strip.notify();
                     if strip.index_of(browser) == Some(strip.active.get()) {
                         if let Some(window) = self.window.borrow().as_ref() {
                             let page = title.to_string();
-                            let line = CefString::from(window_title(&page).as_str());
+                            let line = CefString::from(
+                                window_title(&page, self.instance.get()).as_str(),
+                            );
                             window.set_title(Some(&line));
                         }
                     }
@@ -2146,7 +2248,7 @@ wrap_load_handler! {
                     let id = browser.identifier();
                     let tabs = strip.tabs.borrow();
                     tabs.iter()
-                        .flat_map(|tab| tab.panes.iter())
+                        .map(|tab| &tab.pane)
                         .find(|pane| pane.has(id))
                         .map(|pane| pane.page_id.get())
                 })
@@ -2166,23 +2268,28 @@ wrap_load_handler! {
                 let id = browser.identifier();
                 let showing = {
                     let tabs = strip.tabs.borrow();
-                    index == strip.active.get()
-                        && tabs.get(index).is_some_and(|tab| tab.pane().has(id))
+                    if let Some(tab) = tabs.get(index) {
+                        tab.pane.has(id) && index == strip.active.get()
+                    } else {
+                        false
+                    }
                 };
                 {
                     let tabs = strip.tabs.borrow();
-                    if let Some(pane) = tabs[index].panes.iter().find(|p| p.has(id)) {
-                        pane.page_id.set(page_id);
+                    if let Some(tab) = tabs.get(index) {
+                        if tab.pane.has(id) {
+                            tab.pane.page_id.set(page_id);
+                        }
                     }
                 }
                 // The page is part of the session from here on, whether or not the window it is in
                 // survives the session: the daemon writes the set down, and a closed row does not end it.
-                hold_page(page_id, &url, "");
+                hold_page(&strip, page_id, &url, "");
                 strip.publish();
                 // A page arriving in the visible pane is what the reader is looking at — unless its
                 // window is behind another one in this process.
                 if showing && (strip.focused.get() || live_windows() <= 1) {
-                    set_active_page(page_id);
+                    strip.set_active(page_id);
                 }
             }
         }
@@ -2265,36 +2372,14 @@ pub fn next_tab_index(active: usize, removed: usize, remaining: usize) -> usize 
     next.min(remaining - 1)
 }
 
-/// Remove a browser's pane (or whole tab) from its strip and show the neighbour.
+/// Remove a browser's tab from its strip and show the neighbour.
 ///
 /// Split out of `on_before_close` because a tab close is initiated by `do_close` (return 1, detach the
 /// view, complete the teardown) while a window close reaches `on_before_close` with the tab still there.
 fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     let mut tabs = strip.tabs.borrow_mut();
     let index = tabs.iter().position(|tab| tab.holds(id))?;
-    if tabs[index].panes.len() > 1 {
-        let pane = tabs[index].panes.iter().position(|p| p.has(id))?;
-        let gone = tabs[index].panes[pane].page_id.get();
-        let removed = tabs[index].panes.remove(pane);
-        let last = tabs[index].panes.len().saturating_sub(1);
-        tabs[index].focused.set(tabs[index].focused.get().min(last));
-        let now = tabs[index].pane().page_id.get();
-        let on_active_tab = index == strip.active.get();
-        drop(tabs);
-        drop(removed);
-        forget_recent(gone);
-        if active_page_is(gone) {
-            // The mark can belong to a tab that is not `strip.active`: the reader can be on the
-            // console while the page they came from is the active page. Closing that page must clear
-            // the mark wherever the console is.
-            set_active_page(if on_active_tab { now } else { 0 });
-        }
-        strip.layout();
-        strip.notify();
-        strip.publish();
-        return Some(gone);
-    }
-    let gone = tabs[index].pane().page_id.get();
+    let gone = tabs[index].pane.page_id.get();
     let removed = tabs.remove(index);
     let next = next_tab_index(strip.active.get(), index, tabs.len());
     let remaining = tabs.len();
@@ -2305,8 +2390,10 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     // the RefCell borrow must be gone first.
     drop(removed);
     forget_recent(gone);
-    if active_page_is(gone) {
-        set_active_page(0);
+    if gone != 0 && strip.active_page.get() == gone {
+        strip.active_page.set(0);
+        let code = "window.__skiff_set_active && window.__skiff_set_active(0)".to_string();
+        with_console_of(strip, &code);
     }
     if remaining > 0 && window {
         strip.show(next);
@@ -2315,29 +2402,41 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     Some(gone)
 }
 
-/// Bring `strip`'s console/index tab forward. False when this strip has no console (a swarm window).
+/// Bring `strip`'s console/index tab forward, opening one when this window has none.
 fn show_console_tab(strip: &Rc<Strip>) -> bool {
     let pos = {
         let tabs = strip.tabs.borrow();
         tabs.iter().position(|tab| tab.url().starts_with(CONSOLE))
     };
-    let Some(index) = pos else { return false };
-    strip.show(index);
-    strip.publish();
-    true
+    if let Some(index) = pos {
+        strip.show(index);
+        strip.publish();
+        return true;
+    }
+    let made = strip.open(CONSOLE, true, 0).is_some();
+    if made {
+        strip.publish();
+    }
+    made
 }
 
-// Open the swarm window a page is being moved to, deferred because a window cannot be created from
-// inside the old browser's DoClose callback.
+// Hand a page being moved to another window instance to the target once its old browser is gone:
+// deferred because a window cannot be created from inside the old browser's DoClose callback.
 wrap_task! {
-    struct OpenSwarm {
+    struct MovePage {
         url: String,
         page_id: u64,
+        instance: u32,
     }
 
     impl Task {
         fn execute(&self) {
-            open_window_for(&self.url, Some(self.page_id));
+            if !place_in_instance(self.instance, &self.url, self.page_id) {
+                crate::trace(&format!(
+                    "could not move page {} to instance {}",
+                    self.page_id, self.instance
+                ));
+            }
         }
     }
 }
@@ -2386,46 +2485,47 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 let id = browser.identifier();
                 if let Some(strip) = strip_of(browser) {
-                    let unread = strip
+                    let pane = strip
                         .tabs
                         .borrow()
                         .iter()
-                        .flat_map(|tab| tab.panes.iter())
+                        .map(|tab| &tab.pane)
                         .find(|pane| pane.has(id))
-                        .is_some_and(|pane| pane.close_unread.get());
-                    let view = strip
-                        .tabs
-                        .borrow()
-                        .iter()
-                        .flat_map(|tab| tab.panes.iter())
-                        .find(|pane| pane.has(id))
-                        .map(|pane| View::from(&pane.view));
+                        .map(|pane| (pane.close_unread.get(), View::from(&pane.view)));
+                    let (unread, view) = match pane {
+                        Some((unread, view)) => (unread, Some(view)),
+                        None => (false, None),
+                    };
                     if let Some(mut view) = view
                         && let Some(window) = strip.window.borrow().as_ref()
                     {
                         window.remove_child_view(Some(&mut view));
                     }
                     let page_id = remove_tab(&strip, id).unwrap_or(0);
-                    // A page being moved to a swarm window is not a close: its row stays live and
-                    // the session keeps it; the old browser is just being replaced and do_close opens
-                    // the new window once the tab is gone.
-                    let moved_url = if page_id != 0 {
+                    // A page being moved to another window instance is not a close: its row stays
+                    // live and the session keeps it; the old browser is just being replaced and the
+                    // move task puts the page in its target once the tab is gone.
+                    let moved = if page_id != 0 {
                         MOVING.with(|m| {
                             let mut list = m.borrow_mut();
-                            let at = list.iter().position(|(id, _)| *id == page_id)?;
-                            Some(list.remove(at).1)
+                            let at = list.iter().position(|r| r.page_id == page_id)?;
+                            Some(list.remove(at))
                         })
                     } else {
                         None
                     };
-                    if let Some(url) = moved_url {
-                        let mut task = OpenSwarm::new(url, page_id);
+                    if let Some(moved) = moved {
+                        let mut task = MovePage::new(moved.url, page_id, moved.instance);
                         post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+                        if closes_window(strip.tabs.borrow().len()) {
+                            let mut task = CloseEmptyWindow::new(Rc::clone(&strip));
+                            post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+                        }
                     } else {
                         // A page the reader closed while the window stayed is a page the session no
-                        // longer holds: `z` says "done with this one". The last tab (a swarm window)
-                        // takes the window with it — close it on the next UI turn, after CEF has
-                        // finished this close callback, and keep the row in the session.
+                        // longer holds: `z` says "done with this one". The last tab takes the window
+                        // with it — close it on the next UI turn, after CEF has finished this close
+                        // callback, and keep the row in the session.
                         if closes_window(strip.tabs.borrow().len()) {
                             let mut task = CloseEmptyWindow::new(Rc::clone(&strip));
                             post_delayed_task(ThreadId::UI, Some(&mut task), 0);
@@ -2445,25 +2545,8 @@ wrap_life_span_handler! {
                         });
                         if unread {
                             // Capital Z is "close this page and go back to the index": show this
-                            // window's console, or for a closing swarm window raise the console of
-                            // another window when one exists.
-                            if !show_console_tab(&strip) {
-                                let strips = STRIPS.with(|s| s.borrow().clone());
-                                for other in strips {
-                                    if Rc::ptr_eq(&other, &strip) {
-                                        continue;
-                                    }
-                                    if show_console_tab(&other) {
-                                        if let Some(window) =
-                                            other.window.borrow().as_ref().map(retain)
-                                        {
-                                            window.bring_to_top();
-                                            window.activate();
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
+                            // window's console tab, opening one when it has none.
+                            show_console_tab(&strip);
                         }
                     }
                 }
@@ -2477,7 +2560,7 @@ wrap_life_span_handler! {
             if let Some(strip) = strip_of(&browser) {
                 let id = browser.identifier();
                 let tabs = strip.tabs.borrow();
-                if let Some(pane) = tabs.iter().flat_map(|t| t.panes.iter()).find(|p| p.has(id)) {
+                if let Some(pane) = tabs.iter().map(|t| &t.pane).find(|p| p.has(id)) {
                     page_id = pane.page_id.get();
                 }
             }
@@ -2647,6 +2730,7 @@ wrap_client! {
         // Handed to this client's `Life`: the strip holding the browser needs its id from the moment the
         // browser exists, not from the moment something asks.
         id: PaneId,
+        instance: Rc<Cell<u32>>,
     }
 
     impl Client {
@@ -2657,7 +2741,7 @@ wrap_client! {
             Some(Keys::new())
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Chrome::new(self.window.clone()))
+            Some(Chrome::new(self.window.clone(), self.instance.clone()))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(Page::new())
@@ -2696,10 +2780,6 @@ wrap_window_delegate! {
     struct SkiffWindow {
         strip: Rc<Strip>,
         registered: Cell<bool>,
-        // Created without taking focus (`hintSwarmBg`): show it, then hand activation back.
-        background: Cell<bool>,
-        // The window that held focus before this background one was created.
-        restore: RefCell<Option<Window>>,
     }
 
     impl ViewDelegate {
@@ -2716,7 +2796,7 @@ wrap_window_delegate! {
             RuntimeStyle::from(cef::sys::cef_runtime_style_t::CEF_RUNTIME_STYLE_ALLOY)
         }
 
-        // Frameless. The compositor still gets a real window (ADR-0003 needs one to tile it).
+        // Frameless. The compositor still gets a real window to tile.
         fn is_frameless(&self, _window: Option<&mut Window>) -> i32 {
             1
         }
@@ -2737,7 +2817,7 @@ wrap_window_delegate! {
             crate::trace("window created");
             // A name from the first frame: the window exists before any page has a title.
             if let Some(window) = window.as_ref() {
-                let line = CefString::from(window_title("").as_str());
+                let line = CefString::from(window_title("", self.strip.instance.get()).as_str());
                 window.set_title(Some(&line));
             }
             if let Some(window) = window.as_ref() {
@@ -2746,31 +2826,19 @@ wrap_window_delegate! {
             let Some(window) = window else { return };
             // The same argument as the browser surface: the window is paper until the page paints.
             window.set_background_color(0xFFFF_FFFF);
-            // Every tab is a child of the window; the box layout sizes the visible ones. The
-            // rail is not a child at all: it is drawn by the visible page (`rail.js`), because CEF Views
-            // has no paint hook and a page is the only surface skiff owns.
+            // Every tab is a child of the window. The rail is not a child at all: it is drawn by the
+            // visible page (`rail.js`), because CEF Views has no paint hook and a page is the only
+            // surface skiff owns.
             for tab in self.strip.tabs.borrow().iter() {
-                for pane in &tab.panes {
-                    let mut child = View::from(&pane.view);
-                    child.set_visible(0);
-                    window.add_child_view(Some(&mut child));
-                }
+                let mut child = View::from(&tab.pane.view);
+                child.set_visible(0);
+                window.add_child_view(Some(&mut child));
             }
             window.show();
             self.strip.show(self.strip.active.get());
-            if self.background.get() {
-                // Show() can activate the new window; hand focus back to the window the reader was
-                // in. Background means loaded and placed, never raised or focused.
-                self.strip.focused.set(false);
-                window.deactivate();
-                if let Some(window) = self.restore.borrow().as_ref().map(retain) {
-                    window.activate();
-                }
-            } else {
-                // A window is created in front: CEF's activation callback confirms it, and this keeps
-                // the load that is about to land from being refused the active mark before that callback.
-                self.strip.focused.set(true);
-            }
+            // A window is created in front: CEF's activation callback confirms it, and this keeps
+            // the load that is about to land from being refused the active mark before that callback.
+            self.strip.focused.set(true);
             if !self.registered.replace(true) {
                 LIVE.fetch_add(1, Ordering::SeqCst);
             }
@@ -2785,24 +2853,30 @@ wrap_window_delegate! {
             }
         }
 
-        fn on_window_bounds_changed(&self, _window: Option<&mut Window>, _bounds: Option<&Rect>) {
-            // CEF re-lays out its children on resize, and its layout makes one child fill the window:
-            // a tiled tab has to say where its panes are again.
-            self.strip.layout();
-        }
-
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            // The page this window was showing is gone with it; if the index marked it, clear the mark.
-            let showing = self.strip.visible_page();
-            if active_page_is(showing) {
-                set_active_page(0);
-            }
             // Before the strip forgets itself: a registration that outlived its window would route
             // clicks at a window that is not there.
             self.strip.unregister();
             *self.strip.window.borrow_mut() = None;
             let strip = self.strip.clone();
+            let was_main = strip.instance.get() == 0;
             STRIPS.with(|strips| strips.borrow_mut().retain(|s| !Rc::ptr_eq(s, &strip)));
+            // Main is a role, not a fixed window: when it closes, the lowest-numbered sidecar takes
+            // over (no other window is renumbered).
+            if was_main {
+                let heir = STRIPS.with(|strips| {
+                    strips
+                        .borrow()
+                        .iter()
+                        .filter(|s| s.instance.get() > 0)
+                        .min_by_key(|s| s.instance.get())
+                        .cloned()
+                });
+                if let Some(heir) = heir {
+                    heir.promote_to_main();
+                    rehome_hold(&strip, &heir);
+                }
+            }
             if LIVE.fetch_sub(1, Ordering::SeqCst) == 1 {
                 quit_message_loop();
             }
@@ -2907,51 +2981,55 @@ pub fn app() -> App {
     SkiffApp::new()
 }
 
-/// One window showing `target`. Called on CEF's UI thread, which is where a browser may be created.
+/// One window showing `target`: sidecar when a window exists, main when this is the first. Called on
+/// CEF's UI thread, which is where a browser may be created.
 ///
 /// Returns whether CEF made the window. `window_create_top_level` runs the delegate's
 /// `on_window_created` before it returns, so the strip's own window slot answers the question: `false`
 /// means there is nothing on screen, which the caller that promised a window must report instead of
 /// returning as if it had opened one.
-///
-/// This is a **swarm** window: one page, one window, no console (ADR-0003/0006). The nest shape is
-/// [`open_window_with`] with `console`: its strip always carries the index as its first tab.
 pub fn open_window(target: &str) -> bool {
-    open_window_with(&[(target.to_string(), None)], false, false)
+    open_window_for(target, None)
 }
 
 /// One window holding `targets` as tabs, in order; the first is the one on screen.
 ///
 /// A strip is filled *before* it is handed to `window_create_top_level`: the delegate's
-/// `on_window_created` adds every pane it finds, so a window is never shown with fewer tabs than it was
-/// asked for, and a restored session arrives as one window rather than as a flicker of one-tab windows.
+/// `on_window_created` adds every view it finds, so a window is never shown with fewer tabs than it
+/// was asked for, and a restored session arrives as its windows rather than as a flicker of one-tab
+/// windows.
 ///
-/// `console` says which shape this is. A nest window gets the console as tab 0 and keeps it for
-/// the window's whole life — there is no window without an index in it, not even one with no pages
-/// (ADR-0006) — so the visible tab is the first target, or the console when there is none. A swarm
-/// window gets exactly what it was asked for and no index at all.
-fn open_window_with(targets: &[(String, Option<u64>)], console: bool, background: bool) -> bool {
-    // Capture who had focus before adding a background window so the new window can hand it back.
-    let previous = if background {
-        STRIPS.with(|strips| {
-            strips
-                .borrow()
-                .iter()
-                .find(|s| s.focused.get())
-                .and_then(|s| s.window.borrow().as_ref().map(retain))
-        })
-    } else {
-        None
+/// `instance` is the requested number (`0` main, `N` sidecar N), or `None` to allocate: main when no
+/// window exists, else the smallest free sidecar number. Main always carries a console tab; a sidecar
+/// starts with exactly the tabs it was asked for.
+fn open_window_with(
+    targets: &[(String, Option<u64>)],
+    with_console: bool,
+    instance: Option<u32>,
+) -> bool {
+    let instance = match instance {
+        Some(n) => n,
+        None if main_strip().is_none() => 0,
+        None => next_sidecar_instance(),
     };
+    let with_console = with_console || instance == 0;
+    let hold = NEXT_HOLD.with(|slot| {
+        let id = slot.get();
+        slot.set(id + 1);
+        id
+    });
     let strip = Rc::new(Strip {
         window: Rc::new(RefCell::new(None)),
         tabs: RefCell::new(Vec::new()),
         active: Cell::new(0),
         focused: Cell::new(false),
         registration: RefCell::new(None),
+        instance: Rc::new(Cell::new(instance)),
+        active_page: Cell::new(0),
+        hold,
     });
     STRIPS.with(|strips| strips.borrow_mut().push(strip.clone()));
-    if console {
+    if with_console {
         strip.open(CONSOLE, targets.is_empty(), 0);
     }
     for (index, (url, page_id)) in targets.iter().enumerate() {
@@ -2959,21 +3037,18 @@ fn open_window_with(targets: &[(String, Option<u64>)], console: bool, background
         // id from its first load; the store revives that row instead of archiving the same url again.
         strip.open(url, index == 0, page_id.unwrap_or(0));
     }
-    if targets.is_empty() && !console {
+    if targets.is_empty() && !with_console {
         strip.open(CONSOLE, true, 0);
     }
-    let mut window_delegate = SkiffWindow::new(
-        Rc::clone(&strip),
-        Cell::new(false),
-        Cell::new(background),
-        RefCell::new(previous),
-    );
+    let mut window_delegate = SkiffWindow::new(Rc::clone(&strip), Cell::new(false));
     window_create_top_level(Some(&mut window_delegate));
     let made = strip.window.borrow().is_some();
     if !made {
         // A strip nobody holds is a strip no keypress may find: forget it, so the next request starts
         // from the same state a fresh process would.
         STRIPS.with(|strips| strips.borrow_mut().retain(|s| !Rc::ptr_eq(s, &strip)));
+    } else {
+        strip.publish();
     }
     made
 }
@@ -2986,50 +3061,78 @@ fn open_window_with(targets: &[(String, Option<u64>)], console: bool, background
 /// title are what the answer needs when that row is closed (a closed row still carries both, but the
 /// hold must not depend on it).
 #[derive(Clone)]
-struct Held {
+struct HeldTab {
     page: u64,
     url: String,
     title: String,
 }
 
+/// One window instance's session record: its instance number, whether it holds a console tab, and
+/// its pages in the order they were made. A closed window's record stays (its pages were open when the
+/// reader left them); `hold` is the live strip's slot id and never reused.
+#[derive(Clone)]
+struct HeldWindow {
+    hold: u64,
+    instance: u32,
+    console: bool,
+    tabs: Vec<HeldTab>,
+}
+
 thread_local! {
-    /// The pages this session holds, in the order they were opened.
+    /// The windows and pages this session holds, per window.
     ///
     /// Not the store's open rows: a row stops being open when its tab does, and closing a window closes
     /// every row it held, so `/session` answered `{}` after every clean quit and the next start always
-    /// fell back to the index (measured: open two pages, close the window, `/session` empty). The set of
-    /// pages that were open is a fact about the **session**, not about a row's lifetime, so the process
-    /// keeps it and the daemon — the store's only writer — writes down what it is told, in one state slot.
-    ///
-    /// A set derived from the strips would not do either: the strips are emptied by exactly the event
-    /// worth remembering (a window closing tears its tabs down one at a time), so a derivation reported
-    /// `{}` at the one moment it mattered. Hence a list of its own, moved by the two things a reader
-    /// does: a page becoming a tab (with its row), and `z` closing that tab.
-    static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+    /// fell back to the index. The set of pages that were open is a fact about the **session**, not
+    /// about a row's lifetime, so the process keeps it and the daemon — the store's only writer —
+    /// writes down what it is told, in one state slot. Multi-window: one record per window instance.
+    static HELD: RefCell<Vec<HeldWindow>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A tab was opened for row `page`: it is part of this session until the reader closes it.
+fn strip_has_console(strip: &Strip) -> bool {
+    strip
+        .tabs
+        .borrow()
+        .iter()
+        .any(|tab| tab.url().starts_with(CONSOLE))
+}
+
+/// A tab was opened for row `page` in `strip`: it is part of this session until the reader closes it.
 ///
 /// `skiff://` and a load with no row (`about:blank`, an error page) never enter: the first is chrome, the
 /// second names nothing the store could bring back.
-fn hold_page(page: u64, url: &str, title: &str) {
+fn hold_page(strip: &Strip, page: u64, url: &str, title: &str) {
     if page == 0 || !url.starts_with("http") {
         return;
     }
     HELD.with(|held| {
         let mut held = held.borrow_mut();
-        match held.iter_mut().find(|entry| entry.page == page) {
-            Some(entry) => {
-                entry.url = url.to_string();
-                if !title.is_empty() {
-                    entry.title = title.to_string();
-                }
-            }
-            None => held.push(Held {
+        // A page lives in exactly one window: moving it between instances moves its hold entry too.
+        for entry in held.iter_mut() {
+            entry.tabs.retain(|tab| tab.page != page);
+        }
+        let console = strip_has_console(strip);
+        let instance = strip.instance.get();
+        let hold = strip.hold;
+        if let Some(entry) = held.iter_mut().find(|entry| entry.hold == hold) {
+            entry.instance = instance;
+            entry.console = console;
+            entry.tabs.push(HeldTab {
                 page,
                 url: url.to_string(),
                 title: title.to_string(),
-            }),
+            });
+        } else {
+            held.push(HeldWindow {
+                hold,
+                instance,
+                console,
+                tabs: vec![HeldTab {
+                    page,
+                    url: url.to_string(),
+                    title: title.to_string(),
+                }],
+            });
         }
     });
     publish_held();
@@ -3046,81 +3149,231 @@ fn forget_held(page: u64) {
     }
     let gone = HELD.with(|held| {
         let mut held = held.borrow_mut();
-        let before = held.len();
-        held.retain(|entry| entry.page != page);
-        held.len() != before
+        let before: usize = held.iter().map(|w| w.tabs.len()).sum();
+        for entry in held.iter_mut() {
+            entry.tabs.retain(|tab| tab.page != page);
+        }
+        held.retain(|entry| !entry.tabs.is_empty());
+        let after: usize = held.iter().map(|w| w.tabs.len()).sum();
+        before != after
     });
     if gone {
         publish_held();
     }
 }
 
-/// The tab holding `browser` is being closed by `z`: take its row out of the session.
-
 /// Tell the daemon what this process holds. Nothing here touches the store: the daemon is the writer, and
 /// it already has a socket open to every window (ADR-0002).
+///
+/// One instance number may appear once: a duplicate (a closed main's record beside a promoted sidecar)
+/// gets the smallest free sidecar number, and the window that is currently main keeps 0.
 fn publish_held() {
-    let pages: Vec<Value> = HELD.with(|held| {
-        held.borrow()
-            .iter()
-            .map(|entry| json!({ "id": entry.page, "url": entry.url, "title": entry.title }))
+    let windows: Vec<Value> = HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        let mut taken: Vec<u32> = Vec::new();
+        let mut main_taken = false;
+        for i in 0..held.len() {
+            let cur = held[i].instance;
+            let inst = if cur == 0 {
+                if main_taken {
+                    free_hold_instance(&held, &taken)
+                } else {
+                    main_taken = true;
+                    0
+                }
+            } else if taken.contains(&cur) {
+                free_hold_instance(&held, &taken)
+            } else {
+                cur
+            };
+            held[i].instance = inst;
+            if inst != 0 {
+                taken.push(inst);
+            }
+        }
+        held.iter()
+            .map(|w| {
+                json!({
+                    "instance": w.instance,
+                    "console": w.console,
+                    "tabs": w.tabs.iter().map(|t| json!({
+                        "id": t.page,
+                        "url": t.url,
+                        "title": t.title,
+                    })).collect::<Vec<Value>>(),
+                })
+            })
             .collect()
     });
-    let request = json!({ "verb": "/session_hold", "pages": pages }).to_string();
+    let request = json!({ "verb": "/session_hold", "windows": windows }).to_string();
     let answer = crate::ipc::daemon(&request);
     crate::trace(&format!(
-        "the session holds {} page(s) → {answer}",
-        pages.len()
+        "the session holds {} window(s) → {answer}",
+        windows.len()
     ));
 }
 
-/// The pages the last session left open, as the daemon knows them: `(url, row id)`.
+fn free_hold_instance(held: &[HeldWindow], taken: &[u32]) -> u32 {
+    let mut n = 1u32;
+    loop {
+        if !taken.contains(&n) && !held.iter().any(|w| w.instance == n) {
+            return n;
+        }
+        n += 1;
+    }
+}
+
+/// Main closed while sidecars live: the lowest-numbered sidecar becomes main (number 0), and the closed
+/// main's session record — if it still holds pages — gets a free sidecar number so nothing is lost.
+fn rehome_hold(old_main: &Strip, heir: &Strip) {
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        let old_idx = held.iter().position(|w| w.hold == old_main.hold);
+        let heir_idx = held.iter().position(|w| w.hold == heir.hold);
+        match (old_idx, heir_idx) {
+            (Some(oi), Some(hi)) => {
+                held[hi].instance = 0;
+                if held[oi].tabs.is_empty() {
+                    held.remove(oi);
+                } else {
+                    let mut n = 1u32;
+                    while held.iter().any(|w| w.instance == n) {
+                        n += 1;
+                    }
+                    held[oi].instance = n;
+                }
+            }
+            (None, Some(hi)) => held[hi].instance = 0,
+            _ => {}
+        }
+    });
+    publish_held();
+}
+
+impl Strip {
+    /// This sidecar becomes main: its instance number is 0 and its window title drops the sidecar tag.
+    fn promote_to_main(&self) {
+        if self.instance.get() == 0 {
+            return;
+        }
+        self.instance.set(0);
+        let title = {
+            let tabs = self.tabs.borrow();
+            let page = tabs
+                .get(self.active.get())
+                .map(|tab| tab.pane.title.borrow().clone())
+                .unwrap_or_default();
+            window_title(&page, 0)
+        };
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.set_title(Some(&CefString::from(title.as_str())));
+        }
+        crate::trace(&format!("window hold {} promoted to main", self.hold));
+        self.publish();
+    }
+}
+
+/// One window the last session left open: its instance number, whether it holds a console tab, and
+/// its tabs as `(url, row id)`.
+struct RestoredWindow {
+    instance: u32,
+    console: bool,
+    tabs: Vec<(String, Option<u64>)>,
+}
+
+/// An http tab row from `/session`: the console and the rail are skiff itself, not pages a reader went
+/// to, so they never become restore targets.
+fn tab_target(row: &Value) -> Option<(String, Option<u64>)> {
+    let url = row.get("url")?.as_str()?.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    Some((url.to_string(), row.get("id").and_then(Value::as_u64)))
+}
+
+/// The windows and pages the last session left open, as the daemon knows them.
 ///
 /// The store is the daemon's (ADR-0002), so this asks rather than reads: the answer is the store's open
-/// rows merged with the set the last browser process held (the daemon keeps both, so a clean quit — which
-/// closes every row — still restores what was on screen). Nothing is remembered here — a browser process
-/// that restored from its own list would be a second copy of the store, and the copy is the thing that
-/// goes stale.
-///
-/// An answer that cannot be read is no pages, which is the same outcome as an empty store: the index
-/// page opens, and that is a browser nobody has to explain.
-fn remembered() -> Vec<(String, Option<u64>)> {
+/// rows merged with the windows the last browser process held (the daemon keeps both, so a clean quit —
+/// which closes every row — still restores what was on screen). Nothing is remembered here — a browser
+/// process that restored from its own list would be a second copy of the store, and the copy is the thing
+/// that goes stale.
+fn remembered() -> Vec<RestoredWindow> {
     let answer = crate::ipc::daemon(r#"{"verb":"/session"}"#);
     let Ok(value) = serde_json::from_str::<Value>(&answer) else {
         return Vec::new();
     };
-    value
-        .get("pages")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let url = row.get("url")?.as_str()?.trim();
-                    // The console and the rail are skiff itself, not pages a reader went to: the store
-                    // never holds them, and a session that "restored" one would be restoring chrome.
-                    if !(url.starts_with("http://") || url.starts_with("https://")) {
-                        return None;
-                    }
-                    Some((url.to_string(), row.get("id").and_then(Value::as_u64)))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let mut out: Vec<RestoredWindow> = Vec::new();
+    if let Some(windows) = value.get("windows").and_then(Value::as_array) {
+        for w in windows {
+            let instance = w.get("instance").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let console = w.get("console").and_then(Value::as_bool).unwrap_or(false);
+            let tabs: Vec<(String, Option<u64>)> = w
+                .get("tabs")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().filter_map(tab_target).collect())
+                .unwrap_or_default();
+            if !tabs.is_empty() || instance == 0 {
+                out.push(RestoredWindow {
+                    instance,
+                    console,
+                    tabs,
+                });
+            }
+        }
+    }
+    if out.is_empty() {
+        // Fallback: a flat page list (no per-window record) becomes one main window.
+        let tabs: Vec<(String, Option<u64>)> = value
+            .get("pages")
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(tab_target).collect())
+            .unwrap_or_default();
+        if !tabs.is_empty() {
+            out.push(RestoredWindow {
+                instance: 0,
+                console: true,
+                tabs,
+            });
+        }
+    }
+    // Main first, then sidecars by number.
+    out.sort_by_key(|w| {
+        if w.instance == 0 {
+            (0u8, 0u32)
+        } else {
+            (1u8, w.instance)
+        }
+    });
+    out
 }
 
-/// A browser process's first window when nobody named a page: the last session, or the index.
-///
-/// One window with the remembered tabs — the previous session was one window in every case this can
-/// tell apart: the store records pages, not windows, so "a window per page" would be a guess, and a
-/// guess that opens five windows is worse than a strip of five tabs.
+/// A browser process's first windows when nobody named a page: the last session's window instances,
+/// or one main window on the index.
 fn restore() -> (bool, usize) {
-    let targets = remembered();
-    let made = open_window_with(&targets, true, false);
+    let windows = remembered();
+    if windows.is_empty() {
+        let made = open_window_with(&[], true, Some(0));
+        crate::trace(&format!("restored nothing: index opened ({made})"));
+        return (made, 0);
+    }
+    let mut made_any = false;
+    let mut pages = 0usize;
+    if !windows.iter().any(|w| w.instance == 0) {
+        // A restored session always has a main window to open unheld rows in.
+        made_any |= open_window_with(&[], true, Some(0));
+    }
+    for w in &windows {
+        let made = open_window_with(&w.tabs, w.console || w.instance == 0, Some(w.instance));
+        made_any |= made;
+        pages += w.tabs.len();
+    }
     crate::trace(&format!(
-        "restored {} page(s) from the last session ({made})",
-        targets.len()
+        "restored {} page(s) in {} window(s) from the last session ({made_any})",
+        pages,
+        windows.len()
     ));
-    (made, targets.len())
+    (made_any, pages)
 }
 
 // A restore asked for over the control socket: `/window_open` with no address.
@@ -3248,44 +3501,11 @@ fn forget_recent(id: u64) {
     }
 }
 
-/// Record which page the reader is looking at and tell every console page in this process.
-///
-/// The push is a plain global call the panel installs (`__skiff_set_active`): the panel is a tab in
-/// the same process, one `execute_java_script` away, and its own surface is the only thing that needs
-/// the answer live. A console page that has not loaded its script yet misses the call and reads
-/// `/active_page` when it does.
-///
-/// Viewing is also the recency record: outside an `x`/`c` step the page moves to the head of
-/// `RECENT`, which is what `/active_pages` and tab stepping read (see `mru_order`).
-pub fn set_active_page(id: u64) {
-    if id != 0 && !STEPPING.get() {
-        RECENT.with(|recent| {
-            let mut recent = recent.borrow_mut();
-            recent.retain(|&r| r != id);
-            recent.insert(0, id);
-            recent.truncate(64);
-        });
-    }
-    let changed = ACTIVE_PAGE.with(|active| {
-        if active.get() == id {
-            false
-        } else {
-            active.set(id);
-            true
-        }
-    });
-    if !changed {
-        return;
-    }
-    let code = format!("window.__skiff_set_active && window.__skiff_set_active({id})");
-    with_console_frame(&code);
-}
-
 /// Run one snippet of JavaScript in every console tab this process holds.
 ///
 /// Every console page is a tab here, in this process's own strips — one browser process owns every
 /// window — so a push is one call per console tab and needs no channel of its own.
-fn with_console_frame(code: &str) {
+fn with_console_all(code: &str) {
     let code = CefString::from(code);
     STRIPS.with(|strips| {
         for strip in strips.borrow().iter() {
@@ -3293,26 +3513,39 @@ fn with_console_frame(code: &str) {
                 if !tab.url().starts_with(CONSOLE) {
                     continue;
                 }
-                for pane in &tab.panes {
-                    if let Some(frame) = pane.browser().and_then(|b| b.main_frame()) {
-                        frame.execute_java_script(Some(&code), None, 0);
-                    }
+                if let Some(frame) = tab.browser().and_then(|b| b.main_frame()) {
+                    frame.execute_java_script(Some(&code), None, 0);
                 }
             }
         }
     });
 }
 
-/// Run a snippet in every page of this process (every window, every tab, every pane).
-fn all_panes(code: &str) {
+/// Run one snippet in the console tab of **one** strip: a window's active page is its own, so a
+/// console in main must not be told what sidecar 1 is showing.
+fn with_console_of(strip: &Strip, code: &str) {
+    let code = CefString::from(code);
+    let frames: Vec<_> = strip
+        .tabs
+        .borrow()
+        .iter()
+        .filter(|tab| tab.url().starts_with(CONSOLE))
+        .filter_map(|tab| tab.browser())
+        .filter_map(|browser| browser.main_frame())
+        .collect();
+    for frame in frames {
+        frame.execute_java_script(Some(&code), None, 0);
+    }
+}
+
+/// Run a snippet in every page of this process (every window, every tab).
+fn all_frames(code: &str) {
     let code = CefString::from(code);
     STRIPS.with(|strips| {
         for strip in strips.borrow().iter() {
             for tab in strip.tabs.borrow().iter() {
-                for pane in &tab.panes {
-                    if let Some(frame) = pane.browser().and_then(|b| b.main_frame()) {
-                        frame.execute_java_script(Some(&code), None, 0);
-                    }
+                if let Some(frame) = tab.browser().and_then(|b| b.main_frame()) {
+                    frame.execute_java_script(Some(&code), None, 0);
                 }
             }
         }
@@ -3331,7 +3564,16 @@ pub fn delta(delta: Value) {
         "window.__skiff_delta && window.__skiff_delta(JSON.parse({quoted})); \
          window.__skiff_page_delta && window.__skiff_page_delta(JSON.parse({quoted}))"
     );
-    all_panes(&script);
+    all_frames(&script);
+}
+
+/// A window-inventory frame from the daemon: every console page learns which window instance holds
+/// which page (the square / numbered four-corners markers and the sidecar map).
+pub fn windows_changed(windows: Value) {
+    let payload = json!({ "windows": windows }).to_string();
+    let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!("window.__skiff_windows && window.__skiff_windows(JSON.parse({quoted}))");
+    with_console_all(&script);
 }
 
 /// Show one transient message in every page's bottom-bar message slot (background capture events,
@@ -3339,7 +3581,7 @@ pub fn delta(delta: Value) {
 pub fn flash(text: &str) {
     let quoted = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
     let code = format!("window.__skiff_message && window.__skiff_message({quoted})");
-    all_panes(&code);
+    all_frames(&code);
 }
 
 /// A config frame from the daemon: every console page applies the new values, and every page's
@@ -3351,12 +3593,7 @@ pub fn config_changed(config: Value) {
     let script = format!(
         "window.__skiff_config && window.__skiff_config(JSON.parse({quoted})); {CHROME_POKE}"
     );
-    all_panes(&script);
-}
-
-/// Whether `id` is the page currently carrying the active mark (`0` never does).
-fn active_page_is(id: u64) -> bool {
-    id != 0 && ACTIVE_PAGE.with(|active| active.get()) == id
+    all_frames(&script);
 }
 
 /// `/page_self`: the row id of the pane this browser is showing (`0` for a page without a row, such
@@ -3370,7 +3607,7 @@ pub fn page_self(browser: Option<&Browser>) -> String {
         .and_then(|strip| {
             let tabs = strip.tabs.borrow();
             tabs.iter()
-                .flat_map(|tab| tab.panes.iter())
+                .map(|tab| &tab.pane)
                 .find(|pane| pane.has(id))
                 .map(|pane| pane.page_id.get())
         })
@@ -3378,44 +3615,51 @@ pub fn page_self(browser: Option<&Browser>) -> String {
     json!({ "ok": true, "page_id": page_id }).to_string()
 }
 
-/// `/active_page`: the page the reader is looking at (`0` = none yet), as this process knows it.
-pub fn active_page() -> String {
-    json!({ "ok": true, "page_id": ACTIVE_PAGE.with(|active| active.get()) }).to_string()
+/// `/active_page`: the page active in the asking window (`0` = none yet). A console page reads its
+/// own window's active page; a caller with no window gets the focused one's.
+pub fn active_page(browser: Option<&Browser>) -> String {
+    let id = browser
+        .and_then(strip_of)
+        .map(|strip| strip.active_page.get())
+        .unwrap_or_else(|| {
+            STRIPS.with(|strips| {
+                let strips = strips.borrow();
+                let strip = strips
+                    .iter()
+                    .find(|strip| strip.focused.get())
+                    .or_else(|| strips.first());
+                strip.map(|strip| strip.active_page.get()).unwrap_or(0)
+            })
+        });
+    json!({ "ok": true, "page_id": id }).to_string()
 }
 
 /// `/active_pages`: every open page in every window, most recently viewed first (MRU), with the
-/// window mode it lives in (`nest` = a window holding the console, `swarm` = a page-only window).
-/// Pages never viewed this run follow in strip order. The omnibar's `p` list shows this order, and
-/// draws the square/corners marker from the mode — the same distinction the index's active-row mark
-/// makes.
+/// window instance it lives in (`instance`: 0 = main, N = sidecar N). Pages never viewed this run
+/// follow in strip order. The omnibar's `p` list shows this order and draws the main square or the
+/// numbered sidecar corners from `instance` — the same marker the index row carries.
 pub fn active_pages() -> String {
     let found: Vec<(u64, Value)> = STRIPS.with(|strips| {
         let mut out = Vec::new();
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
-            let mode = if tabs.iter().any(|tab| tab.url().starts_with(CONSOLE)) {
-                "nest"
-            } else {
-                "swarm"
-            };
+            let instance = strip.instance.get();
             let active_tab = strip.active.get();
             for (ti, tab) in tabs.iter().enumerate() {
-                for (pi, pane) in tab.panes.iter().enumerate() {
-                    let id = pane.page_id.get();
-                    if id == 0 {
-                        continue;
-                    }
-                    out.push((
-                        id,
-                        json!({
-                            "page_id": id,
-                            "title": pane.title.borrow().clone(),
-                            "url": pane.url.clone(),
-                            "mode": mode,
-                            "active": ti == active_tab && pi == tab.focused.get(),
-                        }),
-                    ));
+                let id = tab.pane.page_id.get();
+                if id == 0 {
+                    continue;
                 }
+                out.push((
+                    id,
+                    json!({
+                        "page_id": id,
+                        "title": tab.pane.title.borrow().clone(),
+                        "url": tab.pane.url.clone(),
+                        "instance": instance,
+                        "active": ti == active_tab,
+                    }),
+                ));
             }
         }
         out
@@ -3432,10 +3676,12 @@ const EXEC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The request id in the page wrapper and the sender waiting for its `/exec_js_result` reply.
 static EXEC_SEQ: AtomicU64 = AtomicU64::new(1);
-static EXEC_PENDING: OnceLock<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>> =
-    OnceLock::new();
+static EXEC_PENDING: OnceLock<
+    Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>,
+> = OnceLock::new();
 
-fn exec_pending() -> &'static Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>> {
+fn exec_pending() -> &'static Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>
+{
     EXEC_PENDING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -3449,12 +3695,10 @@ fn browser_frame(browser_id: i32) -> Option<Frame> {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for tab in tabs.iter() {
-                for pane in tab.panes.iter() {
-                    if pane.has(browser_id)
-                        && let Some(frame) = pane.browser().and_then(|b| b.main_frame())
-                    {
-                        return Some(frame);
-                    }
+                if tab.pane.has(browser_id)
+                    && let Some(frame) = tab.pane.browser().and_then(|b| b.main_frame())
+                {
+                    return Some(frame);
                 }
             }
         }
@@ -3495,8 +3739,16 @@ pub fn post_resolve_call(browser_id: i32, id: i32, reply: String) {
 fn exec_frame(page_id: Option<u64>) -> Option<Frame> {
     let explicit = page_id;
     let wanted = explicit.or_else(|| {
-        let id = ACTIVE_PAGE.with(|active| active.get());
-        (id != 0).then_some(id)
+        // Default target: the active page of the focused window (or any window if none is focused).
+        STRIPS.with(|strips| {
+            let strips = strips.borrow();
+            let strip = strips
+                .iter()
+                .find(|strip| strip.focused.get())
+                .or_else(|| strips.first());
+            let id = strip.map(|strip| strip.active_page.get()).unwrap_or(0);
+            (id != 0).then_some(id)
+        })
     });
     STRIPS.with(|strips| {
         let strips = strips.borrow();
@@ -3504,12 +3756,10 @@ fn exec_frame(page_id: Option<u64>) -> Option<Frame> {
             for strip in strips.iter() {
                 let tabs = strip.tabs.borrow();
                 for tab in tabs.iter() {
-                    for pane in tab.panes.iter() {
-                        if pane.page_id.get() == id
-                            && let Some(frame) = pane.browser().and_then(|b| b.main_frame())
-                        {
-                            return Some(frame);
-                        }
+                    if tab.pane.page_id.get() == id
+                        && let Some(frame) = tab.pane.browser().and_then(|b| b.main_frame())
+                    {
+                        return Some(frame);
                     }
                 }
             }
@@ -3548,7 +3798,9 @@ pub fn exec_js_script(id: u64, code: &str) -> String {
     script.push_str("  var __value;\n");
     script.push_str("  try { __value = (0, eval)(");
     script.push_str(&quoted);
-    script.push_str("); } catch (e) { __done({ ok: false, error: String((e && e.stack) || e) }); return; }\n");
+    script.push_str(
+        "); } catch (e) { __done({ ok: false, error: String((e && e.stack) || e) }); return; }\n",
+    );
     script.push_str("  Promise.resolve(__value).then(function (value) {\n");
     script.push_str("    var kind = \"json\", json;\n");
     script.push_str("    try {\n");
@@ -3556,7 +3808,9 @@ pub fn exec_js_script(id: u64, code: &str) -> String {
     script.push_str("      if (json === undefined) { kind = \"undefined\"; json = null; }\n");
     script.push_str("    } catch (e) {\n");
     script.push_str("      kind = \"string\";\n");
-    script.push_str("      try { json = String(value); } catch (e2) { json = \"[unserializable]\"; }\n");
+    script.push_str(
+        "      try { json = String(value); } catch (e2) { json = \"[unserializable]\"; }\n",
+    );
     script.push_str("    }\n");
     script.push_str("    __done({ ok: true, kind: kind, value: json });\n");
     script.push_str("  }, function (err) {\n");
@@ -3611,7 +3865,9 @@ pub fn exec_js_on_ui(code: &str, page_id: Option<u64>) -> Value {
         .remove(&id);
     match result {
         Ok(value) => value,
-        Err(_) => json!({ "ok": false, "err": format!("exec_js timed out after {EXEC_TIMEOUT:?}") }),
+        Err(_) => {
+            json!({ "ok": false, "err": format!("exec_js timed out after {EXEC_TIMEOUT:?}") })
+        }
     }
 }
 
@@ -3666,28 +3922,11 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         .iter()
         .enumerate()
         .map(|(index, tab)| {
-            // A tab's colour is its first pane's; a tiled tab subdivides into one band per pane, each in
-            // that pane's own colour, which is the same rule the console's surfaces follow (ADR-0006).
             let colour_of = |id: i32| {
                 COLOURS
                     .with(|c| c.borrow().get(&id).cloned())
                     .unwrap_or_default()
             };
-            let panes: Vec<Value> = tab
-                .panes
-                .iter()
-                .enumerate()
-                .map(|(pane_index, pane)| {
-                    let id = pane.browser().map(|b| b.identifier()).unwrap_or(-1);
-                    json!({
-                        "index": pane_index,
-                        "page_id": pane.page_id.get(),
-                        "title": pane.title.borrow().clone(),
-                        "colour": colour_of(id),
-                        "active": index == active && pane_index == tab.focused.get(),
-                    })
-                })
-                .collect();
             let colour = tab
                 .browser()
                 .map(|b| b.identifier())
@@ -3706,7 +3945,6 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
                 "title": tab.pane().title.borrow().clone(),
                 "colour": colour,
                 "active": index == active,
-                "panes": panes,
                 "sections": sections,
                 "view": view,
             })
@@ -3798,89 +4036,37 @@ pub fn console_view(browser: Option<&Browser>, view: &str) -> String {
         .and_then(|b| b.main_frame());
     if let Some(frame) = frame {
         let literal = serde_json::Value::String(view.to_string()).to_string();
-        let code = format!(
-            "window.__skiff_set_view && window.__skiff_set_view({literal})"
-        );
+        let code = format!("window.__skiff_set_view && window.__skiff_set_view({literal})");
         frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
     }
     json!({ "ok": true, "view": view }).to_string()
 }
 
-/// The window's title line: the page's title, with the app's name in front.
+/// The window's title line: the instance tag (`skiff` for main, `skiff N` for sidecar N) and the
+/// page's title.
 ///
 /// Not decoration. A CEF window arrives on X11 with an empty WM_CLASS, so under niri it has no
 /// `app_id`, and its `pid` is xwayland-satellite rather than this process -- neither field can answer
-/// "is skiff already open". The title is the one handle both sides control, and "skiff -- <page>" is
-/// also what a window list should read like.
-pub fn window_title(page: &str) -> String {
-    if page.trim().is_empty() || page == "untitled" {
+/// "is skiff already open". The title is the one handle both sides control: the instance number is
+/// the window's identity for the compositor, the launcher and the raise seam, and the page title is
+/// what a window list should read like.
+pub fn window_title(page: &str, instance: u32) -> String {
+    let head = if instance == 0 {
         "skiff".to_string()
     } else {
-        format!("skiff — {page}")
+        format!("skiff {instance}")
+    };
+    if page.trim().is_empty() || page == "untitled" {
+        head
+    } else {
+        format!("{head} — {page}")
     }
 }
 
 /// A segment was clicked: show that tab.
-pub fn rail_activate(browser: Option<&Browser>, index: u64, pane: Option<u64>) {
+pub fn rail_activate(browser: Option<&Browser>, index: u64) {
     if let Some(strip) = browser.and_then(strip_of) {
         strip.show(index as usize);
-        if let Some(pane) = pane {
-            strip.focus_pane(pane as usize);
-        }
-    }
-}
-
-/// What the panes are and where they sit, as CEF sees it.
-///
-/// The page can only report its own viewport, and a viewport lags a layout change; this reads the views,
-/// which is what a tiling bug has to be diagnosed against.
-pub fn tile_info(browser: Option<&Browser>) -> String {
-    let Some(strip) = browser.and_then(strip_of) else {
-        return r#"{"ok":false,"err":"no strip"}"#.to_string();
-    };
-    let window = strip.window.borrow().as_ref().map(|w| {
-        let b = w.bounds();
-        json!({ "width": b.width, "height": b.height })
-    });
-    let tabs: Vec<Value> = strip
-        .tabs
-        .borrow()
-        .iter()
-        .enumerate()
-        .map(|(index, tab)| {
-            let panes: Vec<Value> = tab
-                .panes
-                .iter()
-                .map(|pane| {
-                    let view = View::from(&pane.view);
-                    let b = view.bounds();
-                    json!({
-                        "url": pane.url,
-                        "title": pane.title.borrow().clone(),
-                        "x": b.x,
-                        "y": b.y,
-                        "width": b.width,
-                        "height": b.height,
-                        "visible": view.is_visible(),
-                    })
-                })
-                .collect();
-            json!({ "index": index, "focused": tab.focused.get(), "panes": panes })
-        })
-        .collect();
-    json!({ "ok": true, "window": window, "tabs": tabs }).to_string()
-}
-
-/// Open `url` in a new pane of the window's active tab (a hint taken with the tile key).
-pub fn tile_at(browser: Option<&Browser>, url: &str) {
-    match browser.and_then(strip_of) {
-        Some(strip) => {
-            strip.tile(url);
-        }
-        // A page outside any strip is a lone window; it has no tab to split, so this becomes a window.
-        None => {
-            open_window(url);
-        }
     }
 }
 
@@ -3901,7 +4087,7 @@ pub fn page_colour(browser: Option<&Browser>, colour: &str) {
 /// what it was drawn from, hidden ones included, because a hidden tab is one switch away from being the
 /// tab you are looking at and must already be right when it arrives.
 pub fn chrome_changed() {
-    all_panes(CHROME_POKE);
+    all_frames(CHROME_POKE);
 }
 
 /// The console says what its surfaces are, and which one is current: recorded by browser id, then the
@@ -3946,7 +4132,10 @@ mod tests {
     fn key_claim_flags_are_per_browser() {
         set_editable(9001, true);
         set_editable(9002, false);
-        assert!(editable(9001), "the focused console tab reports itself editable");
+        assert!(
+            editable(9001),
+            "the focused console tab reports itself editable"
+        );
         assert!(!editable(9002), "a page in another tab keeps its keys");
         set_editable(9001, false);
         set_session_open(9003, true);
@@ -3961,6 +4150,9 @@ mod tests {
         let page = error_page(url, "ERR_CONNECTION_CLOSED", Errorcode::CONNECTION_CLOSED);
         assert_eq!(error_page_failed_url(&page).as_deref(), Some(url));
         assert_eq!(error_page_failed_url("https://example.com/"), None);
-        assert_eq!(error_page_failed_url("data:text/html;charset=utf-8,%3Chtml%3E"), None);
+        assert_eq!(
+            error_page_failed_url("data:text/html;charset=utf-8,%3Chtml%3E"),
+            None
+        );
     }
 }

@@ -6,18 +6,28 @@ skiff is mudra's successor. mudra drove a browser it did not own: it spawned chr
 
 Nothing about the model changes. A page is a store write first and a window second; pages live in a tag forest (multi-axis, no sessions) and are scored by importance and urgency, so the browser sorts the inflow instead of just showing it.
 
-## Two window modes, coexisting
+## Window instances: main and sidecars
 
-- **swarm** — one window per page, tiled and filed by the window manager. This is what mudra does today and it stays: for reading a flood, a column per page is the point. It asks the WM for workspaces and widths (a *capability*, not a dependency: without a WM it degrades to plain windows).
-- **nest** — one window holding the pages as tabs, like an ordinary browser. For the long tail: checking three things, comparing two pages, keeping one open while scrolling another.
+A window is a **window instance**: one OS window and one strip of tabs. Instance `0` is **main**
+(title `skiff — <page>`); `1..9` are **sidecar N** (title `skiff N — <page>`). When main closes while
+sidecars live, the lowest-numbered sidecar becomes main. There is no window mode and no split inside a
+tab (ADR-0011 supersedes ADR-0003 and withdraws ADR-0009): two or three windows side by side are simply
+separate instances, arranged by the window manager.
 
-A window records no mode: its shape is its tab list, and a window holding the console page is the main window. The destination of a followed link is the key, not a property of the window you were looking at —
+A followed link's destination defaults to the window it was started in; a digit prefix names another
+instance, and `t` / `Alt+o` open a new sidecar:
 
-    s       follow a link here
-    S       ... in a new tab of this window
-    Alt+s   ... in a window of its own
+    s           follow a link here (this window)
+    1s ... 9s   follow it into sidecar N (0s into main); sidecar N is created if absent
+    S           ... in a new tab of this window
+    Alt+Shift+s ... in a background tab of this window
+    t           ... in a new sidecar window
+    Alt+digit   move the current page to that window instance
 
-— and `o` / `O` / `Alt+o` are the omnibar's answer to the same three. Background forms (`Alt+Shift`…) are not bound; the tab verb already takes a `background` flag and no key presses it. The whole key table, and the keys deliberately left free, are in `docs/ADR-0006-strip-and-rail.md`.
+`o` / `O` / `Alt+o` are the omnibar's answer to here / new tab / new sidecar. The index row marker and
+the `p` list show the instance: a square for main, four corners with the number for sidecar N. The whole
+key table, and the keys deliberately left free, are in `docs/ADR-0006-strip-and-rail.md` and
+`docs/KEYS.md`.
 
 ## One process per thing
 
@@ -28,7 +38,7 @@ A window records no mode: its shape is its tab list, and a window holding the co
 
 The console is not a third thing. It is a tab (`skiff://panel/`) among the others, so closing it kills nothing: not the store, not the other windows, not the keys.
 
-**Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With a url it opens a **new tab in the current window** when one exists (the focused window, else the one holding the console, else the first) and makes a window only when there is none; `Alt+s`/`Alt+o` still request a swarm window of their own. With no url it is the browser as you left it: the last session restored into one window when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/tab_open`) down that lease. Clicking a row's title in the index uses the same verb: a held row is focused, and a closed or unheld row opens as a tab in that console's window, never as a new window.
+**Opening a window is a verb, not a second boot.** `skiffd window <url>` asks the browser process that is already running — `/window_open` on `$XDG_RUNTIME_DIR/skiffd-window.sock`, beside the daemon's socket — and starts one only when nothing answers. With a url it opens a **new tab in the current window** when one exists (the focused window, else main, else the first) and makes a window only when there is none; `Alt+o` / `t` / a digit-prefixed hint request a sidecar window of their own. With no url it is the browser as you left it: the last session's window instances restored when this call starts the process, and the index page when a process is already up, because a window full of pages that are already on screen would be a duplicate. The reverse direction is the same protocol with the connection kept: a window registers, and the daemon pushes ordinary verbs (`/focus_page`, `/tab_open`) down that lease. Clicking a row's title in the index uses the same verb: a held row is focused (raising its window), and a closed or unheld row opens as a tab in that console's window, never as a new window.
 
 `skiffd check`, `save`, `md`, `collect`, `export` and `import` never create a window; `export`/`import` are the NDJSON history interchange (`<data>/history.ndjson`, RFC 3339, idempotent max-fold) and have daemon verbs `/export` and `/import`. The CLI verbs `open`, `ui`, `ctx`, `tag` and `adblock` are thin clients of the daemon's unix socket too: `open <url>` asks for `/open`, `ui <view>` routes `/console_view` to the console window, `ctx [name]` reads `/forest` or switches via `/ctx_set`, `tag` edits the forest and `adblock` edits the store's rules. When a browser process is running, `collect`/`md` and background thumbnails are captured inside that process over its control socket (`/osr_capture`, `/osr_batch`) on the same profile, so a saved or exported page sees the session the windows already have; otherwise they use the same profile root as a fresh CEF process. Why the windows live in one process of their own — and why a window per process was built and then given up — is `docs/ADR-0002-one-process.md`; the off-screen half is `docs/ADR-0007-offscreen-collect.md`.
 
@@ -37,14 +47,15 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `PLAN.md` — the ledger: what is done, what is open, what "done" means for each item.
 - `docs/ADR-0001-own-the-renderer.md` — CEF in-process, and what it costs.
 - `docs/ADR-0002-one-process.md` — the daemon owns the store, one browser process owns the windows, a window is a verb.
-- `docs/ADR-0003-window-modes.md` — swarm / nest, and the hint destinations.
+- `docs/ADR-0003-window-modes.md` — superseded by ADR-0011: swarm / nest, and the hint destinations.
 - `docs/ADR-0004-surfaces.md` — what one process does and does not remove: CEF IPC for the console, one handler table over a socket and optional loopback HTTP, and the two hook carriers (stdio decides, HTTP notifies, the store carries standing policy).
 - `docs/ADR-0005-omnibar-keys.md` — why the omnibar is `o`, and where its second pair of names (`q`/`Q`) sits.
 - `docs/ADR-0006-strip-and-rail.md` — the window as a strip of tabs, the strip as a rail, and the key table.
 - `docs/ADR-0007-offscreen-collect.md` — rendering a page with no window, and what a thumbnail costs.
 - `docs/ADR-0008-markdown-export.md` — the page as markdown.
-- `docs/ADR-0009-tiling-blocked.md` — a tab split into panes, and the geometry CEF will not give us.
+- `docs/ADR-0009-tiling-blocked.md` — withdrawn by ADR-0011: a tab split into panes, and the geometry CEF will not give us.
 - `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
+- `docs/ADR-0011-window-instances.md` — main and sidecar window instances, digit-prefixed hints, page moves, and the one remaining WM seam (raise).
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 - `docs/SCHEMA.md` — the okm/fjall store layout (namespaces, indexes, state slots, history ranking), adapted from mudra's schema contract.
 - `docs/KEYS.md` — the keymap and config reference: destinations, default keys, key sequences, the omnibar, config layers and groups.
@@ -57,6 +68,6 @@ Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime
 
 ## Status
 
-Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; the key table is mudra's whole set under test; a window restores the last session.
+Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; a window instance is main or sidecar N, with page moves, digit-prefixed hints and per-window session restore; the key table is mudra's whole set under test.
 
-Not there yet: a tab split into panes (the geometry is blocked, ADR-0009, so `t` is unbound rather than opening pages nobody can see); the background forms of the hint destinations; the reverse of the nest→swarm move (a swarm window's page has no verb that pulls it back into a tab); and the window-manager half of swarm mode, where `wm.rs` can identify niri and place a column but nothing in the window path asks it yet. Data is copied from mudra, not migrated.
+Not there yet: the background forms of the omnibar destinations; the launcher's focus lookup against the instance-title identity; and real-window verification of the sidecar flows (window raise via `Desktop`, per-window state push) — the protocol and unit tests pass, but the CEF window path is checked by reading, not by hand. Data is copied from mudra, not migrated.

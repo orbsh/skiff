@@ -37,11 +37,7 @@ impl Daemon {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("spawn skiffd run");
-        let daemon = Self {
-            child,
-            dir,
-            socket,
-        };
+        let daemon = Self { child, dir, socket };
         // The socket appears when the listener is bound; connecting is the only readiness signal that
         // cannot lie (a bound socket already accepts a connect).
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -87,11 +83,14 @@ struct Window {
 impl Window {
     fn register(daemon: &Daemon, pid: u32) -> Self {
         let mut stream = skiff_ipc::Stream::connect(&daemon.socket).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .ok();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).ok();
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-        writeln!(stream, "{}", json!({"verb": "/window_register", "pid": pid})).expect("write");
+        writeln!(
+            stream,
+            "{}",
+            json!({"verb": "/window_register", "pid": pid})
+        )
+        .expect("write");
         let answer = read(&mut reader);
         assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
         let id = answer
@@ -99,11 +98,7 @@ impl Window {
             .and_then(Value::as_str)
             .expect("a window id")
             .to_string();
-        Self {
-            stream,
-            reader,
-            id,
-        }
+        Self { stream, reader, id }
     }
 
     fn send(&mut self, request: Value) {
@@ -118,19 +113,28 @@ impl Window {
             .map(|(page_id, target)| json!({"page_id": page_id, "target_id": target}))
             .collect();
         self.send(json!({"verb": "/window_pages", "console": console, "pages": rows}));
-        let answer = read(&mut self.reader);
-        assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+        // The daemon pushes `/windows_changed` to console windows before answering the report; read
+        // past that push to the reply.
+        loop {
+            let answer = read(&mut self.reader);
+            if answer.get("verb") == Some(&json!("/windows_changed")) {
+                continue;
+            }
+            assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+            return;
+        }
     }
 
     /// The next frame the daemon pushed to this window, skipping the delta frames every write
-    /// broadcasts to a console window and transient `/message` notices. Tests that are about the
-    /// click frames (`/focus_page`, `/tab_open`) ask for *that* frame; those streams have their own
-    /// tests.
+    /// broadcasts to a console window, inventory pushes and transient `/message` notices. Tests that
+    /// are about the click frames (`/focus_page`, `/tab_open`) ask for *that* frame; those streams
+    /// have their own tests.
     fn frame(&mut self) -> Value {
         loop {
             let frame = read(&mut self.reader);
             if frame.get("verb") != Some(&json!("/delta"))
                 && frame.get("verb") != Some(&json!("/message"))
+                && frame.get("verb") != Some(&json!("/windows_changed"))
             {
                 return frame;
             }
@@ -184,10 +188,7 @@ fn a_window_registers_reports_and_leaves() {
     let listed = daemon.call(json!({"verb": "/windows"}));
     assert_eq!(listed["windows"][0]["console"], json!(true), "{listed}");
     assert_eq!(listed["windows"][0]["pages"][0]["page_id"], json!(page));
-    assert_eq!(
-        listed["windows"][0]["pages"][0]["target_id"],
-        json!("w7")
-    );
+    assert_eq!(listed["windows"][0]["pages"][0]["target_id"], json!("w7"));
 
     // The registration is the connection: when it ends, the window is gone from the inventory.
     drop(window);
@@ -277,7 +278,8 @@ fn a_setting_write_pushes_the_new_config_to_every_window() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 11);
 
-    let answer = daemon.call(json!({ "verb": "/setting_set", "key": "hintOpacity", "value": "0.63" }));
+    let answer =
+        daemon.call(json!({ "verb": "/setting_set", "key": "hintOpacity", "value": "0.63" }));
     assert_eq!(answer["ok"], json!(true), "{answer}");
 
     // Every window — console or a plain page — is told the new config; nobody polls for it.
@@ -304,7 +306,8 @@ fn an_adblock_write_pushes_the_effective_rules_to_every_window() {
     assert!(rules.contains(&"||ads.example^"), "{frame}");
 
     // A disabled rule stays out of the effective list.
-    let answer = daemon.call(json!({ "verb": "/adblock_set", "filter": "||ads.example^", "enabled": 0 }));
+    let answer =
+        daemon.call(json!({ "verb": "/adblock_set", "filter": "||ads.example^", "enabled": 0 }));
     assert_eq!(answer["ok"], json!(true), "{answer}");
     let frame = window.raw_frame();
     assert_eq!(frame["verb"], json!("/adblock_changed"), "{frame}");
@@ -335,7 +338,12 @@ fn a_brief_files_itself_and_the_links_it_mentions() {
     assert_eq!(answer["reused"], json!(0), "{answer}");
     let path = std::path::PathBuf::from(answer["path"].as_str().expect("path"));
     assert!(path.exists(), "{}", path.display());
-    assert!(answer["url"].as_str().unwrap_or_default().starts_with("file://"));
+    assert!(
+        answer["url"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("file://")
+    );
 
     // The row and its child links are in the store.
     let listed = daemon.call(json!({ "verb": "/page_get", "page_id": page }));
@@ -364,15 +372,18 @@ fn a_brief_files_itself_and_the_links_it_mentions() {
 #[test]
 fn set_rank_accepts_the_negative_axis_and_page_rows_carry_it() {
     let daemon = Daemon::start();
-    let opened = daemon.call(json!({"verb": "/page_open", "target_id": "w9", "url": "https://rank.example/"}));
+    let opened = daemon
+        .call(json!({"verb": "/page_open", "target_id": "w9", "url": "https://rank.example/"}));
     assert_eq!(opened["ok"], json!(true), "{opened}");
     let page = opened["page_id"].as_u64().expect("page id");
-    let set = daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "aversion", "value": 4}));
+    let set =
+        daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "aversion", "value": 4}));
     assert_eq!(set["ok"], json!(true), "{set}");
     assert_eq!(set["value"], json!(4), "{set}");
     let got = daemon.call(json!({"verb": "/page_get", "page_id": page}));
     assert_eq!(got["page"]["aversion"], json!(4), "{got}");
-    let bad = daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "whine", "value": 1}));
+    let bad =
+        daemon.call(json!({"verb": "/set_rank", "page_id": page, "axis": "whine", "value": 1}));
     assert_eq!(bad["ok"], json!(false), "{bad}");
     assert!(
         bad["err"].as_str().unwrap_or_default().contains("aversion"),
@@ -404,7 +415,10 @@ fn without_a_window_both_verbs_say_so() {
     let focus = daemon.call(json!({"verb": "/focus_page", "page_id": page}));
     assert_eq!(focus.get("ok"), Some(&json!(false)), "{focus}");
     assert!(
-        focus["err"].as_str().unwrap_or_default().contains("no window"),
+        focus["err"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no window"),
         "{focus}"
     );
 
@@ -422,7 +436,10 @@ fn without_a_window_both_verbs_say_so() {
     let missing = daemon.call(json!({"verb": "/reopen", "page_id": 999}));
     assert_eq!(missing.get("ok"), Some(&json!(false)), "{missing}");
     assert!(
-        missing["err"].as_str().unwrap_or_default().contains("no page"),
+        missing["err"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no page"),
         "{missing}"
     );
 }

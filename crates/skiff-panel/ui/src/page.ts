@@ -54,8 +54,9 @@ export function mount(scope: Scope): View {
   let limit = PAGE_BATCH;
   let activeId: number | null = activePage[0]();
   let prevActiveId: number | null = activeId;
-  let swarmPages = new Set<number>();
-  let windowTimer = 0;
+  // Which window instance each live page is showing in: 0 = main, N = sidecar N. Pushed by the
+  // daemon on every window report; a page without an entry is not in any window.
+  let pageInstances = new Map<number, number>();
   let thumbnails = false;
   let chipLeaf = true;
   let rowLeaf = true;
@@ -264,24 +265,26 @@ export function mount(scope: Scope): View {
       }
     } catch (e) { console.warn(e); }
   };
+  const applyWindows = (rows: any[]) => {
+    const next = new Map<number, number>();
+    for (const w of rows || []) {
+      const instance = Number(w?.instance) || 0;
+      for (const held of w?.pages || []) {
+        if (held?.page_id) next.set(Number(held.page_id), instance);
+      }
+    }
+    const changed =
+      next.size !== pageInstances.size ||
+      [...next].some(([id, instance]) => pageInstances.get(id) !== instance);
+    if (changed) { pageInstances = next; renderTree(); }
+  };
   const loadWindows = async () => {
     try {
       const r = await scope.request("/windows", {});
-      const next = new Set<number>();
-      for (const w of r?.windows || []) {
-        if (w.console) continue;
-        for (const held of w.pages || []) {
-          if (held.page_id) next.add(Number(held.page_id));
-        }
-      }
-      const changed = next.size !== swarmPages.size || [...next].some((id) => !swarmPages.has(id));
-      if (changed) { swarmPages = next; renderTree(); }
-    } catch { /* no window layer: keep the main-window square */ }
+      applyWindows(r?.windows || []);
+    } catch { /* no window layer: the index still draws the main square */ }
   };
-  const scheduleWindows = () => {
-    if (windowTimer) clearTimeout(windowTimer);
-    windowTimer = window.setTimeout(() => { windowTimer = 0; void loadWindows(); }, 200);
-  };
+  (window as any).__skiff_windows = (payload: any) => applyWindows(payload?.windows || []);
   const patchPages = (rows: Page[], gone: number[]) => {
     const filtered = !!qrun;
     for (const row of rows || []) {
@@ -523,15 +526,17 @@ export function mount(scope: Scope): View {
       },
     }, readGlyph(p));
     row1.appendChild(rd);
-    // state slot: every live row wears the hollow square (four corners when the page lives in a
-    // swarm window); pressing it closes the page and the now-closed row wears X to delete it.
+    // state slot: every live row wears the main square, or four corners with the sidecar number when
+    // the page lives in a sidecar window; pressing it closes the page and the now-closed row wears X
+    // to delete it.
     const statePath = p.closed ? "/delete" : "/close";
-    const swarm = swarmPages.has(p.id);
+    const instance = !p.closed ? pageInstances.get(p.id) : undefined;
+    const sidecar = instance != null && instance > 0;
     const stateHint = p.pinned ? "pinned — unpin to delete"
       : p.closed ? "Delete from the list"
-      : swarm ? "Close swarm window" : "Close window";
+      : sidecar ? `Close sidecar ${instance} window` : "Close window";
     const stateBtn = el("button", {
-      class: "act" + (p.closed ? "" : " live") + (!p.closed && swarm ? " swarm" : ""),
+      class: "act" + (p.closed ? "" : " live") + (sidecar ? " sidecar" : ""),
       title: stateHint, disabled: !!p.pinned,
       onClick: (e: MouseEvent) => { e.stopPropagation(); void scope.verb(statePath, { page_id: p.id }).catch(console.warn); },
     });
@@ -539,9 +544,10 @@ export function mount(scope: Scope): View {
       stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round" }, [
         svg("path", { d: "M7 7l10 10M17 7L7 17" }),
       ]));
-    } else if (swarm) {
+    } else if (sidecar) {
       stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "square" }, [
         svg("path", { d: "M5.5 9.5V5.5h4M14.5 5.5h4v4M18.5 14.5v4h-4M9.5 18.5h-4v-4" }),
+        svg("text", { x: "12", y: "15.2", "text-anchor": "middle", "font-size": "9", fill: "currentColor", stroke: "none", "font-family": "ui-monospace,monospace" }, String(instance)),
       ]));
     } else {
       stateBtn.appendChild(svgIcon("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round" }, [
@@ -762,9 +768,9 @@ export function mount(scope: Scope): View {
       }
     }
     updateHeader(); renderTree();
-    scheduleWindows();
   });
-  scope.onResync(() => scheduleWindows());
+  scope.onResync(() => { void loadWindows(); });
+  void loadWindows();
 
   const applyCfg = (cfg: Record<string, any>) => {
     if (cfg.thumbnails != null) thumbnails = !!cfg.thumbnails;
@@ -810,7 +816,6 @@ export function mount(scope: Scope): View {
     destroy() {
       hideLog(); hideShot(); hideCtxMenu();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
-      if (windowTimer) clearTimeout(windowTimer);
       if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
       if (returnTimer) clearTimeout(returnTimer);
       document.removeEventListener("contextmenu", onContextMenu);

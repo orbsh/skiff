@@ -44,6 +44,8 @@ pub struct WindowInfo {
     /// The window holds a console tab (`skiff://panel/`). It is the process the click came from, which
     /// is why it is the one asked to open a page nobody holds.
     pub console: bool,
+    /// The window's instance number: `0` = main, `N` = sidecar N.
+    pub instance: u32,
     pub pages: Vec<Held>,
 }
 
@@ -100,16 +102,25 @@ impl Inventory {
                 id: id.clone(),
                 pid,
                 console: false,
+                instance: 0,
                 pages: Vec::new(),
             },
             sink,
         });
+        drop(inner);
+        self.notify_inventory();
         id
     }
 
     /// Replace one window's claim set. `false` means the window is not registered (it said goodbye, or
     /// its connection ended) — a report from a window nobody is listening to is dropped, not resurrected.
-    pub fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool) -> bool {
+    pub fn update(
+        &self,
+        id: &str,
+        pages: Vec<(u64, String)>,
+        console: bool,
+        instance: u32,
+    ) -> bool {
         let mut inner = self.lock();
         inner.clock += 1;
         let claimed = inner.clock;
@@ -117,6 +128,7 @@ impl Inventory {
             return false;
         };
         entry.info.console = console;
+        entry.info.instance = instance;
         entry.info.pages = pages
             .into_iter()
             .filter(|(page_id, _)| *page_id != 0)
@@ -126,6 +138,8 @@ impl Inventory {
                 claimed,
             })
             .collect();
+        drop(inner);
+        self.notify_inventory();
         true
     }
 
@@ -135,7 +149,39 @@ impl Inventory {
         let mut inner = self.lock();
         let before = inner.windows.len();
         inner.windows.retain(|w| w.info.id != id);
-        inner.windows.len() != before
+        let changed = inner.windows.len() != before;
+        drop(inner);
+        if changed {
+            self.notify_inventory();
+        }
+        changed
+    }
+
+    /// Push the inventory to every console window: the index rows and the `p` list draw their
+    /// main-square / numbered-sidecar markers from it without polling.
+    fn notify_inventory(&self) {
+        let request =
+            json!({ "verb": "/windows_changed", "windows": self.inventory_rows() }).to_string();
+        self.broadcast_console(&request);
+    }
+
+    fn inventory_rows(&self) -> Vec<Value> {
+        self.lock()
+            .windows
+            .iter()
+            .map(|w| {
+                json!({
+                    "id": w.info.id,
+                    "pid": w.info.pid,
+                    "console": w.info.console,
+                    "instance": w.info.instance,
+                    "pages": w.info.pages.iter().map(|h| json!({
+                        "page_id": h.page_id,
+                        "target_id": h.target_id,
+                    })).collect::<Vec<Value>>(),
+                })
+            })
+            .collect()
     }
 
     /// The registered windows, in registration order.
@@ -201,22 +247,7 @@ impl Inventory {
 
     /// The inventory as an answer body (`/windows`).
     pub fn to_json(&self) -> Value {
-        let rows: Vec<Value> = self
-            .windows()
-            .into_iter()
-            .map(|w| {
-                json!({
-                    "id": w.id,
-                    "pid": w.pid,
-                    "console": w.console,
-                    "pages": w.pages.iter().map(|h| json!({
-                        "page_id": h.page_id,
-                        "target_id": h.target_id,
-                    })).collect::<Vec<Value>>(),
-                })
-            })
-            .collect();
-        json!({ "windows": rows })
+        json!({ "windows": self.inventory_rows() })
     }
 
     /// A poisoned lock is a panic in another thread, not a wrong answer here: the inventory is a plain
@@ -287,8 +318,8 @@ impl skiff_window::Registry for Inventory {
         Inventory::register(self, pid, sink)
     }
 
-    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool) -> bool {
-        Inventory::update(self, id, pages, console)
+    fn update(&self, id: &str, pages: Vec<(u64, String)>, console: bool, instance: u32) -> bool {
+        Inventory::update(self, id, pages, console, instance)
     }
 
     fn unregister(&self, id: &str) -> bool {
@@ -313,6 +344,7 @@ mod tests {
             id: id.to_string(),
             pid: 1,
             console,
+            instance: 0,
             pages,
         }
     }
@@ -398,7 +430,7 @@ mod tests {
     #[test]
     fn a_report_from_an_unregistered_window_changes_nothing() {
         let inventory = Inventory::new();
-        assert!(!inventory.update("w9", vec![(4, "w1".into())], false));
+        assert!(!inventory.update("w9", vec![(4, "w1".into())], false, 0));
         assert!(inventory.windows().is_empty());
     }
 }

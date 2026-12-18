@@ -160,11 +160,10 @@
 
   // ---- the panel ----
 
-  /** The window-mode marker: a hollow square for a nest window, its four corners for a swarm window
-   * (the same distinction the index's active-row mark draws). Laid out in a 2ch slot so the
-   * monospace columns stay aligned. */
+  /** The window-instance marker: a hollow square for main (`0`), four corners with the number inside
+   * for sidecar N (`1`..`9`). Laid out in a 2ch slot so the monospace columns stay aligned. */
   const SVG_NS = 'http://www.w3.org/2000/svg'
-  function modeMarker(mode) {
+  function instanceMarker(instance) {
     const slot = document.createElement('span')
     slot.style.cssText = 'display:inline-block;width:2ch;vertical-align:-1px'
     const svg = document.createElementNS(SVG_NS, 'svg')
@@ -174,16 +173,26 @@
     svg.setAttribute('stroke', 'currentColor')
     svg.style.cssText = 'width:10px;height:10px;display:inline-block;vertical-align:middle'
     const path = document.createElementNS(SVG_NS, 'path')
-    if (mode === 'swarm') {
+    if (instance > 0) {
       svg.setAttribute('stroke-width', '1.4')
       svg.setAttribute('stroke-linecap', 'square')
       path.setAttribute('d', 'M5.5 9.5V5.5h4M14.5 5.5h4v4M18.5 14.5v4h-4M9.5 18.5h-4v-4')
+      svg.appendChild(path)
+      const text = document.createElementNS(SVG_NS, 'text')
+      text.setAttribute('x', '12')
+      text.setAttribute('y', '15.2')
+      text.setAttribute('text-anchor', 'middle')
+      text.setAttribute('font-size', '9')
+      text.setAttribute('fill', 'currentColor')
+      text.setAttribute('stroke', 'none')
+      text.textContent = String(instance)
+      svg.appendChild(text)
     } else {
       svg.setAttribute('stroke-width', '1.2')
       svg.setAttribute('stroke-linejoin', 'round')
       path.setAttribute('d', 'M5.5 5.5h13v13h-13z')
+      svg.appendChild(path)
     }
-    svg.appendChild(path)
     slot.appendChild(svg)
     return slot
   }
@@ -209,14 +218,14 @@
     list.textContent = ''
     // Two columns when any row carries a description: the name pads to the widest one (monospace), so
     // a url never blurs into its title.
-    const markerLen = (it) => (it.mark ? 2 : 0)
+    const markerLen = (it) => (it.mark != null ? 2 : 0)
     const width = items.some((it) => it.desc) ? Math.max(...items.map((it) => (it.label || '').length + markerLen(it))) : 0
     items.forEach((item, i) => {
       const row = document.createElement('div')
       const name = document.createElement('span')
       const pad = width ? ' '.repeat(2 + Math.max(0, width - (item.label || '').length - markerLen(item))) : ' '
       name.textContent = i === open.sel ? '» ' : '  '
-      if (item.mark) name.appendChild(modeMarker(item.mark))
+      if (item.mark != null) name.appendChild(instanceMarker(Number(item.mark) || 0))
       name.appendChild(document.createTextNode((item.label || '') + pad))
       row.appendChild(name)
       if (width) {
@@ -238,12 +247,11 @@
   // console's surfaces in the order the console published them (fixed, never ranked).
 
   function addressPlaceholder(which, ctx) {
+    const sidecar = ctx && (ctx.destination === 'sidecar' || ctx.destination === 'window')
     if (which === 'new') {
-      return ctx && ctx.destination === 'window'
-        ? 'address or search (new window)'
-        : 'address or search (new tab)'
+      return sidecar ? 'address or search (new sidecar)' : 'address or search (new tab)'
     }
-    if (ctx && ctx.destination === 'window') return 'address or search (new window)'
+    if (sidecar) return 'address or search (new sidecar)'
     if (ctx && ctx.destination === 'tab') return 'address or search (new tab)'
     return 'address or search (here)'
   }
@@ -292,7 +300,7 @@
     delay: DEBOUNCE_MS,
     run: (arg, item, ctx) => {
       const destination = ctx && ctx.destination ? ctx.destination : 'here'
-      openAddress(arg, item, destination === 'window' ? 'window' : destination)
+      openAddress(arg, item, destination === 'window' ? 'sidecar' : destination)
     },
   })
 
@@ -304,7 +312,8 @@
     complete: (arg) => addressComplete(arg),
     delay: DEBOUNCE_MS,
     run: (arg, item, ctx) => {
-      const destination = ctx && ctx.destination === 'window' ? 'window' : 'tab'
+      const destination =
+        ctx && (ctx.destination === 'window' || ctx.destination === 'sidecar') ? 'sidecar' : 'tab'
       openAddress(arg, item, destination)
     },
   })
@@ -366,8 +375,8 @@
   })
 
   // Open pages across every window, most recently viewed first (MRU), as `/active_pages` returns
-  // them. The marker on each row is the window mode: square for a nest window, four corners for a
-  // swarm window (same as the index's active mark).
+  // them. The marker on each row is the window instance: square for main, numbered corners for
+  // sidecar N (same as the index's marker).
   let activePagesCache = null
 
   function activePagesRows(arg) {
@@ -381,7 +390,7 @@
         value: String(p.page_id),
         page_id: p.page_id,
         kind: 'page',
-        mark: p.mode === 'swarm' ? 'swarm' : 'nest',
+        mark: Number.isFinite(Number(p.instance)) ? Number(p.instance) : 0,
       }))
   }
 
@@ -431,7 +440,11 @@
       const desc = typeof def.desc === 'string' ? def.desc : name
       const placeholder = typeof def.placeholder === 'string' ? def.placeholder : desc
       const destination =
-        def.destination === 'tab' || def.destination === 'window' ? def.destination : 'here'
+        def.destination === 'tab'
+          ? 'tab'
+          : def.destination === 'sidecar' || def.destination === 'window'
+            ? 'sidecar'
+            : 'here'
       const resolve = (arg) =>
         template.includes('{q}')
           ? template.replaceAll('{q}', encodeURIComponent(String(arg || '').trim()))
@@ -482,14 +495,13 @@
     else run()
   }
 
-  /** Where the pick goes. `here` is this page; the browser process owns the other two destinations. */
+  /** Where the pick goes. `here` is this page; the browser process owns the other destinations
+   * (`tab` = this window's new tab, `sidecar` = a new sidecar window). */
   function go(url, mode) {
     // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
     if ((mode === 'here' || !mode) && location.protocol === 'skiff:') mode = 'tab'
-    if (mode === 'tab' || mode === 'window' || mode === 'tile') {
-      const verb = mode === 'tab' ? '/tab_open' : mode === 'tile' ? '/tile_open' : '/window_open'
-      return tell(verb, { url })
-    }
+    if (mode === 'tab') return tell('/tab_open', { url })
+    if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url })
     location.assign(url)
   }
 
@@ -547,7 +559,8 @@
     const invocations = {
       open: { destination: 'here', prefill: 'open ' },
       tab: { destination: 'tab', prefill: 'new ' },
-      window: { destination: 'window', prefill: 'new ' },
+      sidecar: { destination: 'sidecar', prefill: 'new ' },
+      window: { destination: 'sidecar', prefill: 'new ' },
       command: { destination: 'here', prefill: '' },
       console: { destination: 'here', prefill: 'console ' },
       pages: { destination: 'here', prefill: 'pages ' },
