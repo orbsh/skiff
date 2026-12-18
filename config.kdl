@@ -108,6 +108,7 @@ default {
         fg "auto"                        // "auto" = black/white, picked from bg's luminance
         bg "oklch(0.277 0 0)"            // gruvbox dark gray — dark tint + blur is what reads as glass; its alpha is `opacity`
         prefixBg "oklch(0.38 0.12 250)"  // background of the typed window-instance digit chip in the status bar
+        prefixTimeout 3500               // ms a typed window-instance digit waits for its hint key (3–5s keeps it readable)
         borderColor "oklch(0.277 0 0 / 0.45)" // the ring that gives a translucent label an edge; same hue, more alpha
         borderWidth 1                    // ring thickness px; 0 = no ring at all
         blur 12                          // frost radius px for the labels (the bar has its own `bar { blur }`)

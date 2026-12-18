@@ -45,7 +45,8 @@ forms bound yet.
 
 A digit prefix names a window instance: bare `s` stays in the window it was pressed in; `0s` targets
 main, `1s`–`9s` target sidecar N. While the digit waits, the status bar shows it to the left of the
-page progress (background from `hintPrefixBg`), clearing when the digit is consumed or cancelled.
+page progress (background from `hintPrefixBg`), clearing when the digit is consumed or cancelled;
+the wait is `hintPrefixTimeout` (default 3500 ms).
 If the target is the current window the hint behaves as here; if it is another window the page opens
 as a new tab there, raising that window, and sidecar N is created when it does not exist. A row in the index is moved to the named instance when it is already live in
 another one (same instance: only focused). `Alt+digit` directly moves the current page to that

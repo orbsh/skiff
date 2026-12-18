@@ -524,6 +524,7 @@ const LINE_LAYOUT: Record<string, string[][]> = {
     ["statusBlur", "statusActions"],
   ],
   hint: [
+    ["hintPrefixBg", "hintPrefixTimeout"],
     ["hintFg", "hintBg"],
     ["hintBorderColor", "hintBorderWidth"],
     ["hintBlur", "hintFontSize"],

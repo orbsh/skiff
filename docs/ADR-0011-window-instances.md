@@ -50,8 +50,9 @@ A hint's destination defaults to **the window it was started in**, not to main:
 | `o` / `O` / `Alt+o` | omnibar here / new tab here / new sidecar window |
 
 When a digit names an instance, the status bar shows the typed digit to the left of the page
-progress (background from `hintPrefixBg`) until the prefix is consumed or cancelled. The
-destination is **explicit**:
+progress (background from `hintPrefixBg`) until the prefix is consumed or cancelled, waiting
+`hintPrefixTimeout` milliseconds (default 3500, configurable 500–10000). The destination is
+**explicit**:
 
 
 - target = current window → the hint behaves as in-place (`here`), as if no digit were typed;

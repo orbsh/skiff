@@ -64,6 +64,7 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
             ("fg", "hintFg"),
             ("bg", "hintBg"),
             ("prefixBg", "hintPrefixBg"),
+            ("prefixTimeout", "hintPrefixTimeout"),
             ("borderColor", "hintBorderColor"),
             ("borderWidth", "hintBorderWidth"),
             ("blur", "hintBlur"),
@@ -183,6 +184,7 @@ const INT_KEYS: &[&str] = &[
     "statusBlur",
     "hintBlur",
     "hintFontSize",
+    "hintPrefixTimeout",
     "scrollStepLines",
     "pageOverlapPercent",
     "cmdScrollbar",
@@ -288,6 +290,7 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("hintOpacity", 0.0, 1.0, 0.01),
     ("hintBlur", 0.0, 40.0, 1.0),
     ("hintBorderWidth", 0.0, 8.0, 0.5),
+    ("hintPrefixTimeout", 500.0, 10000.0, 100.0),
     ("cmdOpacity", 0.0, 1.0, 0.01),
     ("cmdScrollbar", 0.0, 16.0, 1.0),
     ("findOpacity", 0.0, 1.0, 0.01),
@@ -415,6 +418,7 @@ const LABELS: &[(&str, &str)] = &[
     ("hintFg", "Label text colour"),
     ("hintBg", "Label background"),
     ("hintPrefixBg", "Typed digit background"),
+    ("hintPrefixTimeout", "Digit prefix timeout"),
     ("hintBorderColor", "Border colour"),
     ("hintBorderWidth", "Border width"),
     ("hintBlur", "Label blur"),
@@ -544,6 +548,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "hintPrefixBg",
         "Background colour of the typed window-instance digit chip shown in the status bar while the digit waits for its hint key.",
+    ),
+    (
+        "hintPrefixTimeout",
+        "How long in milliseconds a typed window-instance digit waits for its hint key before it is dropped.",
     ),
     (
         "hintBorderColor",
@@ -1654,6 +1662,7 @@ scroll { stepLines 4 }
         assert_eq!(cfg["hintOpacity"], json!(0.42));
         assert_eq!(cfg["hintFontSize"], json!(14));
         assert_eq!(cfg["hintPrefixBg"], json!("oklch(0.38 0.12 250)"));
+        assert_eq!(cfg["hintPrefixTimeout"], json!(3500));
         assert_eq!(cfg["seqTimeout"], json!(1200));
         assert_eq!(cfg["thumbnails"], json!(true));
         assert_eq!(cfg["thumbWidth"], json!(420));

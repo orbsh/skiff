@@ -69,6 +69,15 @@ static SESSION_ACK: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex:
 /// strip fields so the read stays local.
 static RAIL_GEOMETRY: Mutex<Option<serde_json::Map<String, Value>>> = Mutex::new(None);
 
+/// How long a typed window-instance digit waits for its hint key (`hintPrefixTimeout` in config,
+/// default 3500 ms). The status bar has its own copy for painting; the browser must apply the same
+/// deadline so a long-looking chip never outlives the prefix it advertises.
+static PREFIX_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3500);
+
+fn prefix_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(PREFIX_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The focused element takes text (`/editable`, reported by `editable.js`): the page keeps the keys, so
 /// `d` types instead of scrolling. Kept per browser for the same reason as `SESSION_OPEN`: a focused
 /// console filter or an input left behind in a hidden tab is not this page's focus.
@@ -1117,7 +1126,7 @@ wrap_keyboard_handler! {
             if !claimed && !typing && !alt {
                 let pending = DIGIT_PREFIX.with(|slot| slot.take());
                 if let Some((target, at)) = pending {
-                    if at.elapsed() <= SEQUENCE_WAIT && key == b's' {
+                    if at.elapsed() <= prefix_wait() && key == b's' {
                         show_prefix(&mut browser, "");
                         return i32::from(session_target(browser, target, true));
                     }
@@ -1346,11 +1355,25 @@ fn cache_rail_geometry(config: &Value) {
     }
 }
 
+/// Cache the digit-prefix deadline with the rest of the config this process reads locally.
+fn cache_prefix_timeout(config: &Value) {
+    let ms = config
+        .get("hintPrefixTimeout")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+        })
+        .unwrap_or(3500)
+        .clamp(200, 60_000);
+    PREFIX_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Install config `keybindings` overrides. Called before the message loop starts (from `/config`)
 /// and on every `/config_changed` push. An overridden action answers only its override keys; every
 /// other action keeps the defaults from `skiff-keys`.
 pub fn set_keybindings(config: &Value) {
     cache_rail_geometry(config);
+    cache_prefix_timeout(config);
     let overrides = config
         .get("keybindings")
         .and_then(Value::as_object)

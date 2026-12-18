@@ -427,6 +427,7 @@ const LINE_LAYOUT = {
         ["statusBlur", "statusActions"],
     ],
     hint: [
+        ["hintPrefixBg", "hintPrefixTimeout"],
         ["hintFg", "hintBg"],
         ["hintBorderColor", "hintBorderWidth"],
         ["hintBlur", "hintFontSize"],

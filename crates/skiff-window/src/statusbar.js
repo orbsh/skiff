@@ -31,6 +31,7 @@
     findFg: 'oklch(0.344 0.007 48.5)',
     findOpacity: 0.62,
     hintPrefixBg: 'oklch(0.38 0.12 250)',
+    hintPrefixTimeout: 3500,
     consoleRowTagPath: false,
   }
 
@@ -390,7 +391,6 @@
       node.style.display = prefix ? '' : 'none'
     }
   }
-  const PREFIX_WAIT = 1200
   function setPrefix(text) {
     prefix = String(text == null ? '' : text)
     if (prefixT) {
@@ -398,12 +398,13 @@
       prefixT = 0
     }
     if (prefix) {
+      const wait = Number(cfg.hintPrefixTimeout) || 3500
       prefixT = setTimeout(() => {
         prefixT = 0
         prefix = ''
         paintPrefix()
         paintConsole()
-      }, PREFIX_WAIT)
+      }, wait)
     }
     paintPrefix()
     paintConsole()
