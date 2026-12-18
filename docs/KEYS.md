@@ -165,7 +165,7 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   (`chars` is the assignment pool in order; `textUpper` draws capitals).
 - `console { bg fg panel chip line muted }` — the console's palette.
 - `scroll { stepLines overlapPercent markColor }` — scroll keys and the page-break marker.
-- `command { bg fg opacity scrollbar }` — the omnibar's panel colours and candidate scrollbar width.
+- `command { bg fg opacity scrollbar }` — the shared command-panel palette (bg is the hue, default gruvbox light yellow `oklch(0.956 0.055 96.2)`; fg the text colour; opacity the alpha); used by the omnibar and the page's find bar (`/`), plus the candidate scrollbar width. Change `command.bg`/`command.fg`/`command.opacity` in `default { }` (or the console's settings) to re-tint both; the console's own palette is the separate `console { bg fg panel chip line muted }` group.
 - `progress { height colors }` — the page-load bar; one flat colour at a time, walking the stops.
 - `sequence { timeout }` — milliseconds a sequence opener waits for its second key.
 - `title { thumbnails thumbWidth thumbQuality indent rowTagPath }` — hover preview and the page

@@ -13,13 +13,16 @@
   const CSS = `
 .skiff-find { position: fixed; top: 8px; right: 8px; z-index: 2147483647;
   display: flex; align-items: center; gap: 4px; padding: 4px 6px;
-  border-radius: 6px; background: oklch(0.2 0 0 / 0.92); color: #e6eef7;
+  border-radius: 6px; background: var(--skiff-cmd-bg, oklch(0.956 0.055 96.2 / 0.62));
+  color: var(--skiff-cmd-fg, oklch(0.344 0.007 48.5));
   font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-  box-shadow: 0 8px 24px oklch(0 0 0 / 0.35); }
+  -webkit-backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
+  backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
+  box-shadow: 0 8px 24px oklch(0 0 0 / 0.22); }
 .skiff-find input { width: 18em; max-width: 45vw; box-sizing: border-box; padding: 2px 6px;
-  border: 1px solid oklch(1 0 0 / 0.25); border-radius: 4px;
-  background: oklch(1 0 0 / 0.08); color: inherit; font: inherit; outline: none; }
-.skiff-find input:focus { border-color: #ffd479; }
+  border: 1px solid color-mix(in oklab, currentColor 28%, transparent); border-radius: 4px;
+  background: color-mix(in oklab, currentColor 7%, transparent); color: inherit; font: inherit; outline: none; }
+.skiff-find input:focus { border-color: oklch(0.65 0.15 70); }
 .skiff-find[data-mode="select"] input { opacity: 0.65; border-color: transparent; cursor: default; }
 .skiff-find .fi-cnt { min-width: 5ch; text-align: center; opacity: 0.75;
   font-variant-numeric: tabular-nums; }

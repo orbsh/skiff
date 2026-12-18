@@ -176,7 +176,7 @@
       `--skiff-insert-bg:${cfg.insertBg};--skiff-insert-fg:${fgFor(cfg.insertBg, cfg.insertFg)};`,
       `--skiff-h:${cfg.statusHeight}px;--skiff-font:${cfg.statusFont};`,
       `--skiff-blur:${cfg.statusBlur}px;`,
-      `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};`,
+      `--skiff-cmd-bg:${withAlpha(cfg.cmdBg, cfg.cmdOpacity)};--skiff-cmd-fg:${cfg.cmdFg};`,
       '}',
       '#skiff-bar{background:var(--skiff-bar-bg);color:var(--skiff-bar-fg);',
       'height:var(--skiff-h);font:var(--skiff-font);}',
