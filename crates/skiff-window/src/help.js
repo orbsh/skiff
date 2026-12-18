@@ -194,10 +194,9 @@
     if (tipEl) tipEl.style.display = 'none'
     const style = document.createElement('style')
     style.textContent = `
-      .kb-svg{display:block;width:100%;max-width:820px;height:auto;margin:0 auto 8px;user-select:none}
+      .kb-svg{display:block;width:100%;max-width:820px;height:auto;margin:0 auto 10px;user-select:none}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
-      .kb-legend{text-align:center;color:#8fa0b3;font-size:11px;margin:0 0 10px}
       .help-table{display:flex;flex-direction:column}
       .help-group{display:flex;align-items:center;gap:6px;margin:12px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
       .help-group:first-child{margin-top:4px}
@@ -347,11 +346,6 @@
       }
     })
     box.appendChild(svg)
-
-    const legend = document.createElement('div')
-    legend.className = 'kb-legend'
-    legend.textContent = 'top-right = Shift · bottom-left = Alt · top-left = Alt+Shift · colour = function group · hover a key or a table entry'
-    box.appendChild(legend)
 
     // ---- borderless function -> keys table, two entries per line -----------
     // Same-family rows share a line: related bindings are read side by side, not as a long single
