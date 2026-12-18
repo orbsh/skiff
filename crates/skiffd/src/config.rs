@@ -27,12 +27,14 @@ use serde_json::{Value, json};
 /// are ignored (forward compatibility, same as Python).
 const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
     (
-        // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its three
-        // numbers and one switch are the whole of its design.
+        // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its
+        // numbers and switches are the whole of its design, plus the clearance the page
+        // content leaves for it.
         "strip",
         &[
             ("width", "stripWidth"),
             ("inset", "stripInset"),
+            ("clearance", "stripClearance"),
             ("length", "stripLength"),
             ("corner", "stripCorner"),
             ("gradient", "stripGradient"),
@@ -178,6 +180,7 @@ const INT_KEYS: &[&str] = &[
     "seqTimeout",
     "stripWidth",
     "stripInset",
+    "stripClearance",
     "stripLength",
 ];
 
@@ -277,6 +280,7 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("indent", 0.0, 4.0, 0.1),
     ("stripWidth", 1.0, 24.0, 1.0),
     ("stripInset", 0.0, 32.0, 1.0),
+    ("stripClearance", 0.0, 120.0, 1.0),
     ("stripLength", 24.0, 480.0, 4.0),
 ];
 
@@ -345,6 +349,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "stripInset",
         "the air between that strip and the window's edges -- one number for both",
+    ),
+    (
+        "stripClearance",
+        "how far page content is held back from the left edge to clear the rail, in px; measured from the page edge, 0 = no shift",
     ),
     (
         "stripCorner",

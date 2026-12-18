@@ -3,7 +3,7 @@
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
 pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
-one chip; the console is a **group** whose internal surfaces share one chip. Every page pads its content right by the rail's clearance (the console on `.panel`, ordinary pages on the root element), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
+one chip; the console is a **group** whose internal surfaces share one chip. Every page's root content is shifted right by `strip { clearance }` (measured from the page edge; 0 = no shift), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
 
 ## The window
 
@@ -67,11 +67,12 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
   88 each; the console chip caps at 252;
 - **hovering a chip shows a card**, not the chip itself: the page's collected thumbnail to the right of the gutter with the full title wrapped below it (a card with the title alone when no thumbnail has been collected yet — hovering reads `/thumb` and never renders; a missing one kicks a background capture and asks again). A four-pixel chip cannot show a page; the card is the off-screen render cached under `<data>/thumbs/<id>.webp` (ADR-0007).
 
-**The console's own surfaces colour its chip's interior.** The console used to carry a rotated column
+**The console's own surfaces subdivide its chip's interior in zebra stripes.** The console used to carry a rotated column
 of words down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`);
-that column is gone. The page publishes what it can be — name and colour, nine of them (`keys` joined
+that column is gone. The page publishes what it can be — name and band colour, nine of them (`keys` joined
 in 2026-12-16) — and the console's chip divides internally into nine parts, the current one bright, the
-rest dimmed. The chip stays one object: its outside is the console's own boundary, its inside is what
+rest dimmed. The bands alternate two neutral tones light/dark like a zebra crossing instead of giving
+each surface its own hue: at a four-pixel rail the hue differences do not read, the alternation does. The chip stays one object: its outside is the console's own boundary, its inside is what
 the console is made of. Hovering names the surface, lowercase, because those words have always been
 lowercase. A click sets the surface: the rail is injected into the console's own page, so the click is
 a call in that page, not a message.
@@ -86,15 +87,15 @@ fixed words.
 
 ### Every page clears the rail
 
-The rail is an overlay at the left edge, so the page content leaves that column empty. `rail.js` sets
-`--skiff-rail-clear` (from `inset + width` plus a small breathing gap) and then:
-
-- the console pads its own `.panel` with `padding-left: var(--skiff-rail-clear)`, letting the blank
-  column be the console's own background (`body`/`--bg`);
-- ordinary pages (`location.protocol !== 'skiff:'`) get `padding-left: var(--skiff-rail-clear)` and
-  `box-sizing: border-box` on `documentElement` (both `!important`), which moves normal flow right
-  without making `100vw` layouts overflow; the background under the padding is the page's own.
-  Fixed-position elements stay anchored to the viewport and remain under the rail.
+The rail is an overlay at the left edge, so every page — the console included — shifts its content right by
+`strip { clearance }` (default 12 px). `rail.js` puts one rule on the root element via a constructed
+stylesheet (`window.__skiff_style`): `html { padding-left: <clearance>px !important; box-sizing:
+border-box !important }`. The width is measured from the page edge, not derived from `inset + width`, so
+a reader can set `clearance 0` to leave no reservation at all (the rule is dropped when it is 0). Normal
+flow moves right, `100vw` layouts do not overflow, and the background under the padding is the page's
+own. Fixed-position elements stay anchored to the viewport and remain under the rail. The console's
+`.panel` carries no clearance of its own any more; its content clears the rail through the same root
+rule as every other page.
 
 The rail remains a fixed overlay above the page; the padding only keeps its column free of text.
 
@@ -103,7 +104,7 @@ word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, n
 layout does not change with it. Separate chips are also why `corner` finally reads: it shapes each
 chip's two ends, where it used to shape only the bar's outermost ones.
 
-The keys live in the `strip` group: `width` (4), `inset` (0), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and the last are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
+The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (12 — how far from the page edge content is held back to clear the rail; 0 disables the shift), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. The first two and `corner` are the **gutter** -- indicator and scrollbar are one strip seen twice, so they share width, the air between the strip and the window's edges, and end shape; only `length` is the indicator's own, and the scrollbar's length is whatever it is scrolling.
 
 The three numbers are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a
@@ -202,6 +203,17 @@ share the address completer (typed address/search row, live pages, ranked histor
 and destination derived from the command and invocation; `console ` lists the console's published
 surfaces in their fixed order, never ranked. Enter on a command-name row fills `name ` rather than
 closing the panel. `Alt+digit` takes the first ten rows directly (`0` is the tenth), in every mode.
+
+### Pages that do not navigate
+
+The console never navigates in place (ADR-0006), and neither does a pinned page: both are pages that
+must not be navigated away from. An in-place hint or omnibar destination becomes a tab beside them
+(`s` and `S` both open a tab; the browser process's `/open_in` turns the same-instance case into a
+new tab). A top-level http(s) link or script navigation inside a pinned page is cancelled in
+`on_before_browse` and opened as a new foreground tab of the same strip, leaving the pinned page on
+its own URL; a reload and a same-document `#fragment` jump stay in place. The pinned check is the
+store row's pin (`/page_get`), read at decision time so a pin toggled from the page bar or console
+applies immediately; `app.rs::cannot_navigate` is the single predicate.
 
 ## The bottom status bar is page chrome
 

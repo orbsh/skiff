@@ -18,8 +18,9 @@
 // "four". A setting whose meaning changes with the display's scale factor asks its owner to know their
 // monitor's DPI, which is not a thing a browser should ask. So nothing here divides anything.
 //
-// A page's own surfaces (`__skiff_sections`, written by the console) colour the inside of its chip; they
-// never split it into several chips. Hovering a chip shows its title and, when the page has a captured
+// A page's own surfaces (`__skiff_sections`, written by the console) subdivide the inside of its
+// chip without splitting it; they alternate light and dark like a zebra instead of assigning each
+// surface a hue, which at rail width reads as one blur. Hovering a chip shows its title and, when the page has a captured
 // thumbnail or one can be rendered, a small preview to the right of the gutter. With
 // `strip { gradient true }` a chip is painted from the page's captured palette sidecar instead of one
 // solid colour; the palette is optional and absent until a capture has run.
@@ -30,7 +31,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 0, length: 120, corner: false, gradient: false, active: "highlight" }
+  const cfg = { width: 4, inset: 0, clearance: 12, length: 120, corner: false, gradient: false, active: "highlight" }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -449,20 +450,27 @@
     const hitWidth = css(cfg.inset) + css(cfg.width)
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
-    // Every page leaves the gutter's column empty. The console pads its own `.panel` through
-    // `--skiff-rail-clear`; ordinary pages shift their root content right by the same amount so
-    // the rail never sits on top of text. The padding stays on the root element (box-sizing
-    // border-box keeps the viewport width), which moves normal flow without making 100vw layouts
-    // overflow.
-    const clear = Math.max(12, hitWidth + 8)
-    document.documentElement.style.setProperty(
-      '--skiff-rail-clear',
-      clear + 'px'
-    )
-    if (location.protocol !== 'skiff:') {
+    // Every page (the console included) holds its content back from the left edge by `clearance`,
+    // measured from the page edge so 0 means no shift at all. The rule goes on the root element with
+    // box-sizing border-box; a constructed stylesheet (when present) keeps it out of the page's own
+    // inline style and is removed cleanly when clearance is 0.
+    const clear = Math.max(0, Number(cfg.clearance) || 0)
+    if (typeof window.__skiff_style === 'function') {
+      window.__skiff_style(
+        '__skiff_rail_clear',
+        clear > 0
+          ? `html{padding-left:${clear}px !important;box-sizing:border-box !important}`
+          : ''
+      )
+    } else {
       const rootStyle = document.documentElement.style
-      rootStyle.setProperty('padding-left', clear + 'px', 'important')
-      rootStyle.setProperty('box-sizing', 'border-box', 'important')
+      if (clear > 0) {
+        rootStyle.setProperty('padding-left', clear + 'px', 'important')
+        rootStyle.setProperty('box-sizing', 'border-box', 'important')
+      } else {
+        rootStyle.removeProperty('padding-left')
+        rootStyle.removeProperty('box-sizing')
+      }
     }
     const { gap, heights } = metrics(chips)
     group.style.width = hitWidth + 'px'

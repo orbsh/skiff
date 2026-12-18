@@ -50,9 +50,10 @@ when it does not exist. A row in the index is moved to the named instance when i
 another one (same instance: only focused). `Alt+digit` directly moves the current page to that
 instance.
 
-On the console page (which never navigates — ADR-0006) an in-place hint or omnibar session is moved
-beside the console: `s` and `S` both open a tab, and a digit-prefixed hint to another instance opens
-there.
+On a page that must not be navigated away from — the console (ADR-0006) or a pinned page — an
+in-place hint or omnibar session is moved beside it: `s` and `S` both open a tab, and a digit-prefixed
+hint to another instance opens there. A top-level link clicked in a pinned page also opens a new tab
+instead of replacing the page; reload and `#fragment` jumps stay in place.
 
 ## Default keys (all can be overridden by `keys { }`)
 
@@ -147,12 +148,13 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
 - `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
   `/config`); `search` is the address-line search template (`browserSearch`).
-- `strip { width inset length corner gradient active }` — the gutter: one line for indicator
-  and scrollbar; `length` is the maximum height of one indicator (a group of N pages counts N
-  times, capped); `corner` rounds ends; `gradient` paints chips from the page palette; `active`
-  picks how the current page chip is marked, independent of gradient: `highlight` (default) is
-  full opacity while the rest are half; `expand` keeps every chip at half opacity and marks
-  the active one by shape alone — thicker by `inset` and flush on the page edge (no left gap).
+- `strip { width inset clearance length corner gradient active }` — the gutter: one line for indicator
+  and scrollbar; `clearance` is how far page content is held back from the left page edge to clear
+  the rail (0 = no shift, measured from the edge); `length` is the maximum height of one indicator (a
+  group of N pages counts N times, capped); `corner` rounds ends; `gradient` paints chips from the page
+  palette; `active` picks how the current page chip is marked, independent of gradient: `highlight`
+  (default) is full opacity while the rest are half; `expand` keeps every chip at half opacity and
+  marks the active one by shape alone — thicker by `inset` and flush on the page edge (no left gap).
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text

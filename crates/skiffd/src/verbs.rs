@@ -2203,12 +2203,24 @@ impl Verbs {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            opener_id: String::new(),
+            opener_id: req
+                .get("opener_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         };
         let (k, mode) = self
             .store
             .upsert_target(inst, &info, now_ms(), true, prefer)
             .map_err(err)?;
+        // Child page: the page whose tab opened this one is its parent (the page-index tree's
+        // `parent_id`). Set only once, so a row's existing parent never moves. Mudra got this from
+        // CDP's openerId; the browser process passes the opener target explicitly.
+        if !info.opener_id.is_empty() {
+            if let Some((parent, _)) = self.store.page_by_target(&info.opener_id).map_err(err)? {
+                self.store.set_parent_once(&k, &parent).map_err(err)?;
+            }
+        }
         Ok(json!({ "page_id": k.id, "mode": format!("{mode:?}") }))
     }
 

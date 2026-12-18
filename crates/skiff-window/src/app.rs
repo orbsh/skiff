@@ -259,6 +259,10 @@ type PaneId = Rc<Cell<i32>>;
 struct Pane {
     view: BrowserView,
     url: String,
+    /// The target id (`w<Browser::identifier()>`) of the page whose tab opened this one, `""` when no
+    /// opener (a restored tab, a CLI open). Reported as `opener_id` on `/page_open` so the store can
+    /// backfill the child's `parent_id` once, the same contract mudra's CDP openerId fulfilled.
+    opener_id: String,
     /// The title the page last announced. The rail shows it on hover, and asking the browser for it
     /// would be a round trip into a renderer for a string we were already told.
     title: RefCell<String>,
@@ -287,10 +291,11 @@ struct Pane {
 }
 
 impl Pane {
-    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64, opener_id: String) -> Self {
         Pane {
             view,
             url: url.to_string(),
+            opener_id,
             title: RefCell::new(String::new()),
             failed_url: RefCell::new(None),
             page_id: Cell::new(page_id),
@@ -320,9 +325,9 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64) -> Self {
+    fn new(view: BrowserView, url: &str, id: PaneId, page_id: u64, opener_id: String) -> Self {
         Tab {
-            pane: Pane::new(view, url, id, page_id),
+            pane: Pane::new(view, url, id, page_id, opener_id),
         }
     }
 
@@ -483,6 +488,19 @@ impl Strip {
     /// on an unheld row), named at pane creation so the first `/page_open` carries it — the URL is
     /// not the identity and there is no URL-keyed revive table to race with.
     fn open(&self, url: &str, foreground: bool, page_id: u64) -> Option<usize> {
+        self.open_with_opener(url, foreground, page_id, "")
+    }
+
+    /// Open a tab knowing which page's tab asked for it: the new pane carries that opener's target id
+    /// so its `/page_open` backfills `parent_id` in the store (the console index draws the tree from
+    /// it). `opener_id` is empty when an external tool or a restore opens the tab.
+    fn open_with_opener(
+        &self,
+        url: &str,
+        foreground: bool,
+        page_id: u64,
+        opener_id: &str,
+    ) -> Option<usize> {
         let (view, id) = make_view(&self.window, self.instance.clone(), url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
@@ -490,7 +508,13 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab::new(view, url, id, page_id));
+        tabs.push(Tab::new(
+            view,
+            url,
+            id,
+            page_id,
+            opener_id.to_string(),
+        ));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -812,6 +836,62 @@ pub fn strip_of(browser: &Browser) -> Option<Rc<Strip>> {
             .find(|strip| strip.tabs.borrow().iter().any(|tab| tab.holds(id)))
             .cloned()
     })
+}
+
+/// The target id of `browser`'s page: the name the daemon resolves back to a row when a child page
+/// reports it as its `opener_id`.
+pub(crate) fn opener_of(browser: &Browser) -> String {
+    format!("w{}", browser.identifier())
+}
+
+/// The store row this browser is showing: 0 until its `/page_open` answered, and for the console.
+fn pane_page_id(browser: &Browser) -> u64 {
+    let id = browser.identifier();
+    strip_of(browser)
+        .and_then(|strip| {
+            let tabs = strip.tabs.borrow();
+            tabs.iter()
+                .map(|tab| &tab.pane)
+                .find(|pane| pane.has(id))
+                .map(|pane| pane.page_id.get())
+        })
+        .unwrap_or(0)
+}
+
+/// Whether the row behind this browser is pinned in the store. The daemon is the single source: the
+/// pin is toggled from the page's bottom bar or the console, neither of which the browser process sees
+/// before the next decision.
+fn page_is_pinned(browser: &Browser) -> bool {
+    let page_id = pane_page_id(browser);
+    if page_id == 0 {
+        return false;
+    }
+    let answer = crate::ipc::daemon(&json!({ "verb": "/page_get", "page_id": page_id }).to_string());
+    serde_json::from_str::<Value>(&answer)
+        .ok()
+        .and_then(|v| v.get("page")?.get("pinned")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// A page that must not be navigated away from: the console (ADR-0006) and a pinned page. An
+/// in-place destination becomes a tab beside it, and a top-level link clicked inside it opens a new
+/// tab instead of replacing it.
+fn cannot_navigate(browser: &Browser) -> bool {
+    strip_of(browser).is_some_and(|strip| strip.on_console()) || page_is_pinned(browser)
+}
+
+/// `url` without its fragment: a `#section` link is a jump within the same document.
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Whether loading `target` from `current` stays on the same document (a reload or an in-page jump),
+/// which a pinned page may do. Empty, `about:blank` and the `data:` error document are not a page yet.
+fn same_document(current: &str, target: &str) -> bool {
+    if current.is_empty() || current == "about:blank" || current.starts_with("data:text/html") {
+        return true;
+    }
+    without_fragment(current) == without_fragment(target)
 }
 
 /// Paper, not ink. CEF's C++ `CefBrowserSettings` defaults the background to white, but this binding's
@@ -1369,6 +1449,7 @@ fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
     };
     let strip = strip_of(browser);
     let console = strip.as_ref().is_some_and(|strip| strip.on_console());
+    let anchored = console || page_is_pinned(browser);
     let code = match kind {
         session::Session::Hint => {
             let instance = strip
@@ -1377,7 +1458,7 @@ fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
                 .unwrap_or(0);
             format!("window.__skiff_hint && window.__skiff_hint(\"instance\", {instance}, false)")
         }
-        session::Session::Omnibar if console => session::Session::OmnibarTab.call().to_string(),
+        session::Session::Omnibar if anchored => session::Session::OmnibarTab.call().to_string(),
         other => other.call().to_string(),
     };
     start_session(browser, &code)
@@ -1496,7 +1577,7 @@ fn opened_page(answer: &str) -> Option<u64> {
 
 /// A window of its own with `url` as its tab: the new sidecar instance (or main when no window
 /// exists). A page already live elsewhere is raised rather than duplicated.
-pub fn open_sidecar(url: &str, page_id: Option<u64>) -> bool {
+pub fn open_sidecar(url: &str, page_id: Option<u64>, opener: &str) -> bool {
     if let Some(pid) = page_id {
         if let Some((strip, index, _browser)) = live_page(pid) {
             strip.show(index);
@@ -1505,18 +1586,27 @@ pub fn open_sidecar(url: &str, page_id: Option<u64>) -> bool {
             return true;
         }
     }
-    open_window_for(url, page_id)
+    open_window_for_opener(url, page_id, opener)
 }
 
 /// A window opened because it is needed: main when no window exists, else the next free sidecar
 /// number, with `url` as its first tab. `page_id` is the row the new pane is reviving, if any.
 pub fn open_window_for(url: &str, page_id: Option<u64>) -> bool {
+    open_window_for_opener(url, page_id, "")
+}
+
+fn open_window_for_opener(url: &str, page_id: Option<u64>, opener: &str) -> bool {
     let instance = if main_strip().is_none() {
         Some(0)
     } else {
         None
     };
-    open_window_with(&[(url.to_string(), page_id)], instance == Some(0), instance)
+    open_window_with(
+        &[(url.to_string(), page_id)],
+        instance == Some(0),
+        instance,
+        opener,
+    )
 }
 
 /// Find the live pane showing `page_id`: its strip, tab index, and browser.
@@ -1601,9 +1691,9 @@ fn move_page(browser: &Browser, target: u32) -> bool {
 }
 
 /// Put a page into instance `instance`, creating sidecar N (or main) when it does not exist yet.
-fn place_in_instance(instance: u32, url: &str, page_id: u64) -> bool {
+fn place_in_instance(instance: u32, url: &str, page_id: u64, opener: &str) -> bool {
     if let Some(strip) = instance_strip(instance) {
-        let made = strip.open(url, true, page_id).is_some();
+        let made = strip.open_with_opener(url, true, page_id, opener).is_some();
         strip.publish();
         if made {
             raise_strip(&strip);
@@ -1614,6 +1704,7 @@ fn place_in_instance(instance: u32, url: &str, page_id: u64) -> bool {
         &[(url.to_string(), Some(page_id))],
         instance == 0,
         Some(instance),
+        opener,
     )
 }
 
@@ -1641,18 +1732,21 @@ pub fn open_in(
             }
             return focus_target(&format!("w{}", live_browser.identifier()));
         }
-        return if place_in_instance(instance, url, pid) {
+        let opener = browser.map(opener_of).unwrap_or_default();
+        return if place_in_instance(instance, url, pid, &opener) {
             json!({ "ok": true, "opened": pid, "instance": instance }).to_string()
         } else {
             json!({ "ok": false, "err": "could not open this page" }).to_string()
         };
     }
     let _ = explicit;
+    let opener = browser.map(opener_of).unwrap_or_default();
     if let Some(strip) = browser.and_then(strip_of)
         && strip.instance.get() == instance
     {
-        if strip.on_console() {
-            let made = strip.open(url, true, 0).is_some();
+        let anchored = strip.on_console() || browser.is_some_and(page_is_pinned);
+        if anchored {
+            let made = strip.open_with_opener(url, true, 0, &opener).is_some();
             if made {
                 strip.publish();
             }
@@ -1664,7 +1758,7 @@ pub fn open_in(
             return json!({ "ok": true, "navigated": true }).to_string();
         }
     }
-    if place_in_instance(instance, url, 0) {
+    if place_in_instance(instance, url, 0, &opener) {
         json!({ "ok": true, "opened": instance }).to_string()
     } else {
         json!({ "ok": false, "err": format!("could not open a tab in instance {instance}") })
@@ -1696,7 +1790,7 @@ wrap_task! {
             let made = if self.tab {
                 open_tab_or_window(&self.url, self.page_id)
             } else {
-                open_sidecar(&self.url, self.page_id)
+                open_sidecar(&self.url, self.page_id, "")
             };
             let answer = if made {
                 json!({ "ok": true, "url": self.url, "windows": live_windows(), "tab": self.tab })
@@ -1730,15 +1824,16 @@ pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
 /// A tab in the window this browser belongs to. Called from the page (a hint taken with `Shift`), so it
 /// arrives knowing which browser asked.
 pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool, page_id: Option<u64>) {
+    let opener = browser.map(opener_of).unwrap_or_default();
     match browser.and_then(strip_of) {
         Some(strip) => {
-            strip.open(url, foreground, page_id.unwrap_or(0));
+            strip.open_with_opener(url, foreground, page_id.unwrap_or(0), &opener);
             strip.publish();
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
         None => {
-            open_window_for(url, page_id);
+            open_window_for_opener(url, page_id, &opener);
         }
     }
 }
@@ -2301,10 +2396,23 @@ wrap_load_handler! {
                         .map(|pane| pane.page_id.get())
                 })
                 .unwrap_or(0);
+            let opener_id = strip_of(&browser)
+                .and_then(|strip| {
+                    let id = browser.identifier();
+                    let tabs = strip.tabs.borrow();
+                    tabs.iter()
+                        .map(|tab| &tab.pane)
+                        .find(|pane| pane.has(id))
+                        .map(|pane| pane.opener_id.clone())
+                })
+                .unwrap_or_default();
             let answer = report(&browser, "/page_open", |body| {
                 body.insert("url".into(), json!(url));
                 if known_page != 0 {
                     body.insert("page_id".into(), json!(known_page));
+                }
+                if !opener_id.is_empty() {
+                    body.insert("opener_id".into(), json!(opener_id));
                 }
             });
             // What this browser is showing, remembered where the inventory report reads it: the daemon
@@ -2479,7 +2587,7 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            if !place_in_instance(self.instance, &self.url, self.page_id) {
+            if !place_in_instance(self.instance, &self.url, self.page_id, "") {
                 crate::trace(&format!(
                     "could not move page {} to instance {}",
                     self.page_id, self.instance
@@ -2545,6 +2653,7 @@ wrap_life_span_handler! {
                 crate::trace(&format!("popup: dropped {url:?}"));
                 return 1;
             }
+            let opener = opener_of(browser);
             let Some(strip) = strip_of(browser) else {
                 return 1;
             };
@@ -2554,7 +2663,7 @@ wrap_life_span_handler! {
                 if background { "background tab" } else { "tab" },
                 strip.instance.get()
             ));
-            strip.open(&url, !background, 0);
+            strip.open_with_opener(&url, !background, 0, &opener);
             1
         }
 
@@ -2733,7 +2842,7 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(
             &self,
-            _browser: Option<&mut cef::Browser>,
+            browser: Option<&mut cef::Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut cef::Request>,
             _user_gesture: i32,
@@ -2751,6 +2860,24 @@ wrap_request_handler! {
                 return 0;
             }
             let url = crate::ipc::userfree_to_string(&request.url());
+            // A pinned page does not navigate away (the same rule the console follows): clicking a
+            // link or a script navigating the main frame opens a new tab beside it and leaves the
+            // pinned page on its own URL. Reloads and in-page jumps stay in place.
+            let external = url.starts_with("http://")
+                || url.starts_with("https://")
+                || url.starts_with("file://");
+            if external
+                && let Some(browser) = browser.as_ref().map(|b| &**b)
+                && cannot_navigate(browser)
+                && !same_document(&crate::ipc::userfree_to_string(&frame.url()), &url)
+            {
+                if let Some(strip) = strip_of(browser) {
+                    crate::trace(&format!("pinned: {url} -> new tab"));
+                    let opener = opener_of(browser);
+                    strip.open_with_opener(&url, true, 0, &opener);
+                    return 1;
+                }
+            }
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return 0;
             }
@@ -3097,6 +3224,7 @@ fn open_window_with(
     targets: &[(String, Option<u64>)],
     with_console: bool,
     instance: Option<u32>,
+    opener: &str,
 ) -> bool {
     let instance = match instance {
         Some(n) => n,
@@ -3126,7 +3254,7 @@ fn open_window_with(
     for (index, (url, page_id)) in targets.iter().enumerate() {
         // A restored tab or a reopened row names the row it was opened for, so the pane carries the
         // id from its first load; the store revives that row instead of archiving the same url again.
-        strip.open(url, index == 0, page_id.unwrap_or(0));
+        strip.open_with_opener(url, index == 0, page_id.unwrap_or(0), opener);
     }
     if targets.is_empty() && !with_console {
         strip.open(CONSOLE, true, 0);
@@ -3464,7 +3592,7 @@ fn remembered() -> Vec<RestoredWindow> {
 fn restore() -> (bool, usize) {
     let windows = remembered();
     if windows.is_empty() {
-        let made = open_window_with(&[], true, Some(0));
+        let made = open_window_with(&[], true, Some(0), "");
         crate::trace(&format!("restored nothing: index opened ({made})"));
         return (made, 0);
     }
@@ -3472,10 +3600,10 @@ fn restore() -> (bool, usize) {
     let mut pages = 0usize;
     if !windows.iter().any(|w| w.instance == 0) {
         // A restored session always has a main window to open unheld rows in.
-        made_any |= open_window_with(&[], true, Some(0));
+        made_any |= open_window_with(&[], true, Some(0), "");
     }
     for w in &windows {
-        let made = open_window_with(&w.tabs, w.console || w.instance == 0, Some(w.instance));
+        let made = open_window_with(&w.tabs, w.console || w.instance == 0, Some(w.instance), "");
         made_any |= made;
         pages += w.tabs.len();
     }
@@ -4068,6 +4196,7 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         for (key, into) in [
             ("stripWidth", "width"),
             ("stripInset", "inset"),
+            ("stripClearance", "clearance"),
             ("stripLength", "length"),
             ("stripCorner", "corner"),
             ("stripGradient", "gradient"),
@@ -4253,6 +4382,23 @@ mod tests {
         assert!(session_open(9003));
         assert!(!session_open(9004));
         set_session_open(9003, false);
+    }
+
+    #[test]
+    fn pinned_page_reload_and_fragment_stay_but_links_leave() {
+        assert!(same_document("https://example.org/a", "https://example.org/a"));
+        assert!(same_document("https://example.org/a#one", "https://example.org/a#two"));
+        assert!(same_document("about:blank", "https://example.org/a"));
+        assert!(same_document("", "https://example.org/a"));
+        assert!(same_document(
+            "data:text/html;charset=utf-8,%3Chtml%3E",
+            "https://example.org/a"
+        ));
+        assert!(!same_document("https://example.org/a", "https://example.org/b"));
+        assert!(!same_document(
+            "https://example.org/a",
+            "https://example.org/a?page=2"
+        ));
     }
 
     #[test]

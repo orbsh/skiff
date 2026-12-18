@@ -182,7 +182,8 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
-            crate::app::open_sidecar(url, page_id);
+            let opener = browser.map(crate::app::opener_of).unwrap_or_default();
+            crate::app::open_sidecar(url, page_id, &opener);
             Some(r#"{"ok":true}"#.to_string())
         }
         // A hint/omnibar destination naming a window instance (`instance` 0 = main, N = sidecar N) and

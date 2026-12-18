@@ -14,17 +14,12 @@ import * as setting from "./setting.js";
 import * as keys from "./keys.js";
 import * as about from "./about.js";
 
-const BANDS: [string, string][] = [
-  ["page", "#7f8fa6"],
-  ["tag", "#8f7fbf"],
-  ["hook", "#5f9ea0"],
-  ["adblock", "#c0885f"],
-  ["event", "#6f9f6f"],
-  ["extractor", "#b06f8f"],
-  ["setting", "#8a919b"],
-  ["keys", "#a69062"],
-  ["about", "#9a8f7c"],
-];
+const BANDS = ["page", "tag", "hook", "adblock", "event", "extractor", "setting", "keys", "about"];
+
+// Zebra tones: the console's chip alternates light/dark per surface instead of giving each surface
+// its own colour -- at rail width the hue differences do not read, the alternation does.
+const ZEBRA = ["#8a919b", "#3a3a3a"];
+const sectionList = () => BANDS.map((name, i) => ({ name, colour: ZEBRA[i % 2] }));
 
 const MODULES: Record<string, { mount: (scope: Scope) => View }> = {
   page, tag, hook, adblock, event, extractor, setting, keys, about,
@@ -47,7 +42,7 @@ async function main() {
 
   const publish = (name: string) => {
     (window as any).__skiff_view = name;
-    const sections = BANDS.map(([name, colour]) => ({ name, colour }));
+    const sections = sectionList();
     (window as any).__skiff_sections = sections;
     const poke = (window as any).__skiff_rail_poke;
     if (typeof poke === "function") {
@@ -96,7 +91,7 @@ async function main() {
     // surface is already current; let the view restore its scroll position and active row.
     try { window.dispatchEvent(new Event("skiff-console-shown")); } catch { /* no window */ }
   };
-  (window as any).__skiff_sections = BANDS.map(([name, colour]) => ({ name, colour }));
+  (window as any).__skiff_sections = sectionList();
   (window as any).__skiff_view = currentName;
   publish("page");
   show("page");
