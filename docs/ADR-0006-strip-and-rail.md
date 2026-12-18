@@ -3,9 +3,7 @@
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
 pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
-one chip; the console is a **group** whose internal surfaces share one chip. The console
-is the one page that pads its content right to clear the rail; ordinary pages do not, because indented
-pages would read as a tab bar and a blank strip of a foreign colour could mismatch their background.
+one chip; the console is a **group** whose internal surfaces share one chip. Every page pads its content right by the rail's clearance (the console on `.panel`, ordinary pages on the root element), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
 
 ## The window
 
@@ -86,15 +84,19 @@ single page's share (capped at the configured maximum) rather than being squeeze
 The alternative — one column of words per window — was costing a column of the working area for nine
 fixed words.
 
-### The console clears the rail; ordinary pages do not
+### Every page clears the rail
 
-The rail is an overlay at the left edge, so the console pads its own content right by the rail's
-clearance (`--skiff-rail-clear`, set by `rail.js` from `inset + width` plus a small breathing gap;
-`.panel { padding-left: var(--skiff-rail-clear) }`) and lets the blank column be the console's own
-background (`body`/`--bg`), i.e. it uses the console page's existing whitespace rather than a new
-coloured bar. Ordinary pages are **not** inset: an inset column on every page would read like a tab bar,
-and a blank strip painted with anything other than the page's own background would mismatch the page.
-The rail remains a fixed overlay for them.
+The rail is an overlay at the left edge, so the page content leaves that column empty. `rail.js` sets
+`--skiff-rail-clear` (from `inset + width` plus a small breathing gap) and then:
+
+- the console pads its own `.panel` with `padding-left: var(--skiff-rail-clear)`, letting the blank
+  column be the console's own background (`body`/`--bg`);
+- ordinary pages (`location.protocol !== 'skiff:'`) get `padding-left: var(--skiff-rail-clear)` and
+  `box-sizing: border-box` on `documentElement` (both `!important`), which moves normal flow right
+  without making `100vw` layouts overflow; the background under the padding is the page's own.
+  Fixed-position elements stay anchored to the viewport and remain under the rail.
+
+The rail remains a fixed overlay above the page; the padding only keeps its column free of text.
 
 The rail's chips are **square by default and rounded only when `corner` is true** — a boolean, not a
 word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, not a semantic one: the

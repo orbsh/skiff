@@ -449,13 +449,21 @@
     const hitWidth = css(cfg.inset) + css(cfg.width)
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
-    // The console (and only the console) pads its content past the strip; the blank column is the
-    // console's own background. Ordinary pages leave it untouched — inset pages would read as a tab
-    // bar, and a foreign blank strip could mismatch their background.
+    // Every page leaves the gutter's column empty. The console pads its own `.panel` through
+    // `--skiff-rail-clear`; ordinary pages shift their root content right by the same amount so
+    // the rail never sits on top of text. The padding stays on the root element (box-sizing
+    // border-box keeps the viewport width), which moves normal flow without making 100vw layouts
+    // overflow.
+    const clear = Math.max(12, hitWidth + 8)
     document.documentElement.style.setProperty(
       '--skiff-rail-clear',
-      Math.max(12, hitWidth + 8) + 'px'
+      clear + 'px'
     )
+    if (location.protocol !== 'skiff:') {
+      const rootStyle = document.documentElement.style
+      rootStyle.setProperty('padding-left', clear + 'px', 'important')
+      rootStyle.setProperty('box-sizing', 'border-box', 'important')
+    }
     const { gap, heights } = metrics(chips)
     group.style.width = hitWidth + 'px'
     // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge
