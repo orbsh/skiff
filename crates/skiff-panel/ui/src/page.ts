@@ -7,7 +7,7 @@ import type { Scope } from "./api.js";
 import { activePage } from "./api.js";
 import type { View } from "./view.js";
 import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker, type PickerRow, type PickerHandle } from "./components.js";
-import { markGlyph, pinGlyph } from "./widgets.js";
+import { markGlyph, pinGlyph, commentGlyph } from "./widgets.js";
 
 type Page = any;
 type Tag = any;
@@ -68,6 +68,7 @@ export function mount(scope: Scope): View {
   let hoverTimer = 0;
   let shotEl: HTMLElement | null = null;
   let logEl: HTMLElement | null = null;
+  let commentEl: HTMLElement | null = null;
   let ctxMenu: HTMLElement | null = null;
   let treeLimitTimer = 0;
   let disposals: (() => void)[] = [];
@@ -401,6 +402,21 @@ export function mount(scope: Scope): View {
   };
   const hideLog = () => { logEl?.remove(); logEl = null; };
 
+  // Hover card for the comment mark beside a page title: the same note the page's status bar
+  // shows, fixed so the tree's scroll cannot clip it.
+  const hideComment = () => { commentEl?.remove(); commentEl = null; };
+  const showComment = (anchor: HTMLElement, text: string) => {
+    hideComment();
+    if (!text) return;
+    const r = anchor.getBoundingClientRect();
+    const box = el("div", { class: "comment-pop" }, text);
+    document.documentElement.appendChild(box);
+    const br = box.getBoundingClientRect();
+    box.style.left = Math.max(4, Math.min(r.left, innerWidth - br.width - 4)) + "px";
+    box.style.top = (r.top - br.height - 6 >= 4 ? r.top - br.height - 6 : Math.min(innerHeight - br.height - 4, r.bottom + 6)) + "px";
+    commentEl = box;
+  };
+
   const hideShot = () => {
     hideShotTimer();
     shotEl?.remove(); shotEl = null;
@@ -571,6 +587,12 @@ export function mount(scope: Scope): View {
       onMouseleave: () => hideShot(),
     }, readableTitle(p));
     row1.appendChild(link);
+    if (p.comment) {
+      const cmt = el("span", { class: "cmt", "aria-label": "has a comment" }, commentGlyph(true, 12));
+      cmt.addEventListener("mouseenter", () => showComment(cmt, String(p.comment)));
+      cmt.addEventListener("mouseleave", hideComment);
+      row1.appendChild(cmt);
+    }
     // meta time + hover log
     const when = shownAt(p);
     const meta = el("span", { class: "meta", onMouseenter: () => showLog(meta, p), onMouseleave: hideLog },
@@ -820,7 +842,7 @@ export function mount(scope: Scope): View {
     el: col,
     full: true,
     destroy() {
-      hideLog(); hideShot(); hideCtxMenu();
+      hideLog(); hideShot(); hideComment(); hideCtxMenu();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
       if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
       if (returnTimer) clearTimeout(returnTimer);

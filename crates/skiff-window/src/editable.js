@@ -122,8 +122,8 @@
       if (event.key !== 'Escape' || event.defaultPrevented) return
       const target = activeTextElement()
       if (!target) return
-      // The omnibar's field owns Esc: it closes the whole panel, not just its caret.
-      if (target.closest && target.closest('#__skiff_omnibar')) return
+      // The omnibar's field and the status bar's comment editor own Esc: they close their own panel.
+      if (target.closest && (target.closest('#__skiff_omnibar') || target.closest('.comment-card'))) return
       event.preventDefault()
       event.stopPropagation()
       try {

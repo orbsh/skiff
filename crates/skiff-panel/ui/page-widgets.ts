@@ -4,10 +4,10 @@
 
 import {
   Mark, Pin, RankFuse, Capsule, Plus, TagPicker, openPicker, pickerRows,
-  rankMark, plusSvg, svgOf,
+  rankMark, plusSvg, svgOf, commentGlyph,
 } from "./src/widgets.js";
 
 (window as any).SkiffWidgets = {
   Mark, Pin, RankFuse, Capsule, Plus, TagPicker, openPicker, pickerRows,
-  rankMark, plusSvg, svgOf,
+  rankMark, plusSvg, svgOf, commentGlyph,
 };

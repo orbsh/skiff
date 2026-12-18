@@ -396,6 +396,39 @@ fn set_rank_accepts_the_negative_axis_and_page_rows_carry_it() {
 }
 
 #[test]
+fn set_comment_travels_in_page_reads() {
+    let daemon = Daemon::start();
+    let opened = daemon
+        .call(json!({"verb": "/page_open", "target_id": "w9", "url": "https://comment.example/"}));
+    assert_eq!(opened["ok"], json!(true), "{opened}");
+    let page = opened["page_id"].as_u64().expect("page id");
+    let set = daemon.call(json!({
+        "verb": "/set_comment",
+        "page_id": page,
+        "comment": "  keep this\nsecond line  ",
+    }));
+    assert_eq!(set["ok"], json!(true), "{set}");
+    assert_eq!(set["comment"], json!("keep this\nsecond line"), "{set}");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": page}));
+    assert_eq!(got["page"]["comment"], json!("keep this\nsecond line"), "{got}");
+    let all = daemon.call(json!({"verb": "/ctx_pages"}));
+    let row = all["pages"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == json!(page)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(row["comment"], json!("keep this\nsecond line"), "{all}");
+
+    let cleared = daemon.call(json!({"verb": "/set_comment", "page_id": page, "comment": ""}));
+    assert_eq!(cleared["ok"], json!(true), "{cleared}");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": page}));
+    assert_eq!(got["page"]["comment"], json!(""), "{got}");
+
+    let missing = daemon.call(json!({"verb": "/set_comment", "page_id": 999999, "comment": "x"}));
+    assert_eq!(missing["ok"], json!(false), "{missing}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

@@ -1118,12 +1118,13 @@ pub struct PageState {
 /// The bytes under [`PageState::blob`].
 ///
 /// ```text
-/// { ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ times... }
-///   ver    = 3 when aversion > 0, else 2 (so an older reader still reads the
-///            other two axes of a row nobody has rated negatively)
+/// { ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ comment_len u32 }{ comment… }{ times... }
+///   ver    = 4 when a comment is present, 3 when aversion > 0, else 2 (so an older reader still
+///            reads the other two axes of a row with no comment or negative rating)
 ///   flags  = importance << 4 | urgency   (both 0..=5, so a nibble each)
-///   aversion = negative evaluation, 0..=5 (v3 only; v1/v2 decode as 0)
+///   aversion = negative evaluation, 0..=5 (v3/v4; v1/v2 decode as 0)
 ///   done   = millis, 0 = not finished
+///   comment_len + comment = UTF-8 free text, absent in v1/v2/v3 (v4 only)
 ///   times  = Times<Millis>: eight bytes an instant, no head of its own
 /// ```
 ///
@@ -1142,6 +1143,9 @@ pub struct PageStateBlob {
     pub pinned: u64,
     /// when the reader finished it, millis; 0 = unread
     pub done: u64,
+    /// free-text note about the page; empty = none. Stored in the same versioned blob so the
+    /// PageState row needs no schema change and travels with the row in every delta.
+    pub comment: String,
     /// every time this page was opened, oldest first
     pub opens: okm_core::okm_value::Times<okm_core::okm_value::Millis>,
 }
@@ -1149,6 +1153,7 @@ pub struct PageStateBlob {
 impl PageStateBlob {
     pub const VERSION: u8 = 3;
     pub const VERSION_V2: u8 = 2;
+    pub const VERSION_V4: u8 = 4;
     /// version 1 was `ver + flags + done`; the pin came second and took a
     /// column of its own, so a v1 row decodes at a different head
     const HEAD_V1: usize = 10;
@@ -1156,6 +1161,8 @@ impl PageStateBlob {
     const HEAD_V2: usize = 18;
     /// ver + flags + aversion + pinned + done; the instants follow.
     pub const HEAD: usize = 19;
+    /// v4 prefix: head + comment byte length; variable comment bytes and opens follow.
+    const HEAD_V4: usize = Self::HEAD + 4;
 
     pub fn read(&self) -> bool {
         self.done != 0
@@ -1177,15 +1184,30 @@ impl PageStateBlob {
 
     pub fn encode(&self) -> Vec<u8> {
         let aversion = self.aversion.min(5);
-        let head = if aversion == 0 { Self::HEAD_V2 } else { Self::HEAD };
-        let mut out = Vec::with_capacity(head + self.opens.count() * 8);
-        out.push(if aversion == 0 { Self::VERSION_V2 } else { Self::VERSION });
+        let version = if !self.comment.is_empty() {
+            Self::VERSION_V4
+        } else if aversion == 0 {
+            Self::VERSION_V2
+        } else {
+            Self::VERSION
+        };
+        let fixed = match version {
+            Self::VERSION_V2 => Self::HEAD_V2,
+            Self::VERSION_V4 => Self::HEAD_V4 + self.comment.len(),
+            _ => Self::HEAD,
+        };
+        let mut out = Vec::with_capacity(fixed + self.opens.count() * 8);
+        out.push(version);
         out.push((self.importance.min(5) << 4) | self.urgency.min(5));
-        if aversion != 0 {
+        if version != Self::VERSION_V2 {
             out.push(aversion);
         }
         out.extend_from_slice(&self.pinned.to_be_bytes());
         out.extend_from_slice(&self.done.to_be_bytes());
+        if version == Self::VERSION_V4 {
+            out.extend_from_slice(&(self.comment.len() as u32).to_be_bytes());
+            out.extend_from_slice(self.comment.as_bytes());
+        }
         out.extend_from_slice(&self.opens.encode());
         out
     }
@@ -1195,13 +1217,13 @@ impl PageStateBlob {
     /// state" — the same answer an absent row gives.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let flags = *bytes.get(1)?;
-        let (aversion, pinned, done, rest) = match *bytes.first()? {
+        let (aversion, pinned, done, comment, rest) = match *bytes.first()? {
             1 => {
                 if bytes.len() < Self::HEAD_V1 {
                     return None;
                 }
                 let done = u64::from_be_bytes(bytes[2..Self::HEAD_V1].try_into().ok()?);
-                (0, 0, done, &bytes[Self::HEAD_V1..])
+                (0, 0, done, String::new(), &bytes[Self::HEAD_V1..])
             }
             v if v == Self::VERSION_V2 => {
                 if bytes.len() < Self::HEAD_V2 {
@@ -1209,16 +1231,30 @@ impl PageStateBlob {
                 }
                 let pinned = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[10..Self::HEAD_V2].try_into().ok()?);
-                (0, pinned, done, &bytes[Self::HEAD_V2..])
+                (0, pinned, done, String::new(), &bytes[Self::HEAD_V2..])
             }
-            v if v == Self::VERSION => {
+            v if v == Self::VERSION || v == Self::VERSION_V4 => {
                 if bytes.len() < Self::HEAD {
                     return None;
                 }
                 let aversion = *bytes.get(2)?;
                 let pinned = u64::from_be_bytes(bytes[3..11].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[11..Self::HEAD].try_into().ok()?);
-                (aversion, pinned, done, &bytes[Self::HEAD..])
+                if v == Self::VERSION {
+                    (aversion, pinned, done, String::new(), &bytes[Self::HEAD..])
+                } else {
+                    if bytes.len() < Self::HEAD_V4 {
+                        return None;
+                    }
+                    let len = u32::from_be_bytes(bytes[Self::HEAD..Self::HEAD_V4].try_into().ok()?) as usize;
+                    let start = Self::HEAD_V4;
+                    let end = start.checked_add(len)?;
+                    if end > bytes.len() {
+                        return None;
+                    }
+                    let comment = std::str::from_utf8(&bytes[start..end]).ok()?.to_string();
+                    (aversion, pinned, done, comment, &bytes[end..])
+                }
             }
             _ => return None,
         };
@@ -1228,6 +1264,7 @@ impl PageStateBlob {
             aversion,
             pinned,
             done,
+            comment,
             opens: okm_core::okm_value::Times::decode(rest)?,
         })
     }
@@ -1642,6 +1679,19 @@ impl SkiffStore {
             },
         )?;
         self.touch_page(page);
+        Ok(())
+    }
+
+    /// Write the page's free-text comment (`""` clears it). Outer whitespace is trimmed so a
+    /// whitespace-only note counts as absent and the row keeps its old blob version.
+    pub fn set_page_comment(&mut self, page: u64, comment: &str) -> StoreResult<()> {
+        let next = comment.trim();
+        let mut blob = self.page_state(page)?;
+        if blob.comment == next {
+            return Ok(());
+        }
+        blob.comment = next.to_string();
+        self.put_state(page, &blob)?;
         Ok(())
     }
 

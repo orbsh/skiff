@@ -224,6 +224,7 @@ impl Verbs {
             "/set_state" => self.set_state(req),
             "/set_pin" => self.set_pin(req),
             "/set_rank" => self.set_rank(req),
+            "/set_comment" => self.set_comment(req),
             "/page_get" => self.page_get(req),
             "/pinned_page" => self.pinned_page(req),
             "/mark_done" => self.mark_done(req),
@@ -828,6 +829,7 @@ pub(crate) fn page_row(
         "done_at": state.done,
         "pinned": state.is_pinned(),
         "pin_at": state.pinned,
+        "comment": state.comment,
         "opens": state.opens.count(),
         "opens_at": state.opens.to_millis(),
         "last_open": state.opens.last().unwrap_or(0),
@@ -1375,6 +1377,34 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "page": row, "tags": tags }))
+    }
+
+    /// The page's free-text comment: `comment` (string; `""` clears it). Lives in the page's
+    /// PageState side row so every page read (`/ctx_pages`, `/page_get`, `/delta`) carries it, and
+    /// the index can show the comment mark without a second lookup.
+    fn set_comment(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let comment = req
+            .get("comment")
+            .and_then(Value::as_str)
+            .ok_or("comment (string) required")?;
+        if comment.len() > 64 * 1024 {
+            return Err("comment too large (64 KiB max)".into());
+        }
+        self.store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0)
+            .ok_or(format!("page {page_id} not found"))?;
+        self.store
+            .set_page_comment(page_id, comment)
+            .map_err(err)?;
+        let saved = self.store.page_state(page_id).map_err(err)?;
+        Ok(json!({ "page_id": page_id, "comment": saved.comment }))
     }
 
     fn set_rank(&mut self, req: &Value) -> Result<Value, String> {

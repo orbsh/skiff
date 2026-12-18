@@ -166,6 +166,25 @@
     }));
     return root;
   }
+  var COMMENT = "M21.99 4c0-1.1-.89-2-1.99-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4V4z";
+  var COMMENT_OUTLINE = "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z";
+  function commentGlyph(has = false, size = 13) {
+    const root = svg("svg", {
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 13 13",
+      "aria-hidden": "true"
+    });
+    root.appendChild(svg("path", {
+      d: has ? COMMENT : COMMENT_OUTLINE,
+      transform: `scale(${13 / 24})`,
+      fill: has ? "currentColor" : "none",
+      stroke: "currentColor",
+      "stroke-width": has ? "0" : "1.4",
+      "stroke-linejoin": "round"
+    }));
+    return root;
+  }
   function markGlyph(read) {
     const root = svg("svg", {
       width: "13",
@@ -592,6 +611,7 @@
     pickerRows,
     rankMark,
     plusSvg,
-    svgOf
+    svgOf,
+    commentGlyph
   };
 })();

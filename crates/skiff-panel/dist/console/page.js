@@ -4,7 +4,7 @@
 import { el, svg, clear, timeAgo, createEffect, createRoot } from "./dom.js";
 import { activePage } from "./api.js";
 import { rankFuse, capsule, plusSvg, pickerRows, openTagPicker } from "./components.js";
-import { markGlyph, pinGlyph } from "./widgets.js";
+import { markGlyph, pinGlyph, commentGlyph } from "./widgets.js";
 const PAGE_BATCH = 30;
 const STORE_KEY = "skiff.console.ui";
 const SCROLL_KEY = "skiff.console.page.scroll";
@@ -59,6 +59,7 @@ export function mount(scope) {
     let hoverTimer = 0;
     let shotEl = null;
     let logEl = null;
+    let commentEl = null;
     let ctxMenu = null;
     let treeLimitTimer = 0;
     let disposals = [];
@@ -462,6 +463,21 @@ export function mount(scope) {
         logEl = box;
     };
     const hideLog = () => { logEl?.remove(); logEl = null; };
+    // Hover card for the comment mark beside a page title: the same note the page's status bar
+    // shows, fixed so the tree's scroll cannot clip it.
+    const hideComment = () => { commentEl?.remove(); commentEl = null; };
+    const showComment = (anchor, text) => {
+        hideComment();
+        if (!text)
+            return;
+        const r = anchor.getBoundingClientRect();
+        const box = el("div", { class: "comment-pop" }, text);
+        document.documentElement.appendChild(box);
+        const br = box.getBoundingClientRect();
+        box.style.left = Math.max(4, Math.min(r.left, innerWidth - br.width - 4)) + "px";
+        box.style.top = (r.top - br.height - 6 >= 4 ? r.top - br.height - 6 : Math.min(innerHeight - br.height - 4, r.bottom + 6)) + "px";
+        commentEl = box;
+    };
     const hideShot = () => {
         hideShotTimer();
         shotEl?.remove();
@@ -659,6 +675,12 @@ export function mount(scope) {
             onMouseleave: () => hideShot(),
         }, readableTitle(p));
         row1.appendChild(link);
+        if (p.comment) {
+            const cmt = el("span", { class: "cmt", "aria-label": "has a comment" }, commentGlyph(true, 12));
+            cmt.addEventListener("mouseenter", () => showComment(cmt, String(p.comment)));
+            cmt.addEventListener("mouseleave", hideComment);
+            row1.appendChild(cmt);
+        }
         // meta time + hover log
         const when = shownAt(p);
         const meta = el("span", { class: "meta", onMouseenter: () => showLog(meta, p), onMouseleave: hideLog }, el("i", {}, timeAgo(when)));
@@ -947,6 +969,7 @@ export function mount(scope) {
         destroy() {
             hideLog();
             hideShot();
+            hideComment();
             hideCtxMenu();
             if (treeLimitTimer)
                 clearTimeout(treeLimitTimer);

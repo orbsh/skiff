@@ -13,7 +13,7 @@
   if (!createSignal) throw new Error("SkiffUI: solid.js must load first");
   const W = window.SkiffWidgets;
   if (!W) throw new Error("SkiffUI: skiff-widgets.js must load first");
-  const { Mark, Pin, RankFuse, Capsule, Plus, TagPicker, openPicker: sharedOpenPicker, rankMark, plusSvg } = W;
+  const { Mark, Pin, RankFuse, Capsule, Plus, TagPicker, openPicker: sharedOpenPicker, rankMark, plusSvg, commentGlyph } = W;
 
   const el = (tag, props, ...kids) => {
     const n = document.createElement(tag);
@@ -71,6 +71,20 @@
     return scope;
   };
 
+  const CommentBtn = (props) => {
+    const btn = el("button", { class: "rd comment", "data-hint": "评论页面", "aria-label": "评论页面" }, commentGlyph(false));
+    btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); if (props.onOpen) props.onOpen(btn); });
+    btn.addEventListener("mouseenter", () => { if (props.onEnter) props.onEnter(btn); });
+    btn.addEventListener("mouseleave", () => { if (props.onLeave) props.onLeave(); });
+    createEffect(() => {
+      const has = !!(props.comment && props.comment());
+      btn.className = "rd comment" + (has ? " has" : "");
+      clear(btn);
+      btn.appendChild(commentGlyph(has));
+    });
+    return btn;
+  };
+
   const Controls = (props) => {
     const s = () => props.state() || {};
     const root = el("span", { class: "skiff-ui", style: "display:contents" });
@@ -94,6 +108,12 @@
         tint: "oklch(0.70 0.15 305)", place: "up", hint: true,
         value: () => s().aversion || 0,
         onSet: (v) => props.onRank("aversion", v),
+      }),
+      CommentBtn({
+        comment: () => s().comment,
+        onOpen: (a) => props.onComment && props.onComment(a),
+        onEnter: (a) => props.onCommentEnter && props.onCommentEnter(a),
+        onLeave: () => props.onCommentLeave && props.onCommentLeave(),
       }),
     );
     createEffect(() => {
@@ -212,6 +232,8 @@
   cursor: pointer; color: var(--m-sel); }
 .skiff-ui .rd.done { color: var(--m-line); }
 .skiff-ui .rd.pin { color: var(--m-on); }
+.skiff-ui .rd.comment { color: var(--m-muted); }
+.skiff-ui .rd.comment.has { color: var(--m-on); }
 .skiff-ui .rd:hover { color: inherit; }
 
 .skiff-ui .lcols { display: flex; align-items: flex-start; }
@@ -236,6 +258,29 @@
   color: inherit; opacity: 0.45; display: inline-flex; align-items: center; }
 .skiff-ui .plus-b:hover { opacity: 1; }
 .skiff-ui .plus-b svg { width: 10px; height: 10px; display: block; }
+
+/* ---- comment card: read-only hover view and inline editor built by statusbar.js --------------- */
+.skiff-ui.comment-card { position: fixed; z-index: 2147483647; box-sizing: border-box;
+  max-width: min(360px, calc(100vw - 16px)); padding: 8px 10px; border-radius: 8px;
+  color: var(--skiff-bar-fg, oklch(0.9 0 0));
+  background: var(--skiff-bar-bg, oklch(0 0 0 / 0.1));
+  backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
+  -webkit-backdrop-filter: blur(var(--skiff-blur, 12px)) saturate(1.4);
+  box-shadow: 0 0 0 1px var(--m-line), 0 8px 24px oklch(0 0 0 / 0.3);
+  font: var(--skiff-font, 12px monospace); pointer-events: auto; }
+.skiff-ui.comment-card .comment-text { white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 220px; overflow: auto; line-height: 1.45; user-select: text; cursor: pointer; }
+.skiff-ui.comment-card .comment-empty { color: var(--m-muted); cursor: pointer; }
+.skiff-ui.comment-card .comment-foot { margin-top: 4px; color: var(--m-muted); font-size: 10px; }
+.skiff-ui.comment-card textarea { display: block; width: 300px; max-width: calc(100vw - 36px);
+  height: 96px; box-sizing: border-box; resize: vertical; padding: 5px 6px;
+  border: 1px solid var(--m-line); border-radius: 5px; outline: none;
+  color: inherit; background: var(--m-chip); font: inherit; }
+.skiff-ui.comment-card textarea:focus { border-color: var(--m-sel); }
+.skiff-ui.comment-card .comment-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
+.skiff-ui.comment-card .comment-actions button { padding: 2px 9px; border-radius: 5px; cursor: pointer;
+  border: 1px solid var(--m-line); color: inherit; background: var(--m-chip); font: inherit; font-size: 11px; }
+.skiff-ui.comment-card .comment-actions button.save { border-color: var(--m-sel); color: var(--m-sel); }
 `;
     if (typeof window.__skiff_style === 'function') {
       window.__skiff_style('skiff-ui-style', css);

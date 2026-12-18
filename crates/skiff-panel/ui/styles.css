@@ -349,6 +349,19 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 }
 .meta i { font-style: normal; }
 
+/* a page with a note wears a comment mark after its title; hover shows the note in a fixed card */
+.cmt { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--sel); cursor: default; }
+.cmt svg { display: block; }
+.row1 > .link + .cmt { margin-left: 3px; }
+.comment-pop {
+  position: fixed; z-index: 40; max-width: min(360px, calc(100vw - 16px));
+  background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  box-shadow: 0 6px 16px oklch(0 0 0 / 0.22); padding: 6px 9px;
+  color: var(--fg); font-size: 11px; line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
+}
+
 /* the whole log on hover: fixed, so the tree's scroll cannot cut it off, and
    pointer-events:none, so it can never sit under the cursor and stay open */
 .times {

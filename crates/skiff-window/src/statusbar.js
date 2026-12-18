@@ -50,6 +50,12 @@
   let hint = ''
   let link = ''
   let picker = null
+  let commentCard = null
+  let commentAnchor = null
+  let commentEditing = false
+  let commentHover = false
+  let commentHideT = 0
+  let commentSaving = false
   let consoleBar = null
   let consoleMsgEl = null
   let consoleScrollEl = null
@@ -292,6 +298,7 @@
       tags: plain,
       tagIds: ids,
       leafOnly: !wantsFullPath(cfg.consoleRowTagPath),
+      comment: page.comment || '',
     }
   }
 
@@ -311,6 +318,9 @@
           onAdd: (anchor) => clickTagPicker(anchor),
           onAddEnter: (anchor) => hoverTagPicker(anchor),
           onAddLeave: () => leaveTagPicker(),
+          onComment: (anchor) => openCommentEditor(anchor),
+          onCommentEnter: (anchor) => showCommentHover(anchor),
+          onCommentLeave: () => leaveCommentHover(),
         }, window.SkiffUI.Controls)
         tagUi = window.SkiffUI.mount(tagsEl, {
           state: stateForUi,
@@ -356,6 +366,7 @@
     paintScroll()
     paintMessage()
     paintControls()
+    refreshCommentCard()
   }
 
   function paintMessage() {
@@ -470,10 +481,11 @@
     if (!page) {
       if (ui) ui.set(null)
       if (tagUi) tagUi.set(null)
+      if (commentCard) closeCommentCard()
       return
     }
     const st = stateForUi()
-    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.aversion, st.tagIds.join(','), st.leafOnly].join('|')
+    const nextSig = [st.read, st.pinned, st.importance, st.urgency, st.aversion, st.tagIds.join(','), st.leafOnly, st.comment].join('|')
     if (nextSig === sig) return
     sig = nextSig
     if (ui) ui.set(st)
@@ -571,6 +583,162 @@
     }
     scheduleRefresh()
     if (picker) picker.setChosen(new Set(page._plainTags.map((t) => t.id)))
+  }
+
+  // ---- comment card --------------------------------------------------------
+  // The status bar's comment button: hovering shows the page's note in a floating card, clicking
+  // opens the editor in that same card. The note lives in the store (`/set_comment`), so it stays
+  // with the page and travels in `/page_get`, `/ctx_pages` and delta rows.
+  function cancelCommentHide() {
+    if (commentHideT) { clearTimeout(commentHideT); commentHideT = 0 }
+  }
+  function closeCommentCard() {
+    cancelCommentHide()
+    commentHover = false
+    commentEditing = false
+    commentSaving = false
+    if (commentCard) { commentCard.remove(); commentCard = null }
+    commentAnchor = null
+  }
+  function scheduleCommentHide() {
+    cancelCommentHide()
+    if (commentEditing) return
+    commentHideT = setTimeout(() => {
+      commentHideT = 0
+      if (!commentHover && !commentEditing) closeCommentCard()
+    }, 180)
+  }
+  function ensureCommentCard() {
+    if (commentCard) return commentCard
+    const card = document.createElement('div')
+    card.className = 'skiff-ui comment-card'
+    card.addEventListener('mouseenter', () => { commentHover = true; cancelCommentHide() })
+    card.addEventListener('mouseleave', () => {
+      commentHover = false
+      if (!commentEditing) scheduleCommentHide()
+    })
+    card.addEventListener('mousedown', (e) => e.stopPropagation())
+    document.documentElement.appendChild(card)
+    commentCard = card
+    return card
+  }
+  function placeCommentCard(anchor) {
+    if (!commentCard || !anchor) return
+    const r = anchor.getBoundingClientRect()
+    const w = commentCard.offsetWidth || 240
+    const h = commentCard.offsetHeight || 44
+    const left = Math.max(4, Math.min(r.left, window.innerWidth - w - 4))
+    let top = r.top - h - 6
+    if (top < 4) top = Math.min(window.innerHeight - h - 4, r.bottom + 6)
+    commentCard.style.left = left + 'px'
+    commentCard.style.top = Math.max(4, top) + 'px'
+  }
+  function renderCommentRead(anchor) {
+    if (!page) return
+    const card = ensureCommentCard()
+    commentEditing = false
+    const text = String(page.comment || '')
+    card.replaceChildren()
+    const body = document.createElement('div')
+    body.className = text ? 'comment-text' : 'comment-empty'
+    body.textContent = text || '还没有评论 — 点击添加'
+    body.addEventListener('click', () => openCommentEditor(anchor))
+    card.appendChild(body)
+    if (text) {
+      const foot = document.createElement('div')
+      foot.className = 'comment-foot'
+      foot.textContent = '点击编辑'
+      card.appendChild(foot)
+    }
+    card.style.display = 'block'
+    placeCommentCard(anchor)
+  }
+  function openCommentEditor(anchor) {
+    if (!page) return
+    if (anchor) commentAnchor = anchor
+    if (!commentAnchor) return
+    commentHover = true
+    commentEditing = true
+    cancelCommentHide()
+    const card = ensureCommentCard()
+    card.replaceChildren()
+    const input = document.createElement('textarea')
+    input.className = 'comment-input'
+    input.placeholder = '写评论…'
+    input.value = page.comment || ''
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        input.blur()
+        closeCommentCard()
+      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault()
+        e.stopPropagation()
+        void saveComment(input.value)
+      }
+    })
+    const actions = document.createElement('div')
+    actions.className = 'comment-actions'
+    const cancel = document.createElement('button')
+    cancel.type = 'button'
+    cancel.textContent = '取消'
+    cancel.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      input.blur()
+      closeCommentCard()
+    })
+    const save = document.createElement('button')
+    save.type = 'button'
+    save.className = 'save'
+    save.textContent = '保存'
+    save.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      void saveComment(input.value)
+    })
+    actions.append(cancel, save)
+    card.append(input, actions)
+    card.style.display = 'block'
+    placeCommentCard(commentAnchor)
+    setTimeout(() => {
+      try {
+        input.focus()
+        input.setSelectionRange(input.value.length, input.value.length)
+      } catch { /* focus is enough */ }
+    }, 0)
+  }
+  async function saveComment(text) {
+    if (!page || commentSaving) return
+    const id = pageId
+    commentSaving = true
+    const r = await ask('/set_comment', { page_id: id, comment: text })
+    commentSaving = false
+    if (!r || r.ok === false) {
+      flashMessage(r && r.err ? `评论保存失败: ${r.err}` : '评论保存失败')
+      return
+    }
+    if (page && pageId === id) {
+      page.comment = typeof r.comment === 'string' ? r.comment : String(text || '').trim()
+      paint()
+    }
+    closeCommentCard()
+  }
+  function showCommentHover(anchor) {
+    if (!page || commentEditing) return
+    commentAnchor = anchor
+    commentHover = true
+    cancelCommentHide()
+    renderCommentRead(anchor)
+  }
+  function leaveCommentHover() {
+    commentHover = false
+    if (!commentEditing) scheduleCommentHide()
+  }
+  function refreshCommentCard() {
+    if (!commentCard || commentEditing || !commentAnchor) return
+    if (commentHover) renderCommentRead(commentAnchor)
   }
 
   let tagHover = false

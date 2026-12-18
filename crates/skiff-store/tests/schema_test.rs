@@ -1052,3 +1052,35 @@ fn page_state_keeps_a_negative_rating_in_v3_and_reads_v2_as_zero() {
     assert_eq!(s.page_state(page).unwrap().aversion, 0);
     assert_eq!(s.page_state(page).unwrap().encode()[0], PageStateBlob::VERSION_V2);
 }
+
+#[test]
+fn page_state_stores_a_comment_in_v4_and_clears_back_to_v2() {
+    let commented = PageStateBlob {
+        importance: 1,
+        urgency: 2,
+        pinned: 9,
+        done: 10,
+        comment: "first line\n第二行".to_string(),
+        ..Default::default()
+    };
+    let bytes = commented.encode();
+    assert_eq!(bytes[0], PageStateBlob::VERSION_V4);
+    assert_eq!(PageStateBlob::decode(&bytes), Some(commented));
+
+    // A truncated comment payload is unreadable, never guessed.
+    let mut torn = bytes.clone();
+    torn.pop();
+    assert_eq!(PageStateBlob::decode(&torn), None);
+
+    let (_d, mut s) = open_tmp();
+    let page = 9;
+    s.set_page_comment(page, "  first line\n第二行  ").unwrap();
+    let state = s.page_state(page).unwrap();
+    assert_eq!(state.comment, "first line\n第二行");
+    assert_eq!(state.encode()[0], PageStateBlob::VERSION_V4);
+
+    s.set_page_comment(page, "   ").unwrap();
+    let cleared = s.page_state(page).unwrap();
+    assert_eq!(cleared.comment, "");
+    assert_eq!(cleared.encode()[0], PageStateBlob::VERSION_V2);
+}
