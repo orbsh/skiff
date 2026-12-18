@@ -131,10 +131,12 @@ activation or a CSP-friendly page script; success or failure is shown in the sta
 no native backend answers.
 
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
-base / Shift / Alt / Alt+Shift zones coloured by function group (hover a zone for its binding, hover
-a row of the borderless table below to light its keys), followed by every binding with its effective
-keys, label, help and group in the declared group order (Modes, Tabs, Move, Page, plus the synthetic
-Windows rows for `<digit>s` and `Alt+digit`). Esc or `?` closes it and reports `/session_done`.
+base / Shift / Alt / Alt+Shift zones coloured by function group. Below it is a borderless
+two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
+line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
+hovering a zone lights the matching entry and shows the binding's tooltip. Every binding appears in
+its declared group order (Modes, Tabs, Move, Page, plus the synthetic Windows rows for `<digit>s`
+and `Alt+digit`). Esc or `?` closes it and reports `/session_done`.
 
 ## Configuration
 

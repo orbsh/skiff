@@ -202,11 +202,11 @@
       .help-group{display:flex;align-items:center;gap:6px;margin:12px 0 4px;color:#9fb0c2;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
       .help-group:first-child{margin-top:4px}
       .help-dot{width:8px;height:8px;border-radius:2px;display:inline-block;flex:0 0 auto}
-      .help-row{display:grid;grid-template-columns:minmax(8em,11em) minmax(10em,15em) minmax(0,1fr);gap:10px;align-items:baseline;padding:3px 6px;border-radius:4px}
-      .help-row.hot{background:rgba(255,255,255,.1)}
-      .help-keys{color:#ffd479;white-space:pre-wrap}
-      .help-label{color:#e6eef7}
-      .help-help{color:#aebbc9}
+      .help-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px}
+      .help-cell{display:flex;align-items:baseline;gap:10px;padding:3px 6px;border-radius:4px;min-width:0}
+      .help-cell.hot{background:rgba(255,255,255,.1)}
+      .help-keys{flex:0 0 9em;color:#ffd479;white-space:normal}
+      .help-label{color:#e6eef7;min-width:0}
     `
     box.appendChild(style)
 
@@ -226,7 +226,7 @@
     const zonesByKey = makeZones(rows)
 
     const clearHover = () => {
-      for (const node of box.querySelectorAll('.kb-zone.hot, .help-row.hot')) node.classList.remove('hot')
+      for (const node of box.querySelectorAll('.kb-zone.hot, .help-cell.hot')) node.classList.remove('hot')
       if (tipEl) tipEl.style.display = 'none'
     }
     const placeTip = (event) => {
@@ -253,7 +253,7 @@
       placeTip(event)
     }
     const hoverZones = (action) => {
-      for (const node of box.querySelectorAll(`.help-row[data-action="${action}"]`)) node.classList.add('hot')
+      for (const node of box.querySelectorAll(`.help-cell[data-action="${action}"]`)) node.classList.add('hot')
     }
     const hoverRows = (action) => {
       for (const node of box.querySelectorAll(`.kb-zone[data-action="${action}"]`)) node.classList.add('hot')
@@ -350,46 +350,95 @@
 
     const legend = document.createElement('div')
     legend.className = 'kb-legend'
-    legend.textContent = 'top-right = Shift · bottom-left = Alt · top-left = Alt+Shift · colour = function group · hover a key or a row'
+    legend.textContent = 'top-right = Shift · bottom-left = Alt · top-left = Alt+Shift · colour = function group · hover a key or a table entry'
     box.appendChild(legend)
 
-    // ---- borderless function -> keys table --------------------------------
+    // ---- borderless function -> keys table, two entries per line -----------
+    // Same-family rows share a line: related bindings are read side by side, not as a long single
+    // column. Actions absent from a pair (config overrides / unknown actions) fall through to the
+    // leftovers at the end of their group.
+    const pairsFor = {
+      Modes: [
+        ['index', 'indexSurfaces'], ['pages', 'command'], ['hint', 'hintTab'],
+        ['hintTabBg', 'omnibarWindow'], ['omnibar', 'omnibarTab'], ['insert', 'help'],
+      ],
+      Tabs: [['nextTab', 'prevTab']],
+      Move: [
+        ['halfUp', 'halfDown'], ['pageUp', 'pageDown'], ['lineUp', 'lineDown'],
+        ['columnLeft', 'columnRight'], ['top', 'bottom'],
+      ],
+      Page: [
+        ['historyBack', 'historyForward'], ['reload', 'find'], ['exportMd', 'yank'],
+        ['close', 'closeUnread'], ['fillPassword'],
+      ],
+      Windows: [['hintPrefix', 'moveTo']],
+    }
+    const grouped = []
+    const groupRows = new Map()
+    for (const b of rows) {
+      const groupName = b.group || 'Other'
+      if (!groupRows.has(groupName)) {
+        groupRows.set(groupName, [])
+        grouped.push(groupName)
+      }
+      groupRows.get(groupName).push(b)
+    }
     const table = document.createElement('div')
     table.className = 'help-table'
     box.appendChild(table)
-    let group = null
-    for (const b of rows) {
-      const groupName = b.group || 'Other'
-      if (groupName !== group) {
-        group = groupName
-        const h = document.createElement('div')
-        h.className = 'help-group'
-        const dot = document.createElement('span')
-        dot.className = 'help-dot'
-        dot.style.background = colorFor(group)
-        h.append(dot, document.createTextNode(group))
-        table.appendChild(h)
+    for (const groupName of grouped) {
+      const groupList = groupRows.get(groupName)
+      const h = document.createElement('div')
+      h.className = 'help-group'
+      const dot = document.createElement('span')
+      dot.className = 'help-dot'
+      dot.style.background = colorFor(groupName)
+      h.append(dot, document.createTextNode(groupName))
+      table.appendChild(h)
+
+      const byAction = new Map(groupList.map((b) => [b.action, b]))
+      const used = new Set()
+      const lines = []
+      for (const pair of pairsFor[groupName] || []) {
+        const line = []
+        for (const action of pair) {
+          const b = byAction.get(action)
+          if (!b || used.has(action)) continue
+          used.add(action)
+          line.push(b)
+        }
+        if (line.length) lines.push(line)
       }
-      const row = document.createElement('div')
-      row.className = 'help-row'
-      row.dataset.action = b.action || ''
-      const keys = document.createElement('span')
-      keys.className = 'help-keys'
-      keys.textContent = (b.keys || []).join(' / ') || '—'
-      const label = document.createElement('span')
-      label.className = 'help-label'
-      label.textContent = b.label || b.action
-      const help = document.createElement('span')
-      help.className = 'help-help'
-      help.textContent = b.help || ''
-      row.append(keys, label, help)
-      row.addEventListener('pointerenter', () => {
-        clearHover()
-        row.classList.add('hot')
-        hoverRows(b.action || '')
-      })
-      row.addEventListener('pointerleave', clearHover)
-      table.appendChild(row)
+      const rest = groupList.filter((b) => !used.has(b.action))
+      for (let i = 0; i < rest.length; i += 2) lines.push(rest.slice(i, i + 2))
+
+      for (const line of lines) {
+        const lineEl = document.createElement('div')
+        lineEl.className = 'help-line'
+        for (const b of line) {
+          const cell = document.createElement('div')
+          cell.className = 'help-cell'
+          cell.dataset.action = b.action || ''
+          const keys = document.createElement('span')
+          keys.className = 'help-keys'
+          const keyText = (b.keys || []).join(' / ') || '—'
+          keys.textContent = keyText
+          const label = document.createElement('span')
+          label.className = 'help-label'
+          label.textContent = b.label || b.action
+          cell.append(keys, label)
+          cell.addEventListener('pointerenter', (event) => {
+            clearHover()
+            cell.classList.add('hot')
+            hoverRows(b.action || '')
+            showTip(event, { spec: keyText, label: b.label || b.action, help: b.help || '' })
+          })
+          cell.addEventListener('pointermove', placeTip)
+          cell.addEventListener('pointerleave', clearHover)
+          lineEl.appendChild(cell)
+        }
+        table.appendChild(lineEl)
+      }
     }
   }
 
