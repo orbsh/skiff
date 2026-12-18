@@ -17,6 +17,7 @@
 //! or not, so markdown extraction does not pay for a second render.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
@@ -24,16 +25,15 @@ use cef::*;
 
 /// What the collector was asked to do, and what it has so far. All of it is UI-thread state: every
 /// callback below runs on CEF's UI thread, which is also the thread that entered the message loop.
+/// Several jobs may be in flight at once — each one owns a hidden browser, its own client and its
+/// own reply channel — so the callbacks carry the job id rather than reading one global slot.
 struct Job {
-    /// Identifies this job against a delayed teardown from an earlier one.
-    seq: u64,
     url: String,
     out: std::path::PathBuf,
     size: (i32, i32),
     /// Keep the page's chrome (hints, rail, scrollbar) — a preview of what a tab would draw.
     scripts: bool,
     browser: Option<Browser>,
-    browser_id: Option<i32>,
     title: String,
     /// The last composited frame, RGBA, `size.0 * size.1 * 4` bytes.
     frame: Vec<u8>,
@@ -43,13 +43,17 @@ struct Job {
     retries: u8,
     /// Printed once, at the end.
     done: bool,
+    /// The browser for this job has been created (or creation was refused).
+    started: bool,
+    /// The answer kept until the browser closes and the job is finalized.
+    answer: Option<Result<String, String>>,
     /// A browser-process capture: the answer goes back over this channel on close and the message
     /// loop keeps running. A standalone `skiffd collect` has no reply and quits its loop instead.
     reply: Option<Sender<Result<String, String>>>,
 }
 
 thread_local! {
-    static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
+    static JOBS: RefCell<HashMap<u64, Job>> = RefCell::new(HashMap::new());
 }
 
 /// True in the long-lived browser process, where closing a collector browser must not end the
@@ -67,48 +71,62 @@ pub fn run(
 ) -> Result<String, String> {
     let size = (1280, 900);
     EMBEDDED.store(false, Ordering::Relaxed);
-    JOB.with(|slot| {
-        *slot.borrow_mut() = Some(Job {
-            seq: NEXT_JOB.fetch_add(1, Ordering::Relaxed),
-            url: url.to_string(),
-            out: out.to_path_buf(),
-            size,
-            scripts,
-            browser: None,
-            browser_id: None,
-            title: String::new(),
-            frame: Vec::new(),
-            finalizing: false,
-            retries: 0,
-            done: false,
-            reply: None,
-        });
+    let job_id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+    JOBS.with(|jobs| {
+        jobs.borrow_mut().insert(
+            job_id,
+            Job {
+                url: url.to_string(),
+                out: out.to_path_buf(),
+                size,
+                scripts,
+                browser: None,
+                title: String::new(),
+                frame: Vec::new(),
+                finalizing: false,
+                retries: 0,
+                done: false,
+                started: false,
+                answer: None,
+                reply: None,
+            },
+        );
     });
-    crate::boot_windowless(cache_dir)?;
+    if let Err(why) = crate::boot_windowless(cache_dir) {
+        JOBS.with(|jobs| jobs.borrow_mut().remove(&job_id));
+        return Err(why);
+    }
     // The loop has ended; whatever the collector wrote is the answer.
     let answer = RESULT.with(|slot| slot.borrow_mut().take());
     answer.unwrap_or_else(|| Err("the collector never produced an answer".to_string()))
 }
 
 thread_local! {
-    /// The one JSON line the run ends with, set by `finish`.
+    /// The one JSON line the run ends with, set by `finalize` for a standalone run.
     static RESULT: RefCell<Option<Result<String, String>>> = const { RefCell::new(None) };
 }
 
-/// Called from `on_context_initialized` when a collector job is waiting: start the hidden browser.
+/// Called from `on_context_initialized` when a collector job is waiting: start the hidden browsers.
 pub fn start() -> bool {
-    if JOB.with(|slot| slot.borrow().is_none()) {
-        return false;
+    let ids: Vec<u64> = JOBS.with(|jobs| {
+        jobs.borrow()
+            .iter()
+            .filter(|(_, job)| !job.started && !job.done)
+            .map(|(id, _)| *id)
+            .collect()
+    });
+    for id in &ids {
+        begin(*id);
     }
-    begin();
-    true
+    !ids.is_empty()
 }
 
 /// A capture inside the running browser process — the profile/session is the one the windows use.
 ///
 /// A separate `skiffd collect` process cannot share that profile (chromium's ProcessSingleton), so
 /// asking the browser process to run a hidden windowless browser is the only way a saved link or a
-/// hover thumbnail sees the cookies the reader already signed in with.
+/// hover thumbnail sees the cookies the reader already signed in with. Several captures may run at
+/// once, each with its own hidden browser and job id.
 pub fn embedded(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
     EMBEDDED.store(true, Ordering::Relaxed);
     let (reply, answer) = std::sync::mpsc::channel();
@@ -129,40 +147,42 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            let busy = JOB.with(|slot| slot.borrow().is_some());
-            if busy {
-                let _ = self.reply.send(Err("the collector is already capturing a page".into()));
-                return;
-            }
-            JOB.with(|slot| {
-                *slot.borrow_mut() = Some(Job {
-                    seq: NEXT_JOB.fetch_add(1, Ordering::Relaxed),
-                    url: self.url.clone(),
-                    out: self.out.clone(),
-                    size: (1280, 900),
-                    scripts: self.scripts,
-                    browser: None,
-                    browser_id: None,
-                    title: String::new(),
-                    frame: Vec::new(),
-                    finalizing: false,
-                    retries: 0,
-                    done: false,
-                    reply: Some(self.reply.clone()),
-                });
+            let job_id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+            JOBS.with(|jobs| {
+                jobs.borrow_mut().insert(
+                    job_id,
+                    Job {
+                        url: self.url.clone(),
+                        out: self.out.clone(),
+                        size: (1280, 900),
+                        scripts: self.scripts,
+                        browser: None,
+                        title: String::new(),
+                        frame: Vec::new(),
+                        finalizing: false,
+                        retries: 0,
+                        done: false,
+                        started: true,
+                        answer: None,
+                        reply: Some(self.reply.clone()),
+                    },
+                );
             });
-            RESULT.with(|slot| *slot.borrow_mut() = None);
-            begin();
+            begin(job_id);
         }
     }
 }
 
-/// Start the hidden windowless browser for the job in `JOB` (the UI thread owns both).
-fn begin() {
-    let Some((url, scripts)) = JOB.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|job| (job.url.clone(), job.scripts))
+/// Start the hidden windowless browser for one job (the UI thread owns the map).
+fn begin(job_id: u64) {
+    let Some((url, scripts)) = JOBS.with(|jobs| {
+        let mut jobs = jobs.borrow_mut();
+        let job = jobs.get_mut(&job_id)?;
+        if job.started && job.browser.is_some() {
+            return None;
+        }
+        job.started = true;
+        Some((job.url.clone(), job.scripts))
     }) else {
         return;
     };
@@ -173,7 +193,7 @@ fn begin() {
     // before a windowless browser may exist.
     window_info = window_info.set_as_windowless(0);
 
-    let mut client = ShotClient::new();
+    let mut client = ShotClient::new(job_id);
     let url = CefString::from(url.as_str());
     // One definition of a page's settings (`app::paper_settings`), plus the rate this one paints at:
     // 30 is CEF's documented default and 0 would be clamped to 1, i.e. a still frame cached from a
@@ -198,10 +218,10 @@ fn begin() {
         None,
     );
     if created == 0 {
-        finish(Err("browser_host_create_browser failed".into()));
+        finish(job_id, Err("browser_host_create_browser failed".into()));
     } else {
         // A page that never finishes loading must not hang the daemon.
-        let mut watchdog = Watchdog::new();
+        let mut watchdog = Watchdog::new(job_id);
         post_delayed_task(ThreadId::UI, Some(&mut watchdog), WATCHDOG_MS);
     }
 }
@@ -212,54 +232,61 @@ const WATCHDOG_MS: i64 = 15_000;
 const SETTLE_MS: i64 = 600;
 
 wrap_task! {
-    struct Watchdog;
+    struct Watchdog {
+        job: u64,
+    }
 
     impl Task {
         fn execute(&self) {
             // Only fires if nothing finished the job: a finished job posts no answer twice.
-            let pending = JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| !job.done));
+            let pending = JOBS.with(|jobs| {
+                jobs.borrow().get(&self.job).is_some_and(|job| !job.done)
+            });
             if pending {
-                finish(Err("timed out waiting for the page".into()));
+                finish(self.job, Err("timed out waiting for the page".into()));
             }
         }
     }
 }
 
 wrap_task! {
-    struct Settle;
+    struct Settle {
+        job: u64,
+    }
 
     impl Task {
         fn execute(&self) {
             // Take the last composited frame and encode it off the UI thread. Encoding a 1280x900
             // frame (histogram + WebP) is real work; the windows must not wait for it.
-            let mut retry = false;
-            let work = JOB.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                let job = slot.as_mut()?;
+            let (retry, work) = JOBS.with(|jobs| {
+                let mut jobs = jobs.borrow_mut();
+                let Some(job) = jobs.get_mut(&self.job) else {
+                    return (false, None);
+                };
                 if job.done || job.finalizing {
-                    return None;
+                    return (false, None);
                 }
                 if job.frame.is_empty() && job.retries < 3 {
                     job.retries += 1;
-                    retry = true;
-                    return None;
+                    return (true, None);
                 }
                 job.finalizing = true;
                 let frame = std::mem::take(&mut job.frame);
-                Some((job.out.clone(), job.size, job.title.clone(), frame))
+                (false, Some((job.out.clone(), job.size, job.title.clone(), frame)))
             });
             if retry {
-                let mut again = Settle::new();
+                let mut again = Settle::new(self.job);
                 post_delayed_task(ThreadId::UI, Some(&mut again), 500);
                 return;
             }
             if let Some((out, size, title, frame)) = work {
+                let job = self.job;
                 std::thread::spawn(move || {
                     let (ok, text) = match encode_capture(&out, size, &title, &frame) {
                         Ok(text) => (true, text),
                         Err(err) => (false, err),
                     };
-                    let mut done = Captured::new(ok, text);
+                    let mut done = Captured::new(job, ok, text);
                     post_delayed_task(ThreadId::UI, Some(&mut done), 0);
                 });
             }
@@ -297,6 +324,7 @@ fn encode_capture(
 
 wrap_task! {
     struct Captured {
+        job: u64,
         ok: bool,
         text: String,
     }
@@ -308,7 +336,7 @@ wrap_task! {
             } else {
                 Err(self.text.clone())
             };
-            finish(answer);
+            finish(self.job, answer);
         }
     }
 }
@@ -499,31 +527,34 @@ fn write_webp(path: &std::path::Path, width: i32, height: i32, rgba: &[u8]) -> R
     Ok(())
 }
 
-/// End the job: record the answer, close the browser, and let the loop end when it is gone.
-fn finish(answer: Result<String, String>) {
-    let already = JOB.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        match slot.as_mut() {
-            Some(job) => std::mem::replace(&mut job.done, true),
-            None => true,
+/// End one job: record the answer, close its browser, and let finalize answer its caller.
+fn finish(job_id: u64, answer: Result<String, String>) {
+    let already = JOBS.with(|jobs| {
+        let mut jobs = jobs.borrow_mut();
+        let Some(job) = jobs.get_mut(&job_id) else {
+            return true;
+        };
+        if job.done {
+            return true;
         }
+        job.done = true;
+        job.answer = Some(answer);
+        false
     });
     if already {
         return;
     }
-    RESULT.with(|slot| *slot.borrow_mut() = Some(answer));
     // Out of the callback and into a task: closing a browser from inside its own load handler is
     // re-entrancy CEF answers with a trap (measured: SIGTRAP the first time a page failed to load).
-    let mut end = End::new();
+    let mut end = End::new(job_id);
     post_delayed_task(ThreadId::UI, Some(&mut end), 0);
 }
 
-/// The teardown itself: close the browser, or end the loop when there is nothing to close.
-fn end_now() {
-    let seq = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.seq).unwrap_or(0));
-    let browser = JOB.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
+/// The teardown itself: close the job's browser, or finalize it when there is nothing to close.
+fn end_now(job_id: u64) {
+    let browser = JOBS.with(|jobs| {
+        jobs.borrow_mut()
+            .get_mut(&job_id)
             .and_then(|job| job.browser.take())
     });
     match browser {
@@ -532,75 +563,77 @@ fn end_now() {
                 host.close_browser(1);
             }
             // `on_before_close` is what normally clears the job. A windowless browser whose close
-            // never reports back must not leave `JOB` occupied for ever — then every later capture
-            // answers "already capturing" and the page keeps no thumbnail at all.
-            let mut force = ForceEnd::new(seq);
+            // never reports back must not leave its slot occupied for ever.
+            let mut force = ForceEnd::new(job_id);
             post_delayed_task(ThreadId::UI, Some(&mut force), 1_500);
         }
-        None => {
-            if JOB.with(|slot| slot.borrow().as_ref().is_some_and(|job| job.reply.is_some())) {
-                close_embedded();
-            } else {
-                quit_message_loop();
-            }
-        }
+        None => finalize(job_id),
     }
 }
 
 wrap_task! {
     struct ForceEnd {
-        seq: u64,
+        job: u64,
     }
 
     impl Task {
         fn execute(&self) {
-            let same = JOB.with(|slot| {
-                slot.borrow().as_ref().is_some_and(|job| job.seq == self.seq && job.done)
+            let same = JOBS.with(|jobs| {
+                jobs.borrow()
+                    .get(&self.job)
+                    .is_some_and(|job| job.done)
             });
             if !same {
                 return;
             }
-            if EMBEDDED.load(Ordering::Relaxed) {
-                close_embedded();
-            } else {
-                quit_message_loop();
-            }
+            finalize(self.job);
         }
     }
 }
 
-/// Finish a browser-process capture: hand the answer to the waiting control request, clear the job,
-/// and leave the message loop alone.
-fn close_embedded() {
-    let reply = JOB.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .and_then(|job| job.reply.take())
-    });
-    let answer = RESULT
-        .with(|slot| slot.borrow_mut().take())
+/// Remove one job and hand its answer either to its waiting control request or to the standalone
+/// loop. Embedded jobs never end the message loop; a standalone run ends it here.
+fn finalize(job_id: u64) {
+    let Some(job) = JOBS.with(|jobs| jobs.borrow_mut().remove(&job_id)) else {
+        return;
+    };
+    let answer = job
+        .answer
         .unwrap_or_else(|| Err("the collector never produced an answer".to_string()));
-    JOB.with(|slot| *slot.borrow_mut() = None);
-    if let Some(reply) = reply {
+    if let Some(reply) = job.reply {
         let _ = reply.send(answer);
+        return;
+    }
+    RESULT.with(|slot| *slot.borrow_mut() = Some(answer));
+    if !EMBEDDED.load(Ordering::Relaxed) {
+        quit_message_loop();
     }
 }
 
 wrap_task! {
-    struct End {}
+    struct End {
+        job: u64,
+    }
     impl Task {
         fn execute(&self) {
-            end_now();
+            end_now(self.job);
         }
     }
 }
 
 wrap_render_handler! {
-    struct Painter;
+    struct Painter {
+        job: u64,
+    }
 
     impl RenderHandler {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
-            let size = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.size).unwrap_or((1280, 900)));
+            let size = JOBS.with(|jobs| {
+                jobs.borrow()
+                    .get(&self.job)
+                    .map(|job| job.size)
+                    .unwrap_or((1280, 900))
+            });
             if let Some(rect) = rect {
                 *rect = Rect { x: 0, y: 0, width: size.0, height: size.1 };
             }
@@ -622,8 +655,8 @@ wrap_render_handler! {
             let len = width as usize * height as usize * 4;
             // SAFETY: CEF hands over `width * height * 4` bytes of BGRA that live for this call.
             let pixels = unsafe { std::slice::from_raw_parts(buffer, len) };
-            JOB.with(|slot| {
-                if let Some(job) = slot.borrow_mut().as_mut() {
+            JOBS.with(|jobs| {
+                if let Some(job) = jobs.borrow_mut().get_mut(&self.job) {
                     if job.done || job.finalizing {
                         return;
                     }
@@ -669,7 +702,9 @@ const TITLE_JS: &str = r#"
 "#;
 
 wrap_load_handler! {
-    struct Loading;
+    struct Loading {
+        job: u64,
+    }
 
     impl LoadHandler {
         fn on_load_end(
@@ -691,7 +726,7 @@ wrap_load_handler! {
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
             // thumbnail 600ms late.
-            let mut settle = Settle::new();
+            let mut settle = Settle::new(self.job);
             post_delayed_task(ThreadId::UI, Some(&mut settle), SETTLE_MS);
         }
 
@@ -712,19 +747,21 @@ wrap_load_handler! {
             }
             let text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed = failed_url.map(CefString::to_string).unwrap_or_default();
-            finish(Err(format!("{error_code:?} {text} — {failed}")));
+            finish(self.job, Err(format!("{error_code:?} {text} — {failed}")));
         }
     }
 }
 
 wrap_display_handler! {
-    struct Titles;
+    struct Titles {
+        job: u64,
+    }
 
     impl DisplayHandler {
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let Some(title) = title {
-                JOB.with(|slot| {
-                    if let Some(job) = slot.borrow_mut().as_mut() {
+                JOBS.with(|jobs| {
+                    if let Some(job) = jobs.borrow_mut().get_mut(&self.job) {
                         job.title = title.to_string();
                     }
                 });
@@ -734,7 +771,9 @@ wrap_display_handler! {
 }
 
 wrap_life_span_handler! {
-    struct Life;
+    struct Life {
+        job: u64,
+    }
 
     impl LifeSpanHandler {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -747,53 +786,46 @@ wrap_life_span_handler! {
                 host.was_resized();
             }
             let id = crate::app::retain_browser(&browser);
-            let browser_id = Some(browser.identifier());
-            JOB.with(|slot| {
-                if let Some(job) = slot.borrow_mut().as_mut() {
+            JOBS.with(|jobs| {
+                if let Some(job) = jobs.borrow_mut().get_mut(&self.job) {
                     job.browser = id;
-                    job.browser_id = browser_id;
                 }
             });
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            // The collector has nothing left to do once its only browser is gone. A standalone run
+            // The collector has nothing left to do once its browser is gone. A standalone run
             // ends its process here; an embedded capture answers its control request and stays alive.
-            if !EMBEDDED.load(Ordering::Relaxed) {
-                quit_message_loop();
-                return;
-            }
-            let id = browser.map(|b| b.identifier());
-            let ours = JOB.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .is_some_and(|job| job.browser_id.is_some() && job.browser_id == id)
-            });
+            let ours = JOBS.with(|jobs| jobs.borrow().contains_key(&self.job));
             if ours {
-                close_embedded();
+                finalize(self.job);
+            } else if !EMBEDDED.load(Ordering::Relaxed) {
+                quit_message_loop();
             }
         }
     }
 }
 
 wrap_client! {
-    struct ShotClient;
+    struct ShotClient {
+        job: u64,
+    }
 
     impl Client {
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(crate::app::request_handler())
         }
         fn render_handler(&self) -> Option<RenderHandler> {
-            Some(Painter::new())
+            Some(Painter::new(self.job))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(Loading::new())
+            Some(Loading::new(self.job))
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Titles::new())
+            Some(Titles::new(self.job))
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(Life::new())
+            Some(Life::new(self.job))
         }
         // The channel a window has, and for the same reason: a collector that renders with `--scripts`
         // runs the page's own scripts, and they ask the same verbs.
