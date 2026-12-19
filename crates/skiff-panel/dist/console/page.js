@@ -231,7 +231,7 @@ export function mount(scope) {
         catch { /* cache */ }
     };
     const tree = el("main", {
-        class: "tree",
+        class: "tree page-tree",
         onScroll: () => {
             rememberScroll();
             if (tree.scrollTop + tree.clientHeight + 240 >= tree.scrollHeight) {

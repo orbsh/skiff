@@ -227,7 +227,7 @@ export function mount(scope: Scope): View {
     try { sessionStorage.setItem(SCROLL_KEY, String(top)); } catch { /* cache */ }
   };
   const tree = el("main", {
-    class: "tree",
+    class: "tree page-tree",
     onScroll: () => {
       rememberScroll();
       if (tree.scrollTop + tree.clientHeight + 240 >= tree.scrollHeight) {

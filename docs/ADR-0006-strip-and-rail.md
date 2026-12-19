@@ -106,8 +106,10 @@ header carries no left inset: its own 4 px padding puts its first control at x =
 overlays the top bar's left edge. The body reads `--skiff-rail-clear` (set by `rail.js` to
 `max(12, width + inset + 8)` px, default 12) and pads
 `padding-left: calc(var(--skiff-rail-clear, 12px) + 4px)` = 16 px at default geometry. Inside the
-body, tag adds `.tagmap` 10 px (26 px) and about adds `.about-body` 20 px (36 px); page, hook,
-adblock, event, extractor and setting start their body at 16 px. The page indicator occupies
+body, tag adds `.tagmap` 10 px (26 px) and about adds `.about-body` 20 px (36 px); hook, adblock,
+event, extractor and setting start their body at 16 px, while the **index** keeps its original
+4 px `.tree.page-tree` padding — it already has its own left margin/indent and gets no added rail
+clearance. The page indicator occupies
 x = 0..4, so every console surface's main area has at least 12 px of air. This is a layout detail of
 the console, not a page-content config knob.
 

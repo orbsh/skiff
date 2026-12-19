@@ -163,8 +163,8 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 - `strip { width inset length corner gradient active }` — the page indicator gutter: one line at
   the left edge; ordinary page content is not shifted (the rail overlays the page's own margins; a
   page without enough left margin is handled by widening the window); the console's body `main.tree`
-  pads its left by `calc(max(12, width + inset + 8) + 4)` px (the header stays full-bleed, no
-  inset); `length` is the maximum height of one indicator (a group of N pages counts N times,
+  pads its left by `calc(max(12, width + inset + 8) + 4)` px except the index, which keeps its
+  original 4 px padding; the header stays full-bleed (no inset); `length` is the maximum height of one indicator (a group of N pages counts N times,
   capped); `corner` rounds ends; `gradient` paints chips from the page palette; `active` picks how
   the current page chip is marked, independent of gradient: `highlight` (default) is full opacity
   while the rest are half; `expand` keeps every chip at half opacity and marks the active one by

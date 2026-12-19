@@ -272,6 +272,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    height (`--rowpad`). `column-gap`/`row-gap` are not needed: rows are siblings with
    nothing between them but their borders. */
 .tree { flex: 1; overflow: auto; padding: 4px; padding-left: calc(var(--skiff-rail-clear, 12px) + 4px); }
+/* The index body already has its own left padding/indent; only the other surfaces need the rail
+   clearance added here. */
+.tree.page-tree { padding-left: 4px; }
 /* The console page carries no scrollbar: the classic one paints above every
    element and cannot be put behind anything, and a 16px gutter on a 720px
    window is a whole column of content. The position moves to the corner mark
