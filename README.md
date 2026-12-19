@@ -57,6 +57,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0009-tiling-blocked.md` — withdrawn by ADR-0011: a tab split into panes, and the geometry CEF will not give us.
 - `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
 - `docs/ADR-0011-window-instances.md` — main and sidecar window instances, digit-prefixed hints, page moves, and the one remaining WM seam (raise).
+- `docs/ADR-0012-reading-documents.md` — reading PDF and EPUB: skiff-owned reader view, `skiff://reader/`, pdf.js and zip-served EPUB, reading position, reader keys.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 - `docs/SCHEMA.md` — the okm/fjall store layout (namespaces, indexes, state slots, history ranking), adapted from mudra's schema contract.
 - `docs/KEYS.md` — the keymap and config reference: destinations, default keys, key sequences, the omnibar, config layers and groups.

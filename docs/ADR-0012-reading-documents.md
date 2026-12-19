@@ -1,0 +1,65 @@
+# ADR-0012 — Reading PDF and EPUB in skiff
+
+Date: 2026-12-19  Status: **Accepted** — design only.
+
+## Context
+
+The reader wants to read documents, not only web pages, in the same window model: a book should be a page row with tags, ranks, a comment and a reading position, opened as a tab whose rail, status bar, scrollbar, `/` find and key table all work. Neither format is a web page: PDFs are a binary layout format and EPUBs are a zip of XHTML chapters, opf metadata and resources.
+
+CEF ships Chromium's PDF viewer and it works in this CEF build: an off-screen `skiffd collect` of a local PDF rendered the page with Chromium's own toolbar and thumbnail sidebar. But the capture had no rail and no status bar. The viewer is a component extension page with its own toolbar and its own keyboard model; skiff's injected page scripts and pre-key table do not act on it, and EPUB has no built-in support at all. So the built-in viewer is not the reader's page — it can only be an escape hatch for forms or PDF JavaScript later.
+
+## Decision
+
+skiff owns the reading surface. A book is an ordinary page row whose url is the document address (`file:///…/book.epub`, `https://…/paper.pdf`); the view that renders it is a skiff-written reader page served from the binary. PDF is rendered with a vendored pdf.js; EPUB is served straight out of its zip as XHTML chapters in same-origin iframes stacked into one continuous scrolling document.
+
+### Identity and entry
+
+The row's url is the document url. Every open path goes through either `Strip::open_with_opener` (new tabs: omnibar, hints, `/tab_open`, `/reopen`, session restore, CLI) or `RequestHandler::on_before_browse` (navigation inside a tab); both recognise a document url by its `.pdf`/`.epub` suffix (query and fragment ignored) and load the reader view instead of the document, while keeping the document url as the pane's identity. `on_load_start` reports the document url on `/page_open` and in the session hold, so the store row, the index, pinned-page dedupe and restore all name the book, never the internal reader url.
+
+The reader view is `skiff://reader/?doc=<id>`, where `id` is a browser-process handle to the document source. The `skiff` scheme keeps its existing registration; its factory routes on host: `panel` is the console, `reader` is the reader shell and its document resources. Shell and document resources share a host so EPUB chapter iframes are same-origin with the shell (height measurement, link interception, find and hint penetration); `reader` is a different origin from `panel`, so console storage and styles stay isolated.
+
+Local paths (`~/…`, `/…`, relative) typed in the omnibar or `read <path|url>` (an omnibar command) name a local file; the browser process resolves the path to `file://` before the document check. The session hold currently filters to `http*` in three places (`verbs.rs::held_page`, `verbs.rs::session`, `app.rs::hold_page`); they must also accept `file://` or a local book cannot come back after a restart.
+
+### Serving bytes
+
+`skiff://reader/` is the static shell (Solid + TypeScript, built next to the console and embedded with `rust_embed`). `skiff://reader/doc/<id>/<entry>` serves document bytes from the browser process:
+
+- Local file: read from disk; PDF supports `Range` (206 plus `Content-Range`) so large books are not loaded whole.
+- Remote url: fetched in the browser process through CEF's `urlrequest_create` with the profile's request context, so cookies, the proxy switch and the disk cache are the session's (the crate exposes `urlrequest_create`, `UrlrequestClient` and `wrap_urlrequest_client!`). Phase 1 fetches the whole body with a size cap and a progress state; Range streaming comes later.
+- EPUB: entries are read out of the zip by normalised archive path (rejecting `..` and anything outside the root), with a MIME type by extension. XHTML and CSS responses carry `CSP: script-src 'none'; default-src 'self' data: blob:`: book scripts cannot run and remote resources are blocked by default; the shell parses `META-INF/container.xml`, the OPF and the NCX/nav through `DOMParser` to get metadata, spine order and the table of contents.
+
+`collect`/`kick_capture` translate a document url to its reader url before rendering, so thumbnails and the palette come from the first page or cover through the existing capture and palette code.
+
+### Formats
+
+PDF (pdf.js, vendored into the reader dist with its worker, cmaps and standard fonts): pages stacked vertically with aspect-ratio placeholders, canvases rendered lazily through `IntersectionObserver` at device pixel ratio, far canvases released, and the pdf.js text layer over each rendered page so selection and the existing `/` find work unchanged. Default fit width; the table of contents comes from `getOutline`. Password prompts use pdf.js's password callback. PDF JavaScript and form filling are out of scope for now.
+
+EPUB: the spine is rendered as same-origin iframes in order, each sized to its content height after load and created lazily, inside one outer scrolling document. Relative urls in chapters resolve naturally under `skiff://reader/doc/<id>/…`. Internal anchors are intercepted and mapped back to a spine position in the outer document; external links set the top frame's location so ordinary navigation rules apply. Chapter scripts and remote assets are blocked by the document CSP above. Fixed-layout EPUB and DRM are refused with a clear message.
+
+### Reading model
+
+One continuous scrolling document per book, not pagination. That is the model `scroll.js` already drives: half-page, page, line and column moves, `g`/`G`, the scrollbar percentage, page-break markers, and `/` find all work without a second UI. A paginated mode is a separate later option, not a variant of this one.
+
+### Reading position
+
+`PageStateBlob` grows a v5 layout carrying `progress` (a compact locator: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`) and a percentage, and a new write verb `/set_progress {page_id, locator}` stores it (the reader page writes it debounced). `/page_get` and delta rows carry it, so reopening a book or restoring a session scrolls back to where reading stopped; an EPUB restore lays out the earlier chapters synchronously to get their heights before scrolling. Older binaries read a v5 blob as no state, which the prototype policy accepts.
+
+### Keys
+
+The pre-key table already owns every letter, so reader operations are keymap actions that call a page hook: `Action::Reader(op)` runs `window.__skiff_reader(op)`. `t` (free since sidecar went away) opens the table of contents as the omnibar prefilled `toc` — the reader registers a `toc` command in the existing command engine, so typing narrows chapters or pages and Enter jumps. `[` and `]` step to the previous and next chapter (PDF: page); `=` and `-` zoom in and out and `_` resets to fit. `0` cannot be bound: digits are the window-instance prefix consumed before the action table. All of these enter `skiff-keys::DEFAULTS`, `app::shortcut`, the `/keymap` surface and `tests/keys.rs` together.
+
+### Existing page scripts
+
+The reader page is a normal page to the status bar, rail, scrollbar, find and hints, with two checks narrowed: `statusbar.js` mounts its compact console bar only on `skiff://panel` (not on every `skiff:` page), and `scroll.js::scroller()` returns `main.tree` only on the console, so a reader page scrolls the document. `/page_self` already answers by pane, so the full status bar's mark, pin, rank, tag and comment controls work on a book row. In phase 2 `find.js` and `hint.js` learn to descend into same-origin iframes (their TreeWalkers and selectors currently see the top document only), with rects offset by the frame's box. `markdown.js` skips iframes and canvases, so `m` on a reader page is refused until book export exists; exporting a book's text is a later phase.
+
+## Consequences
+
+The reader is another skiff page, not another application: one window model, one store, one chrome contract. PDF and EPUB share the document-handler and CSP boundary, so an untrusted book is bytes behind `skiff://reader/doc/` with scripts off, not a document in a privileged context. The browser process grows a scheme route, a document registry, a remote-fetch path and the PDF/EPUB reading logic in JS, and the binary grows pdf.js and the reader bundle.
+
+Costs: remote fetches must go through CEF's URLRequest (the crate's bindings cover it, but no existing call site does); pdf.js's worker under a custom scheme needs verifying and may need a blob worker fallback; the three `http*` session-hold filters and two `skiff:` checks must change in the same pass as the interception, or local books and reader chrome break in ways that look like unrelated bugs; `t`, `[`/`]`, `=`/`-`/`_` become global bindings whose page hook is a no-op on ordinary pages.
+
+## Phases
+
+1. PDF end to end: scheme host routing, document handler (local disk with Range, remote via URLRequest), identity interception and the `file://` session-hold filters, reader shell, vendored pdf.js (continuous scroll, lazy canvases, text layer, TOC, password prompt), `/set_progress`, the reader keys, the status bar/scroll check narrowing, capture/thumbnail translation. Acceptance: a real window opens a local and a remote PDF; `d`/`j`/`G`/`/`/`t` work; closing and reopening or restarting restores the position; the row carries title, tags, rank and comment.
+2. EPUB: zip entry serving with CSP, container/OPF/NCX parsing, spine iframes with height sizing and lazy load, internal and external links, `find.js`/`hint.js` iframe descent.
+3. Polish: `reader { }` config group (font size, line width, theme, zoom, remote-asset switch), book markdown export and `m`, remote Range streaming, a `read --raw` escape hatch to Chromium's own PDF viewer for forms/JS, fixed-layout EPUB or explicit refusal.
