@@ -701,3 +701,72 @@ fn without_a_window_both_verbs_say_so() {
         "{missing}"
     );
 }
+
+#[test]
+fn feed_add_creates_source_and_entry_rows_with_rss_kind_and_refreshes_conditionally() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind feed server");
+    let addr = listener.local_addr().expect("feed addr");
+    let server = std::thread::spawn(move || {
+        for index in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept feed request");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            if index == 0 {
+                let body = r#"<?xml version="1.0"?><rss version="2.0"><channel>
+                    <title>Feed Test</title><link>https://feed.example/</link>
+                    <item><title>One</title><link>https://feed.example/one</link></item>
+                    <item><title>Two</title><link>https://feed.example/two</link></item>
+                </channel></rss>"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            } else {
+                assert!(
+                    request.contains("if-none-match: \"v1\""),
+                    "second request should be conditional: {request}"
+                );
+                let _ = stream.write_all(
+                    b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+
+    let daemon = Daemon::start();
+    let added = daemon.call(json!({
+        "verb": "/feed_add",
+        "url": format!("http://{addr}/feed.xml"),
+    }));
+    assert_eq!(added["ok"], json!(true), "{added}");
+    assert_eq!(added["title"], json!("Feed Test"), "{added}");
+    assert_eq!(added["created"], json!(2), "{added}");
+    let source = added["page_id"].as_u64().expect("feed page id");
+
+    let all = daemon.call(json!({"verb": "/ctx_pages"}));
+    let rows = all["pages"].as_array().cloned().unwrap_or_default();
+    let feed_rows: Vec<&serde_json::Value> = rows
+        .iter()
+        .filter(|r| r["kind"] == json!("rss"))
+        .collect();
+    assert_eq!(feed_rows.len(), 3, "{all}");
+    assert!(
+        rows.iter().any(|r| r["parent_id"] == json!(source)),
+        "{all}"
+    );
+
+    let listed = daemon.call(json!({"verb": "/feed_list"}));
+    assert_eq!(listed["feeds"][0]["entries"], json!(2), "{listed}");
+    assert_eq!(listed["feeds"][0]["url"], json!(format!("http://{addr}/feed.xml")));
+
+    let refreshed = daemon.call(json!({"verb": "/feed_refresh", "page_id": source}));
+    assert_eq!(refreshed["ok"], json!(true), "{refreshed}");
+    assert_eq!(refreshed["not_modified"], json!(true), "{refreshed}");
+    server.join().expect("feed server joins");
+}

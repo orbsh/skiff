@@ -36,6 +36,10 @@ futures-util = { workspace = true }
 induction-host = { workspace = true }
 induction-protocol = { workspace = true }
 
+# Feed subscriptions (ADR-0013): HTTP with rustls, tolerant XML parsing.
+ureq = "3"
+quick-xml = "0.42"
+
 [dev-dependencies]
 tempfile = "3"
 

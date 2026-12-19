@@ -1,10 +1,19 @@
 # skiff — a keyboard-driven web skiff for navigating and refining information flows
 
-> 中文：skiff —— 专为高通量信息流冲浪与提纯设计的全键盘纯净浏览器引擎。
+> 中文：[README.zh-CN.md](README.zh-CN.md) · skiff —— 专为高通量信息流冲浪与提纯设计的全键盘纯净浏览器引擎。
 
 skiff is mudra's successor. mudra drove a browser it did not own: it spawned chromium, watched its lock file, spoke CDP over a socket, polled `/json` for titles, and relayed every verb through an MV3 service worker — all of that because the renderer belonged to someone else. skiff owns the renderer: **CEF runs inside the `skiffd` binary**, in the process that hosts the windows, so the window, the keys, the error page, the popups and the network layer are ours to define instead of ours to work around.
 
 Nothing about the model changes. A page is a store write first and a window second; pages live in a tag forest (multi-axis, no sessions) and are scored by importance and urgency, so the browser sorts the inflow instead of just showing it.
+
+## Seamless mode: documents and feeds
+
+Ordinary browsing treats PDF, EPUB and RSS as foreign formats: download the file, open a separate reader, paste the feed into another app. skiff calls its stance **seamless mode**: documents and subscriptions are pages like any other — same window, same key table, same store row, same tag forest and index.
+
+- **PDF and EPUB** open inside the window at `skiff://reader/` (pdf.js for PDF; zip-served chapters in script-disabled iframes for EPUB). Progress, table of contents, find, hints, links, bookmarks and markdown export use the normal key table; a bookmark is an index row, and a book has one root row with sidecar views as subtree copies. Local files and remote PDFs are read in chunks (remote PDFs by HTTP Range); reader settings (font size, line width, theme, zoom, remote assets) live in the `reader { }` config group. `read --raw <pdf>` hands a form/JS PDF to Chromium's own viewer.
+- **RSS and Atom** are subscribed with the omnibar command `feed <url>` (or `/feed_add`). The source is a page row and its entries are child rows; the daemon refreshes by conditional GET on a 30-minute cadence and `/feed_refresh` forces a refresh. The index type filter distinguishes all / web / rss / ebook; the source keeps tags, rank, comments, pin and delete like any page.
+
+The design records are `docs/ADR-0012-reading-documents.md` and `docs/ADR-0013-feeds.md`.
 
 ## Window instances: main and sidecars
 
@@ -58,6 +67,7 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0010-saving-a-link.md` — filing a link before anything renders.
 - `docs/ADR-0011-window-instances.md` — main and sidecar window instances, digit-prefixed hints, page moves, and the one remaining WM seam (raise).
 - `docs/ADR-0012-reading-documents.md` — reading PDF and EPUB: skiff-owned reader view, `skiff://reader/`, pdf.js and zip-served EPUB, reading position, reader keys.
+- `docs/ADR-0013-feeds.md` — RSS/Atom subscriptions as page rows: source and entry rows, derived `kind`, conditional refresh, cadence.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 - `docs/SCHEMA.md` — the okm/fjall store layout (namespaces, indexes, state slots, history ranking), adapted from mudra's schema contract.
 - `docs/KEYS.md` — the keymap and config reference: destinations, default keys, key sequences, the omnibar, config layers and groups.
@@ -70,6 +80,6 @@ Development uses `nix develop` (the dev shell exports `CEF_PATH` and the runtime
 
 ## Status
 
-Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; a window instance is main or sidecar N, with page moves, digit-prefixed hints and per-window session restore; the key table is mudra's whole set under test.
+Pre-alpha, and running: the store, tag forest and console are copied from mudra; the console is a Solid + TypeScript app served from `skiff://panel/`; a window is a strip of tabs whose rail and scrollbar are injected page scripts; a window instance is main or sidecar N, with page moves, digit-prefixed hints and per-window session restore; PDF and EPUB open in the in-window reader; RSS/Atom feeds are page rows with entry children and daemon-side refresh; the key table is mudra's whole set under test.
 
 Not there yet: the background forms of the omnibar destinations; the launcher's focus lookup against the instance-title identity; and real-window verification of the sidecar flows (window raise via `Desktop`, per-window state push) — the protocol and unit tests pass, but the CEF window path is checked by reading, not by hand. Data is copied from mudra, not migrated.

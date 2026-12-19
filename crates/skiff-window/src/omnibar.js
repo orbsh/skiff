@@ -361,6 +361,37 @@
     },
   })
 
+  function feedRows(arg) {
+    const t = String(arg || '').trim()
+    if (!t || /\s/.test(t)) return []
+    return [{ label: `feed ${t}`, desc: 'subscribe to this RSS/Atom feed', value: t, kind: 'literal' }]
+  }
+
+  commands.define({
+    name: 'feed',
+    desc: 'subscribe to an RSS/Atom feed',
+    placeholder: () => 'http(s) feed url',
+    preview: (arg) => feedRows(arg),
+    complete: async (arg) => feedRows(arg),
+    delay: 0,
+    run: (arg, item) => {
+      const value = item && item.value ? item.value : String(arg || '').trim()
+      if (!/^https?:\/\//i.test(value)) {
+        if (window.__skiff_message) window.__skiff_message('feed needs an http(s) url')
+        return
+      }
+      if (window.__skiff_message) window.__skiff_message('fetching feed…')
+      ask('/feed_add', { url: value }, 25000).then((answer) => {
+        if (!window.__skiff_message) return
+        if (answer && answer.ok) {
+          window.__skiff_message(`feed: ${answer.title || value} — ${answer.created ?? 0} new`)
+        } else {
+          window.__skiff_message('feed failed: ' + ((answer && answer.err) || 'no answer'))
+        }
+      })
+    },
+  })
+
   // Console surfaces, in the console's own order, cached between opens. A click (or a pick) asks
   // the browser process to show the console tab and switch its view — works from any page.
   let consoleCache = null

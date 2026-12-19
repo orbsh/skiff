@@ -214,7 +214,6 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   guests, extraction rules) stays in the file and never enters this table.
 
 ### ExtractRule (ns 15)
-
 - key: `id: u64` (auto-increment via the `extract_rule_id` counter); upsert identity is `key`
   (`by_key` func index).
 - payload: `key` (`tpl:<name>` or `site:<host>`), `template`, `content`, `drop`, `min_width`,
@@ -229,6 +228,20 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   table is a different declaration and would refuse to open the old namespace. ns 13 never held a
   row, so the move was cheap. ns 11 is also a retired hole (an earlier build stamped it under a
   different key declaration); never declare a new table there without checking the declaration.
+
+### Feed (ns 16)
+- key: `page: u64` — the id of the page row that is the feed's source. The source is an ordinary
+  Page row (tag forest, rank, comments, pin, close/delete work unchanged); this table only marks it
+  as a feed and stores what fetching needs.
+- payload: `url`, `site_url`, `etag`, `last_modified`, `fetched_at`, `last_error`.
+- semantics: no column was added to Page, so an existing store opens unchanged and the `kind` the
+  console filters on is derived, not stored: a row is `rss` when its own or its parent's page id is
+  a key in this table, otherwise `web`; the console still classifies PDF/EPUB by url suffix.
+  Entries are child Page rows with `parent_id` set to the source and `parent_once`; a refresh reuses
+  an existing child by url and creates only new links. No delete primitive exists in the store, so a
+  removed feed row is soft-deleted like any other page and leaves its `Feed` row behind; the periodic
+  refresh skips a deleted source. `fetched_at` is the last attempt (also updated on failure, with
+  `last_error`), so a failing feed is retried at the 30-minute cadence rather than every tick.
 
 ## Push and deltas (what replaced the epoch)
 

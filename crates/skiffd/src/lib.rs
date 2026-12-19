@@ -26,6 +26,7 @@ pub mod extract;
 pub mod interchange;
 pub mod save;
 pub mod os;
+pub mod rss;
 pub mod verbs;
 pub mod windows;
 pub mod wm;

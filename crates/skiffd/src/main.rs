@@ -1089,6 +1089,18 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
             Err(e) => eprintln!("http: disabled ({e})"),
         }
     }
+    // Feed subscriptions refresh on a 30-minute cadence; the tick checks every minute and only
+    // fetches feeds whose last attempt is old enough, then pushes one delta.
+    {
+        let feed_verbs = Arc::clone(&verbs);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            match feed_verbs.lock() {
+                Ok(mut verbs) => verbs.refresh_feeds_due(),
+                Err(_) => break,
+            }
+        });
+    }
     // One thread per connection, because the connections are not alike: a CLI call is one line in and
     // one line out, while a window's registration stays open for as long as the window lives. Serving
     // them in order would let one open registration hold the socket every other caller needs.

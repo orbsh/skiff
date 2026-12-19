@@ -17,6 +17,9 @@ use skiff_store::{Page, PageKey, SkiffStore};
 
 use crate::windows::{Decision, Inventory};
 
+const FEED_INTERVAL_MS: u64 = 30 * 60 * 1000;
+const FEED_MAX_ENTRIES: usize = 100;
+
 /// URL prefixes the console never shows (`pages.exclude` in the config extends this).
 const BUILTIN_EXCLUSIONS: &[&str] = &[
     "chrome://",
@@ -270,6 +273,9 @@ impl Verbs {
             // File a link without opening it: a row now, a picture from a child process.
             "/collect" => self.collect_link(req),
             "/brief" => self.brief(req),
+            "/feed_add" => self.feed_add(req),
+            "/feed_refresh" => self.feed_refresh(req),
+            "/feed_list" => self.feed_list(),
             "/export" => self.export_history(req),
             "/import" => self.import_history(req),
             "/setting_ls" => self.setting_ls(),
@@ -577,6 +583,13 @@ impl Verbs {
         }
         let tags = self.store.tags_of_all_pages().map_err(err)?;
         let states = self.store.page_states().map_err(err)?;
+        let feed_ids: std::collections::HashSet<u64> = self
+            .store
+            .feeds_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, _)| k.page)
+            .collect();
 
         let mut out = Vec::new();
         // Rows this answer leaves out, counted rather than dropped silently: the console shows a total,
@@ -595,7 +608,12 @@ impl Verbs {
                 }
                 let tag_ids = tags.get(&pk.id).cloned().unwrap_or_default();
                 let state = states.get(&pk.id).cloned().unwrap_or_default();
-                out.push(page_row(pk, &p, &inst, tag_ids, &state));
+                let kind = if feed_ids.contains(&pk.id) || feed_ids.contains(&p.parent_id) {
+                    "rss"
+                } else {
+                    "web"
+                };
+                out.push(page_row(pk, &p, &inst, tag_ids, &state, kind));
             }
         }
         Ok(json!({ "pages": out, "hidden": hidden }))
@@ -844,11 +862,13 @@ pub(crate) fn page_row(
     inst: &skiff_store::Instance,
     tag_ids: Vec<u32>,
     state: &skiff_store::PageStateBlob,
+    kind: &str,
 ) -> Value {
     json!({
         "id": pk.id,
         "url": p.url,
         "title": if p.title.is_empty() { host_of(&p.url) } else { p.title.clone() },
+        "kind": kind,
         "position": p.position,
         "tag_ids": tag_ids,
         "target_id": p.target_id,
@@ -1366,7 +1386,15 @@ impl Verbs {
             .map(|k| k.id)
             .collect();
         let state = self.store.page_state(page_id).map_err(err)?;
-        let row = page_row(pk, &p, &inst, tag_ids.clone(), &state);
+        let kind = if self.store.feed_get(page_id).map_err(err)?.is_some()
+            || (p.parent_id != 0
+                && self.store.feed_get(p.parent_id).map_err(err)?.is_some())
+        {
+            "rss"
+        } else {
+            "web"
+        };
+        let row = page_row(pk, &p, &inst, tag_ids.clone(), &state, kind);
         let (rows, by_parent) = forest_rows(&self.store)?;
         let mut paths: std::collections::HashMap<u32, (String, bool, Option<i32>)> =
             std::collections::HashMap::new();
@@ -1708,6 +1736,254 @@ impl Verbs {
             marked += 1;
         }
         Ok(json!({ "page_id": page_id, "marked": marked }))
+    }
+
+    fn rss_proxy(&self) -> Option<String> {
+        std::env::var("SKIFF_PROXY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.config
+                    .get("browserProxy")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                self.config
+                    .pointer("/browser/proxy")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+    }
+
+    fn apply_feed(
+        &mut self,
+        page: u64,
+        url: &str,
+        feed: crate::rss::Feed,
+        etag: String,
+        last_modified: String,
+        ts: u64,
+    ) -> Result<Value, String> {
+        let title = if feed.title.trim().is_empty() {
+            url.to_string()
+        } else {
+            feed.title.trim().to_string()
+        };
+        self.store.set_page_title(page, &title).map_err(err)?;
+        let page_row = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page })
+            .map_err(err)?
+            .ok_or_else(|| format!("feed page {page} not found"))?;
+        let inst = page_row.instance_id;
+        let children: std::collections::HashMap<String, u64> = self
+            .store
+            .page_children(page)
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, p)| (p.url, k.id))
+            .collect();
+        let mut known = children;
+        let mut seen = std::collections::HashSet::new();
+        let (mut created, mut reused) = (0u32, 0u32);
+        for entry in feed.entries.iter().take(FEED_MAX_ENTRIES) {
+            let link = entry.link.trim();
+            if link.is_empty() || link == url || !seen.insert(link.to_string()) {
+                continue;
+            }
+            if let Some(id) = known.get(link).copied() {
+                if !entry.title.trim().is_empty() {
+                    self.store
+                        .set_page_title(id, entry.title.trim())
+                        .map_err(err)?;
+                }
+                reused += 1;
+                continue;
+            }
+            let id = self.store.collect_page(inst, link, ts).map_err(err)?;
+            if !entry.title.trim().is_empty() {
+                self.store
+                    .set_page_title(id, entry.title.trim())
+                    .map_err(err)?;
+            }
+            if id != page {
+                let child = PageKey { id };
+                let parent = PageKey { id: page };
+                self.store.set_parent_once(&child, &parent).map_err(err)?;
+            }
+            known.insert(link.to_string(), id);
+            created += 1;
+        }
+        self.store
+            .feed_put(
+                page,
+                &skiff_store::Feed {
+                    url: url.to_string(),
+                    site_url: feed.site_url,
+                    etag,
+                    last_modified,
+                    fetched_at: ts,
+                    last_error: String::new(),
+                },
+            )
+            .map_err(err)?;
+        Ok(json!({
+            "ok": true,
+            "page_id": page,
+            "title": title,
+            "entries": feed.entries.len(),
+            "created": created,
+            "reused": reused,
+        }))
+    }
+
+    fn refresh_feed_page(&mut self, page: u64) -> Result<Value, String> {
+        let page_row = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page })
+            .map_err(err)?
+            .ok_or_else(|| format!("feed page {page} not found"))?;
+        if page_row.deleted_at != 0 {
+            return Err("feed source is deleted".into());
+        }
+        let feed = self
+            .store
+            .feed_get(page)
+            .map_err(err)?
+            .ok_or_else(|| format!("page {page} is not a feed"))?;
+        let proxy = self.rss_proxy();
+        match crate::rss::fetch(
+            &feed.url,
+            &feed.etag,
+            &feed.last_modified,
+            proxy.as_deref(),
+        ) {
+            Ok(crate::rss::Fetched::NotModified) => {
+                let mut next = feed;
+                next.fetched_at = now_ms();
+                next.last_error.clear();
+                self.store.feed_put(page, &next).map_err(err)?;
+                Ok(json!({ "ok": true, "page_id": page, "not_modified": true }))
+            }
+            Ok(crate::rss::Fetched::Changed {
+                feed: parsed,
+                etag,
+                last_modified,
+            }) => {
+                let ts = now_ms();
+                let url = feed.url.clone();
+                self.apply_feed(page, &url, parsed, etag, last_modified, ts)
+            }
+            Err(e) => {
+                let mut failed = feed;
+                failed.fetched_at = now_ms();
+                failed.last_error = e.clone();
+                self.store.feed_put(page, &failed).map_err(err)?;
+                Err(e)
+            }
+        }
+    }
+
+    fn feed_add(&mut self, req: &Value) -> Result<Value, String> {
+        let url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .ok_or("feed_add: need an http(s) feed url")?
+            .to_string();
+        if let Some((k, _)) = self
+            .store
+            .feeds_all()
+            .map_err(err)?
+            .into_iter()
+            .find(|(_, f)| f.url == url)
+        {
+            return self.refresh_feed_page(k.page);
+        }
+        let proxy = self.rss_proxy();
+        let fetched = crate::rss::fetch(&url, "", "", proxy.as_deref())?;
+        let crate::rss::Fetched::Changed {
+            feed,
+            etag,
+            last_modified,
+        } = fetched
+        else {
+            return Err("feed answered 304 on first fetch".into());
+        };
+        let ts = now_ms();
+        let inst = self.instance()?;
+        let page = self.store.collect_page(inst, &url, ts).map_err(err)?;
+        self.apply_feed(page, &url, feed, etag, last_modified, ts)
+    }
+
+    fn feed_refresh(&mut self, req: &Value) -> Result<Value, String> {
+        if let Some(page) = req.get("page_id").and_then(Value::as_u64) {
+            return self.refresh_feed_page(page);
+        }
+        let rows = self.store.feeds_all().map_err(err)?;
+        let mut results = Vec::new();
+        for (k, _) in rows {
+            match self.refresh_feed_page(k.page) {
+                Ok(value) => results.push(value),
+                Err(e) => results.push(json!({ "ok": false, "page_id": k.page, "err": e })),
+            }
+        }
+        Ok(json!({ "ok": true, "refreshed": results.len(), "results": results }))
+    }
+
+    fn feed_list(&self) -> Result<Value, String> {
+        let mut out = Vec::new();
+        for (k, feed) in self.store.feeds_all().map_err(err)? {
+            let page = self.store.pages.get_row(&PageKey { id: k.page }).map_err(err)?;
+            let title = page.as_ref().map(|p| p.title.clone()).unwrap_or_default();
+            let entries = self.store.page_children(k.page).map_err(err)?.len();
+            out.push(json!({
+                "page_id": k.page,
+                "url": feed.url,
+                "site_url": feed.site_url,
+                "title": title,
+                "entries": entries,
+                "fetched_at": feed.fetched_at,
+                "last_error": feed.last_error,
+            }));
+        }
+        Ok(json!({ "feeds": out }))
+    }
+
+    /// Periodic refresh entry point for the daemon's background tick: fetch every feed whose last
+    /// attempt is older than the interval, then push one delta for all writes. Caller holds the
+    /// Verbs mutex; the function publishes the delta itself.
+    pub fn refresh_feeds_due(&mut self) {
+        let now = now_ms();
+        let rows = match self.store.feeds_all() {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("feeds: cannot list: {e}");
+                return;
+            }
+        };
+        for (k, feed) in rows {
+            if feed.fetched_at == 0 || now.saturating_sub(feed.fetched_at) >= FEED_INTERVAL_MS {
+                let alive = self
+                    .store
+                    .pages
+                    .get_row(&PageKey { id: k.page })
+                    .ok()
+                    .flatten()
+                    .is_some_and(|p| p.deleted_at == 0);
+                if !alive {
+                    continue;
+                }
+                if let Err(e) = self.refresh_feed_page(k.page) {
+                    eprintln!("feeds: page {}: {e}", k.page);
+                }
+            }
+        }
+        self.publish_delta();
     }
 
     /// Soft delete: the row stays, `deleted_at` is set. The store enforces the two rules (closed, and

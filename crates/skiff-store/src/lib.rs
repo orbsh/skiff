@@ -1089,6 +1089,29 @@ pub struct Setting {
     pub updated_at: u64,
 }
 
+// ================= Feed (ns 16) =================
+
+/// Key of one feed subscription: the page row that represents the source.
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct FeedKey {
+    pub page: u64,
+}
+
+/// A subscribed feed's source address and HTTP cache validators. Kept beside the page row instead
+/// of adding a `kind` column to Page: an existing store keeps opening unchanged, and a feed row is
+/// still an ordinary page row in the index.
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(FeedKey)]
+#[ok_ns(16)]
+pub struct Feed {
+    pub url: String,
+    pub site_url: String,
+    pub etag: String,
+    pub last_modified: String,
+    pub fetched_at: u64,
+    pub last_error: String,
+}
+
 // ================= PageState (ns 12) =================
 
 /// Everything about a page that is neither structure (ns 2) nor a tag: the two
@@ -1525,6 +1548,7 @@ pub struct SkiffStore {
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
+    pub feeds: Collection<FjallStore, FeedKey, Feed>,
     pub states: Collection<FjallStore, PageStateKey, PageState>,
     db: FjallStore,
     /// Ids the writes since the last drain touched — the daemon shapes its
@@ -1560,6 +1584,7 @@ impl SkiffStore {
             ad_rules: Collection::open(store.clone())?,
             extract_rules: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
+            feeds: Collection::open(store.clone())?,
             states: Collection::open(store.clone())?,
             db: store,
             touched: Touched::default(),
@@ -2612,6 +2637,27 @@ impl SkiffStore {
             Some((k, _)) => self.settings.purge(&k),
             None => Ok(false),
         }
+    }
+
+    pub fn feed_get(&self, page: u64) -> StoreResult<Option<Feed>> {
+        self.feeds.get_row(&FeedKey { page })
+    }
+
+    /// Upsert a feed row and mark its page touched (the row's kind follows from this table).
+    pub fn feed_put(&mut self, page: u64, feed: &Feed) -> StoreResult<()> {
+        self.feeds.put(&FeedKey { page }, feed)?;
+        self.touch_page(page);
+        Ok(())
+    }
+
+    pub fn feeds_all(&self) -> StoreResult<Vec<(FeedKey, Feed)>> {
+        let mut rows = Vec::new();
+        for k in all_keys(&self.feeds)? {
+            if let Some(r) = self.feeds.get_row(&k)? {
+                rows.push((k, r));
+            }
+        }
+        Ok(rows)
     }
 
     pub fn settings_all(&self) -> StoreResult<Vec<(SettingKey, Setting)>> {
