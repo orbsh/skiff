@@ -109,6 +109,12 @@
     return /^[^\s.]+(\.[^\s.]+)+$/.test(head)
   }
 
+  function looksLikePath(text) {
+    const t = String(text || '').trim()
+    if (!t || /\s/.test(t)) return false
+    return t.startsWith('/') || t === '~' || t.startsWith('~/') || t.startsWith('./') || t.startsWith('../')
+  }
+
   function searchUrl(text) {
     const template = searchTemplate.includes('{q}') ? searchTemplate : searchTemplate + '{q}'
     return template.replace('{q}', encodeURIComponent(String(text || '').trim()))
@@ -118,6 +124,9 @@
   function typedRow(text) {
     const t = String(text || '').trim()
     if (!t) return null
+    if (looksLikePath(t)) {
+      return { label: t, desc: 'open file', value: t, kind: 'literal' }
+    }
     // A host with no scheme is still an address; it is the scheme that is missing, not the host. Without
     // this the browser would resolve `one.test` against the page you are on.
     if (looksLikeAddress(t)) {
@@ -320,6 +329,26 @@
     },
   })
 
+  function readRows(arg) {
+    const t = String(arg || '').trim()
+    if (!t) return []
+    const isUrl = /^[a-z][a-z0-9+.-]*:/i.test(t)
+    return [{ label: `read ${t}`, desc: isUrl ? 'open url' : 'open local file', value: t, kind: 'literal' }]
+  }
+
+  commands.define({
+    name: 'read',
+    desc: 'read a document file or url',
+    placeholder: () => 'path or url',
+    preview: (arg) => readRows(arg),
+    complete: async (arg) => readRows(arg),
+    delay: 0,
+    run: (arg, item) => {
+      const value = item && item.value ? item.value : String(arg || '').trim()
+      if (value) go(value, 'here', true)
+    },
+  })
+
   // Console surfaces, in the console's own order, cached between opens. A click (or a pick) asks
   // the browser process to show the console tab and switch its view — works from any page.
   let consoleCache = null
@@ -453,7 +482,7 @@
   function defineCustomCommands(defs) {
     for (const name of customNames) commands.undefine(name)
     customNames = []
-    const builtin = new Set(['open', 'new', 'console', 'q', 'pages'])
+    const builtin = new Set(['open', 'new', 'read', 'console', 'q', 'pages'])
     for (const [rawName, def] of Object.entries(defs || {})) {
       if (!def || typeof def !== 'object') continue
       const name = String(rawName || '').trim()
@@ -525,13 +554,28 @@
   }
 
   /** Where the pick goes. `here` is this page; the browser process owns the other destinations
-   * (`tab` = this window's new tab, `sidecar` = a new sidecar window). */
-  function go(url, mode) {
-    // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
-    if ((mode === 'here' || !mode) && location.protocol === 'skiff:' && location.host === 'panel') mode = 'tab'
-    if (mode === 'tab') return tell('/tab_open', { url })
-    if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url })
-    location.assign(url)
+   * (`tab` = this window's new tab, `sidecar` = a new sidecar window). A local path is resolved by
+   * the browser process (`$HOME` and cwd are its) before the destination is chosen. */
+  function go(url, mode, local = false) {
+    const raw = String(url || '').trim()
+    if (!raw) return
+    const route = (resolved) => {
+      // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
+      if ((mode === 'here' || !mode) && location.protocol === 'skiff:' && location.host === 'panel') mode = 'tab'
+      if (mode === 'tab') return tell('/tab_open', { url: resolved })
+      if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url: resolved })
+      location.assign(resolved)
+    }
+    if (local || looksLikePath(raw)) {
+      ask('/resolve_path', { path: raw }).then((answer) => {
+        if (answer && answer.ok && answer.url) route(answer.url)
+        else if (window.__skiff_message) {
+          window.__skiff_message('cannot open ' + raw + ': ' + ((answer && answer.err) || 'no answer'))
+        }
+      })
+      return
+    }
+    route(raw)
   }
 
   /** Take a row. A command row fills its name + space into the line; any other row runs the line's command. */

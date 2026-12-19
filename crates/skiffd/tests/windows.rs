@@ -566,6 +566,47 @@ fn a_document_gets_one_pinned_root_and_view_rows_under_it() {
 }
 
 #[test]
+fn a_chapter_row_focuses_a_live_view_and_jumps_to_its_locator() {
+    let daemon = Daemon::start();
+    let mut window = Window::register(&daemon, 1);
+    window.report_as(&[], false, 0);
+    let opened = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w1",
+        "url": "file:///home/reader/book.epub",
+    }));
+    let view = opened["page_id"].as_u64().expect("view id");
+    let bookmarked = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view,
+        "path": ["Chapter 2"],
+        "locator": "epub:2:0.2500",
+    }));
+    let chapter = bookmarked["page_id"].as_u64().expect("chapter id");
+    window.report_as(&[(view, "w1")], false, 0);
+
+    // Clicking the chapter row raises the live view under the book and tells it the locator instead
+    // of opening another tab.
+    let answer = daemon.call(json!({"verb": "/focus_page", "page_id": chapter}));
+    assert_eq!(answer["action"], json!("focus"), "{answer}");
+    assert_eq!(answer["view_page_id"], json!(view), "{answer}");
+    assert_eq!(answer["locator"], json!("epub:2:0.2500"), "{answer}");
+    let frame = window.frame();
+    assert_eq!(frame["verb"], json!("/focus_page"), "{frame}");
+    assert_eq!(frame["page_id"], json!(view), "{frame}");
+    assert_eq!(frame["target_id"], json!("w1"), "{frame}");
+    assert_eq!(frame["locator"], json!("epub:2:0.2500"), "{frame}");
+
+    // `/reopen` is the same click from the index's other branch.
+    let answer = daemon.call(json!({"verb": "/reopen", "page_id": chapter}));
+    assert_eq!(answer["action"], json!("focus"), "{answer}");
+    assert_eq!(answer["view_page_id"], json!(view), "{answer}");
+    let frame = window.frame();
+    assert_eq!(frame["verb"], json!("/focus_page"), "{frame}");
+    assert_eq!(frame["locator"], json!("epub:2:0.2500"), "{frame}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

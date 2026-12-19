@@ -739,7 +739,7 @@ export async function bootEpub(ctx) {
     }
   }
 
-  window.__skiff_reader = (op) => {
+  window.__skiff_reader = (op, arg) => {
     try {
       if (op === 'toc') {
         if (window.__skiff_omnibar) window.__skiff_omnibar('toc')
@@ -749,6 +749,14 @@ export async function bootEpub(ctx) {
       if (op === 'prev') return stepChapter(-1)
       if (op === 'zoomin' || op === 'zoomout' || op === 'zoomreset') return
       if (op === 'bookmark') return bookmarkCurrent()
+      // The tab this runs in may have just been raised from hidden; delay the scroll a tick so the
+      // layout pass for the newly visible view does not discard it.
+      if (op === 'goto') {
+        setTimeout(() => {
+          void jumpToLocator(arg)
+        }, 60)
+        return
+      }
     } catch (e) {
       if (window.__skiff_message) window.__skiff_message('reader: ' + (e && e.message ? e.message : e))
     }

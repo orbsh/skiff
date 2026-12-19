@@ -1778,7 +1778,14 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
-        self.kick_capture(page_id, &row.url, false);
+        let locator = chapter_locator(&row);
+        if let Some(locator) = &locator {
+            if let Some(answer) = self.focus_chapter_view(page_id, &row, locator)? {
+                return Ok(answer);
+            }
+        } else {
+            self.kick_capture(page_id, &row.url, false);
+        }
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1823,7 +1830,14 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
-        self.kick_capture(page_id, &row.url, false);
+        let locator = chapter_locator(&row);
+        if let Some(locator) = &locator {
+            if let Some(answer) = self.focus_chapter_view(page_id, &row, locator)? {
+                return Ok(answer);
+            }
+        } else {
+            self.kick_capture(page_id, &row.url, false);
+        }
         let inventory = self.windows()?.clone();
         match inventory.decide(page_id, &row.url) {
             Decision::Focus { window, target_id } => {
@@ -1853,6 +1867,57 @@ impl Verbs {
                 "page {page_id} has no window and no url: start one with `skiffd window <url>`"
             )),
         }
+    }
+
+    /// A chapter/bookmark row under a document root names a locator in its fragment. Clicking it
+    /// should raise a live view of that book and jump to the locator rather than opening another tab.
+    fn focus_chapter_view(
+        &mut self,
+        page_id: u64,
+        row: &Page,
+        locator: &str,
+    ) -> Result<Option<Value>, String> {
+        let root_id = row.parent_id;
+        if root_id == 0 {
+            return Ok(None);
+        }
+        let Some(root) = self
+            .store
+            .pages
+            .get_row(&PageKey { id: root_id })
+            .map_err(err)?
+        else {
+            return Ok(None);
+        };
+        if root.deleted_at != 0 || !root.target_id.is_empty() || !is_document_url(&root.url) {
+            return Ok(None);
+        }
+        let inventory = self.windows()?.clone();
+        for (k, child) in self.store.page_children(root_id).map_err(err)? {
+            if child.deleted_at != 0 || child.closed_at != 0 || child.target_id.is_empty() {
+                continue;
+            }
+            let Decision::Focus { window, target_id } = inventory.decide(k.id, "") else {
+                continue;
+            };
+            let frame = json!({
+                "verb": "/focus_page",
+                "page_id": k.id,
+                "target_id": target_id,
+                "locator": locator,
+            });
+            if inventory.deliver(&window, &frame.to_string()).is_ok() {
+                return Ok(Some(json!({
+                    "page_id": page_id,
+                    "action": "focus",
+                    "window": window,
+                    "target_id": target_id,
+                    "view_page_id": k.id,
+                    "locator": locator,
+                })));
+            }
+        }
+        Ok(None)
     }
 
     /// The browser process's control socket, for captures and `/exec_js` that must share its
@@ -2019,6 +2084,22 @@ impl Verbs {
 /// the daemon and the window cannot drift.
 fn focus_frame(page_id: u64, target_id: &str) -> String {
     json!({ "verb": "/focus_page", "page_id": page_id, "target_id": target_id }).to_string()
+}
+
+/// The locator a chapter/bookmark row carries in its url fragment (`… #skiff=<locator>`), for rows
+/// that have no browser target and hang under a document root.
+fn chapter_locator(row: &Page) -> Option<String> {
+    if !row.target_id.is_empty() || row.parent_id == 0 {
+        return None;
+    }
+    let at = row.url.find("#skiff=")?;
+    let rest = &row.url[at + "#skiff=".len()..];
+    let locator = rest.split('&').next().unwrap_or(rest);
+    if locator.is_empty() {
+        None
+    } else {
+        Some(locator.to_string())
+    }
 }
 
 /// Minimal base64 for `/shot`'s data URL (the thumbnail is a few KB; no dependency needed).

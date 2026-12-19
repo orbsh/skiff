@@ -196,10 +196,17 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // elsewhere is raised; `page_id` is the row the new window revives (a closed row was clicked).
         "/window_open" => {
             let url = value.get("url")?.as_str()?;
+            let url = crate::app::resolve_url_if_local(url);
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
             let opener = browser.map(crate::app::opener_of).unwrap_or_default();
-            crate::app::open_sidecar(url, page_id, &opener);
+            crate::app::open_sidecar(&url, page_id, &opener);
             Some(r#"{"ok":true}"#.to_string())
+        }
+        // Local path resolution for typed input and the `read` command: the browser process knows
+        // `$HOME` and its own cwd (ADR-0012).
+        "/resolve_path" => {
+            let raw = value.get("path").and_then(serde_json::Value::as_str)?;
+            Some(crate::app::resolve_path_verb(raw))
         }
         // A hint/omnibar destination naming a window instance (`instance` 0 = main, N = sidecar N) and
         // whether the digit was explicit (a live row is moved rather than merely followed).
@@ -208,6 +215,7 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 .get("url")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
+            let url = crate::app::resolve_url_if_local(url);
             let instance = value
                 .get("instance")
                 .and_then(serde_json::Value::as_u64)
@@ -218,7 +226,7 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true);
             Some(crate::app::open_in(
-                browser, instance, url, page_id, explicit,
+                browser, instance, &url, page_id, explicit,
             ))
         }
         // The daemon's window inventory changed: push it to every console page (the square/corners
@@ -237,23 +245,25 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
         // keeps one verb one behaviour.
         "/focus_page" => {
             let target = value.get("target_id").and_then(serde_json::Value::as_str)?;
-            Some(crate::app::focus_target(target))
+            let locator = value.get("locator").and_then(serde_json::Value::as_str);
+            Some(crate::app::focus_target_with_locator(target, locator))
         }
         // A tab in the strip this page belongs to. `background` is the fourth destination ADR-0006
         // names: the page opens where you can see it, or it waits.
         "/tab_open" => {
             let url = value.get("url")?.as_str()?;
+            let url = crate::app::resolve_url_if_local(url);
             let foreground =
                 value.get("background").and_then(serde_json::Value::as_bool) != Some(true);
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
             if browser.is_some() {
-                crate::app::open_tab_at(browser, url, foreground, page_id);
+                crate::app::open_tab_at(browser, &url, foreground, page_id);
             } else if let Some(window) = value.get("window").and_then(serde_json::Value::as_str) {
                 // A daemon frame names the window the console lives in: an index click opens a tab
                 // there rather than a new sidecar window.
-                crate::app::open_tab_in_window(window, url, page_id, foreground);
+                crate::app::open_tab_in_window(window, &url, page_id, foreground);
             } else {
-                crate::app::open_tab_at(browser, url, foreground, page_id);
+                crate::app::open_tab_at(browser, &url, foreground, page_id);
             }
             Some(r#"{"ok":true}"#.to_string())
         }

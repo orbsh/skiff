@@ -593,7 +593,7 @@ function setZoom(next) {
   }
 }
 
-window.__skiff_reader = (op) => {
+window.__skiff_reader = (op, arg) => {
   try {
     if (op === 'toc') {
       if (window.__skiff_omnibar) window.__skiff_omnibar('toc')
@@ -605,6 +605,12 @@ window.__skiff_reader = (op) => {
     if (op === 'zoomout') return setZoom(zoom / 1.15)
     if (op === 'zoomreset') return setZoom(1)
     if (op === 'bookmark') return bookmarkCurrent()
+    // A chapter row raises a possibly hidden tab first; give the tab's layout a tick to settle
+    // before scrolling it, or the scroll is lost when the view is laid out again.
+    if (op === 'goto') {
+      setTimeout(() => scrollToLocator(arg), 60)
+      return
+    }
   } catch (e) {
     if (window.__skiff_message) window.__skiff_message('reader: ' + (e && e.message ? e.message : e))
   }

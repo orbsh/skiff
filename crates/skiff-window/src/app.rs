@@ -49,6 +49,97 @@ pub fn live_windows() -> usize {
     LIVE.load(Ordering::SeqCst)
 }
 
+/// Percent-encode a filesystem path into a `file://` URL (keeping `/`, unreserved characters and
+/// encoding spaces/non-ASCII/`?`/`#` as UTF-8 bytes).
+fn file_url_of(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let mut out = String::from("file://");
+    for &byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Resolve a local path (`~/…`, absolute, or relative to the browser process's cwd) to an existing
+/// file. The browser process owns `$HOME`, so the page asks it rather than guessing.
+fn local_file_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("empty path".into());
+    }
+    let expanded = if raw == "~" {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or("HOME is not set")?
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or("HOME is not set")?
+            .join(rest)
+    } else if raw.starts_with('~') {
+        return Err(format!("~user paths are not expanded: {raw}"));
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot read cwd: {e}"))?
+            .join(expanded)
+    };
+    let path = absolute
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", absolute.display()))?;
+    if !path.is_file() {
+        return Err(format!("not a file: {}", path.display()));
+    }
+    Ok(path)
+}
+
+/// The `/resolve_path` verb: turn a user-typed local path into a `file://` URL, or say why not.
+pub fn resolve_path_verb(raw: &str) -> String {
+    match local_file_path(raw) {
+        Ok(path) => json!({
+            "ok": true,
+            "url": file_url_of(&path),
+            "path": path.display().to_string(),
+        })
+        .to_string(),
+        Err(err) => json!({ "ok": false, "err": err }).to_string(),
+    }
+}
+
+/// Resolve a path-like url at the window boundary (`/tab_open`, `/window_open`, `/open_in`) while
+/// leaving real urls untouched. Non-existing path-like input passes through as before.
+pub fn resolve_url_if_local(raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty()
+        || text.contains("://")
+        || text.starts_with("about:")
+        || text.starts_with("data:")
+        || text.starts_with("skiff:")
+    {
+        return raw.to_string();
+    }
+    let pathish = text.starts_with('/')
+        || text.starts_with('~')
+        || text.starts_with("./")
+        || text.starts_with("../");
+    if !pathish {
+        return raw.to_string();
+    }
+    match local_file_path(text) {
+        Ok(path) => file_url_of(&path),
+        Err(_) => raw.to_string(),
+    }
+}
+
 /// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
 /// (`s`, `d`, `e`) belong to the page until the page says the session ended. Cleared by `/session_done`,
 /// by a load, or by the next session.
@@ -824,6 +915,12 @@ wrap_task! {
 /// Raise the window that holds `target_id` (`w7`) and activate that tab. The answer is JSON because
 /// the frame's caller is a verb, and a verb's answer is what the console reads.
 pub fn focus_target(target_id: &str) -> String {
+    focus_target_with_locator(target_id, None)
+}
+
+/// Like [`focus_target`], and when a chapter row named a locator, tell the raised reader to jump to
+/// it (`__skiff_reader("goto", locator)`).
+pub fn focus_target_with_locator(target_id: &str, locator: Option<&str>) -> String {
     let id: i32 = match target_id.trim_start_matches('w').parse() {
         Ok(id) => id,
         Err(_) => {
@@ -849,6 +946,16 @@ pub fn focus_target(target_id: &str) -> String {
     strip.show(index);
     raise_strip(&strip);
     strip.publish();
+    if let Some(locator) = locator {
+        let browser = strip.tabs.borrow().get(index).and_then(|tab| tab.browser());
+        if let Some(frame) = browser.and_then(|b| b.main_frame()) {
+            let code = format!(
+                "window.__skiff_reader && window.__skiff_reader(\"goto\", {:?})",
+                locator
+            );
+            frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
+        }
+    }
     json!({ "ok": true, "tab": index }).to_string()
 }
 
