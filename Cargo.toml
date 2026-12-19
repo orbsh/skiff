@@ -4,7 +4,7 @@ members = ["crates/skiff-keys", "crates/skiff-ipc", "crates/skiff-store", "crate
 
 [workspace.package]
 edition = "2024"
-version = "0.3.3"
+version = "0.3.4"
 
 [workspace.dependencies]
 # okm follows latest, always (reader's rule, 2026-12-14): branch = main, rev pinned only by Cargo.lock.
