@@ -7,7 +7,7 @@
   lib,
   skiffdSrc,
   cefSrc,
-  version ? "0.3.1",
+  version ? "0.3.2",
   cefVersion ? "158.0.7",
 }:
 let
