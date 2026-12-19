@@ -299,6 +299,8 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* a pinned row's slot is a state, not a verb: no pointer, because nothing happens */
 .act:disabled { cursor: default; }
 .act:hover { color: var(--fg, oklch(0.344 0.007 48.5)); }
+.act .hole { fill: var(--bg); }
+.ncard:hover .act .hole { fill: var(--panel); }
 .act.del:disabled { opacity: 0.25; cursor: default; }
 .act.del:disabled:hover { color: var(--muted); }
 /* a closed page is dimmed, not struck through: the strike read as "deleted",

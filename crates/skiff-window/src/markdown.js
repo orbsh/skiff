@@ -332,10 +332,11 @@
   }
 
   async function exportMarkdown() {
-    // The console is the UI, not a document.
+    // The console is the UI, not a document. The reader page has no book export yet.
     if (location.protocol === 'skiff:') {
-      flash('the console page is not exported')
-      return { ok: false, err: 'the console page is not exported' }
+      const message = location.host === 'reader' ? 'book export is not available yet' : 'the console page is not exported'
+      flash(message)
+      return { ok: false, err: message }
     }
     flash('exporting markdown…')
     const rules = await askDaemon('/extract_for', { url: location.href })

@@ -40,6 +40,8 @@ export function mount(scope) {
     let thrUrg = Number(saved.thrUrg) || 0;
     let pageFilter = saved.pageFilter === "pin" ? "pin"
         : saved.pageFilter === "unread" || saved.unreadOnly ? "unread" : "all";
+    let typeFilter = saved.typeFilter === "web" || saved.typeFilter === "rss" || saved.typeFilter === "ebook"
+        ? saved.typeFilter : "all";
     let rowPad = Number(saved.rowPad) || 2;
     let qtext = "";
     let qrun = "";
@@ -81,7 +83,7 @@ export function mount(scope) {
     const saveUi = () => {
         try {
             localStorage.setItem(STORE_KEY, JSON.stringify({
-                filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, pageFilter, rowPad,
+                filters: [...filters], collapsed: [...collapsed], sortBy, sortDesc, thrImp, thrUrg, pageFilter, typeFilter, rowPad,
             }));
         }
         catch { /* cache */ }
@@ -134,6 +136,18 @@ export function mount(scope) {
         pageFilterEls.set(f.key, b);
         return b;
     }));
+    const typeSelect = el("select", {
+        class: "hdr-type", title: "filter by page type",
+        style: "font:inherit;font-size:11px;height:18px;margin:0;padding:0 4px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--fg)",
+        onChange: (e) => {
+            const value = e.target.value;
+            typeFilter = value === "web" || value === "rss" || value === "ebook" ? value : "all";
+            saveUi();
+            updateHeader();
+            renderTree();
+        },
+    }, ...[["all", "all"], ["web", "web"], ["rss", "rss"], ["ebook", "ebook"]].map(([value, label]) => el("option", { value }, label)));
+    typeSelect.value = typeFilter;
     const filts = el("div", { class: "filts only" });
     const filtAdd = el("button", { class: "b add", title: "filter by tags — every tag you pick has to match" }, plusSvg());
     filts.appendChild(filtAdd);
@@ -176,7 +190,7 @@ export function mount(scope) {
     sortGroup.appendChild(dirBtn);
     const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
     rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
-    const hdrRow = el("div", { class: "hdr-row filters" }, qInput, pageFilterCtl, filts, rankCtl);
+    const hdrRow = el("div", { class: "hdr-row filters" }, qInput, pageFilterCtl, typeSelect, filts, rankCtl);
     const header = el("header", { class: "hdr" }, hdrRow);
     const rememberScroll = () => {
         const top = tree.scrollTop;
@@ -373,6 +387,16 @@ export function mount(scope) {
         return p.last_open || 0;
     };
     const isActive = (id) => id === activeId || activeIds.has(id);
+    // A page's type for the header filter: documents are `.pdf`/`.epub` by url suffix (the same rule
+    // the reader route uses); a future feed row carries `kind: "rss"`; everything else is a web page.
+    const pageType = (p) => {
+        const path = String(p.url || "").split(/[?#]/)[0].toLowerCase();
+        if (path.endsWith(".pdf") || path.endsWith(".epub"))
+            return "ebook";
+        if (p.kind === "rss")
+            return "rss";
+        return "web";
+    };
     const hit = (p) => {
         // Every window's current page is never filtered out of the index: it is the row the reader may
         // need to scroll back to, and the rule outranks a transient filter.
@@ -381,6 +405,8 @@ export function mount(scope) {
         if (pageFilter === "unread" && p.read)
             return false;
         if (pageFilter === "pin" && !p.pinned)
+            return false;
+        if (typeFilter !== "all" && pageType(p) !== typeFilter)
             return false;
         if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id)))
             return false;
@@ -652,11 +678,13 @@ export function mount(scope) {
         const statePath = p.closed ? "/delete" : "/close";
         const instance = !p.closed ? pageInstances.get(p.id) : undefined;
         const sidecar = instance != null && instance > 0;
+        const docPath = String(p.url || "").split(/[?#]/)[0].toLowerCase();
+        const docKind = docPath.endsWith(".pdf") ? "pdf" : docPath.endsWith(".epub") ? "epub" : "";
         const stateHint = p.pinned ? "pinned — unpin to delete"
             : p.closed ? "Delete from the list"
                 : sidecar ? `Close sidecar ${instance} window` : "Close window";
         const stateBtn = el("button", {
-            class: "act" + (p.closed ? "" : " live") + (sidecar ? " sidecar" : ""),
+            class: "act" + (p.closed ? "" : " live") + (sidecar ? " sidecar" : "") + (docKind ? " " + docKind : ""),
             title: stateHint, disabled: !!p.pinned,
             onClick: (e) => { e.stopPropagation(); void scope.verb(statePath, { page_id: p.id }).catch(console.warn); },
         });
@@ -666,16 +694,29 @@ export function mount(scope) {
             ]));
         }
         else if (sidecar) {
-            stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1", "stroke-linecap": "square" }, [
+            // Role container is the four corners with the sidecar digit; the format is the stroke weight:
+            // web stroke 1, EPUB thicker hollow, PDF solid-looking thicker.
+            const cornerStroke = docKind === "pdf" ? "2.2" : docKind === "epub" ? "1.8" : "1";
+            stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": cornerStroke, "stroke-linecap": "square" }, [
                 svg("path", { d: "M3.7 6.3V3.7h2.6M9.7 3.7h2.6v2.6M12.3 9.7v2.6h-2.6M6.3 12.3H3.7V9.7" }),
                 svg("text", { x: "8", y: "10.2", "text-anchor": "middle", "font-size": "6", fill: "currentColor", stroke: "none", "font-family": "ui-monospace,monospace" }, String(instance)),
             ]));
         }
         else {
-            stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1", "stroke-linejoin": "round" }, [
-                svg("path", { d: "M3 3h10v10H3z" }),
-                ...(p.pinned ? [svg("rect", { x: "6.5", y: "6.5", width: "3", height: "3", fill: "currentColor", stroke: "none" })] : []),
-            ]));
+            // Main window square: web thin hollow; EPUB thick hollow; PDF filled (pinned shows a hole dot).
+            if (docKind === "pdf") {
+                stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true" }, [
+                    svg("rect", { x: "3", y: "3", width: "10", height: "10", fill: "currentColor", stroke: "none" }),
+                    ...(p.pinned ? [svg("rect", { x: "6.5", y: "6.5", width: "3", height: "3", class: "hole", fill: "var(--bg)", stroke: "none" })] : []),
+                ]));
+            }
+            else {
+                const stroke = docKind === "epub" ? "2" : "1";
+                stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": stroke, "stroke-linejoin": "round" }, [
+                    svg("path", { d: "M3 3h10v10H3z" }),
+                    ...(p.pinned ? [svg("rect", { x: "6.5", y: "6.5", width: "3", height: "3", fill: "currentColor", stroke: "none" })] : []),
+                ]));
+            }
         }
         row1.appendChild(stateBtn);
         // title link
@@ -750,7 +791,7 @@ export function mount(scope) {
         tree.scrollTop = keepScroll;
         updateHeader();
         // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
-        const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
+        const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${typeFilter}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
         if (shape !== lastListShape) {
             lastListShape = shape;
             limit = PAGE_BATCH;
@@ -880,6 +921,7 @@ export function mount(scope) {
         rowpadBtn.title = `row spacing: ${rowPad === 1 ? "tight" : rowPad === 5 ? "loose" : "normal"} — click to change`;
         const filterAt = Math.max(0, pageFilters.findIndex((f) => f.key === pageFilter));
         filterKnob.style.transform = `translateX(${filterAt * 100}%)`;
+        typeSelect.value = typeFilter;
         for (const f of pageFilters) {
             const b = pageFilterEls.get(f.key);
             if (!b)
