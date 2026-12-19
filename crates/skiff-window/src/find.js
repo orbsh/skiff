@@ -10,6 +10,10 @@
 (() => {
   if (window.__skiff_find) return
 
+  const HIGHLIGHT_CSS = `
+::highlight(skiff-find-match) { background-color: #ffe58f; color: #1f1f1f; }
+::highlight(skiff-find-current) { background-color: #ff9f1a; color: #111111; }
+`
   const CSS = `
 .skiff-find { position: fixed; top: 8px; right: 8px; z-index: 2147483647;
   display: flex; align-items: center; gap: 4px; padding: 4px 6px;
@@ -28,9 +32,7 @@
   font-variant-numeric: tabular-nums; }
 .skiff-find .fi-btn { all: unset; cursor: pointer; padding: 0 4px; opacity: 0.65; }
 .skiff-find .fi-btn:hover { opacity: 1; }
-::highlight(skiff-find-match) { background-color: #ffe58f; color: #1f1f1f; }
-::highlight(skiff-find-current) { background-color: #ff9f1a; color: #111111; }
-`
+` + HIGHLIGHT_CSS
   function style() {
     if (typeof window.__skiff_style === 'function') {
       window.__skiff_style('skiff-find', CSS)
@@ -40,6 +42,16 @@
     node.id = 'skiff-find-style'
     node.textContent = CSS
     ;(document.head || document.documentElement).appendChild(node)
+  }
+  // Child documents (EPUB chapters in same-origin iframes) need their own highlight rules; the
+  // top page's stylesheet does not reach into them.
+  function ensureHighlightStyle(doc) {
+    if (!doc || doc === document) return
+    if (doc.getElementById('skiff-find-style')) return
+    const node = doc.createElement('style')
+    node.id = 'skiff-find-style'
+    node.textContent = HIGHLIGHT_CSS
+    ;(doc.head || doc.documentElement).appendChild(node)
   }
 
   // Every DOM tree skiff injects into a page is excluded from the search. Statusbar / statusui
@@ -62,6 +74,8 @@
   let selGuard = null
   let onKey = null
   let saved = null
+  let painted = new Map()
+  let lastSelectDoc = null
 
   function setCount() {
     if (!countEl) return
@@ -75,37 +89,85 @@
   }
 
   function clearHighlights() {
-    if (window.CSS && window.CSS.highlights) {
-      window.CSS.highlights.delete(MATCH_NAME)
-      window.CSS.highlights.delete(CURRENT_NAME)
+    for (const [doc, win] of painted) {
+      if (win && win.CSS && win.CSS.highlights) {
+        win.CSS.highlights.delete(MATCH_NAME)
+        win.CSS.highlights.delete(CURRENT_NAME)
+      }
     }
+    painted = new Map()
   }
 
   function paint() {
     setCount()
-    if (!ranges.length) {
-      clearHighlights()
-      return
+    clearHighlights()
+    if (!ranges.length) return
+    const activeRange = ranges[active]
+    const activeWin = activeRange && activeRange.__skiffWin
+    const groups = new Map()
+    for (const range of ranges) {
+      const doc = range.__skiffDoc || document
+      let list = groups.get(doc)
+      if (!list) {
+        list = []
+        groups.set(doc, list)
+      }
+      list.push(range)
     }
-    if (typeof window.Highlight !== 'function' || !(window.CSS && window.CSS.highlights)) return
-    const all = new window.Highlight()
-    for (const range of ranges) all.add(range)
-    const current = new window.Highlight(ranges[active])
-    window.CSS.highlights.set(MATCH_NAME, all)
-    window.CSS.highlights.set(CURRENT_NAME, current)
+    for (const [doc, list] of groups) {
+      const win = doc.defaultView || window
+      if (typeof win.Highlight !== 'function' || !(win.CSS && win.CSS.highlights)) continue
+      const all = new win.Highlight()
+      for (const range of list) all.add(range)
+      win.CSS.highlights.set(MATCH_NAME, all)
+      if (doc === (activeRange && (activeRange.__skiffDoc || document))) {
+        const current = new win.Highlight(activeRange)
+        win.CSS.highlights.set(CURRENT_NAME, current)
+      }
+      painted.set(doc, win)
+    }
+    void activeWin
+  }
+
+  // The chain of nested same-origin frames holding `targetDoc` (top document not included).
+  function frameChain(targetDoc, doc = document, chain = []) {
+    if (!doc || !doc.querySelectorAll) return null
+    for (const frame of doc.querySelectorAll('iframe')) {
+      let childDoc = null
+      try {
+        childDoc = frame.contentDocument
+      } catch (_) {}
+      if (!childDoc) continue
+      const next = chain.concat([frame])
+      if (childDoc === targetDoc) return next
+      const deeper = frameChain(targetDoc, childDoc, next)
+      if (deeper) return deeper
+    }
+    return null
   }
 
   function scrollToActive() {
     const range = ranges[active]
     if (!range) return
     const node = range.startContainer
+    const doc = range.__skiffDoc || document
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
-    if (el && el.scrollIntoView) {
-      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+    if (!el) return
+    if (doc === document) {
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+      return
     }
+    // A hit inside a chapter iframe: measure it in the top document and scroll the outer reader.
+    const chain = frameChain(doc)
+    if (!chain) return
+    let top = 0
+    for (const frame of chain) top += frame.getBoundingClientRect().top
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 0 }
+    const target = window.scrollY + top + rect.top - Math.min(120, window.innerHeight / 4)
+    window.scrollTo({ top: Math.max(0, target), behavior: 'auto' })
   }
 
-  function visible(el, cache) {
+  function visible(el, cache, win) {
     const chain = []
     let cur = el
     while (cur) {
@@ -114,7 +176,7 @@
         for (const e of chain) cache.set(e, known)
         return known
       }
-      const cs = getComputedStyle(cur)
+      const cs = (win || window).getComputedStyle(cur)
       const hidden = cur.hidden || cs.display === 'none' || cs.visibility === 'hidden' ||
         cs.visibility === 'collapse' || cs.opacity === '0'
       chain.push(cur)
@@ -128,32 +190,51 @@
     return true
   }
 
-  function collect(query) {
-    const out = []
-    if (!document.body || !query) return out
-    const needle = query.toLowerCase()
-    const cache = new Map()
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+  function collectIn(doc, win, needle, out, cache, depth = 0) {
+    if (!doc || !doc.body || depth > 4) return
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT
         const parent = node.parentElement
         if (!parent || parent.closest(SKIP)) return NodeFilter.FILTER_REJECT
-        if (!visible(parent, cache)) return NodeFilter.FILTER_REJECT
+        if (!visible(parent, cache, win)) return NodeFilter.FILTER_REJECT
         return NodeFilter.FILTER_ACCEPT
       },
     })
     let node
+    let found = false
     while ((node = walker.nextNode())) {
       const hay = node.nodeValue.toLowerCase()
       let at = 0
       while ((at = hay.indexOf(needle, at)) !== -1) {
-        const range = document.createRange()
+        const range = doc.createRange()
         range.setStart(node, at)
         range.setEnd(node, at + needle.length)
+        range.__skiffDoc = doc
+        range.__skiffWin = win
         out.push(range)
+        found = true
         at += needle.length
       }
     }
+    if (found) ensureHighlightStyle(doc)
+    // Same-origin iframes (EPUB chapters): search them in document order as well.
+    for (const frame of doc.querySelectorAll('iframe')) {
+      if (frame.closest(SKIP)) continue
+      let childDoc = null
+      try {
+        childDoc = frame.contentDocument
+      } catch (_) {}
+      if (!childDoc) continue
+      collectIn(childDoc, childDoc.defaultView || win, needle, out, new Map(), depth + 1)
+    }
+  }
+
+  function collect(query) {
+    const out = []
+    if (!document.body || !query) return out
+    const needle = query.toLowerCase()
+    collectIn(document, window, needle, out, new Map())
     return out
   }
 
@@ -195,9 +276,11 @@
   function protectRange(range) {
     clearSelGuard()
     const node = range.startContainer
+    const doc = range.__skiffDoc || document
+    const win = doc.defaultView || window
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
     if (!el) return
-    const cs = getComputedStyle(el)
+    const cs = win.getComputedStyle(el)
     if (cs.userSelect !== 'none' && cs.webkitUserSelect !== 'none') return
     selGuard = {
       el,
@@ -210,11 +293,21 @@
     el.style.setProperty('-webkit-user-select', 'text', 'important')
   }
 
+  function clearDocSelection(doc) {
+    const win = doc && (doc.defaultView || window)
+    const sel = win && win.getSelection && win.getSelection()
+    if (sel) sel.removeAllRanges()
+  }
+
   function updateSelection() {
     const range = ranges[active]
     if (!range) return
-    const sel = window.getSelection()
+    const doc = range.__skiffDoc || document
+    const win = doc.defaultView || window
+    const sel = win.getSelection()
     if (!sel) return
+    if (lastSelectDoc && lastSelectDoc !== doc) clearDocSelection(lastSelectDoc)
+    lastSelectDoc = doc
     sel.removeAllRanges()
     protectRange(range)
     try { sel.addRange(range.cloneRange()) } catch (e) { /* match left the document */ }
@@ -236,8 +329,9 @@
     selectMode = false
     if (bar) bar.dataset.mode = 'search'
     if (input) input.readOnly = false
-    const sel = window.getSelection()
-    if (sel) sel.removeAllRanges()
+    clearDocSelection(lastSelectDoc || document)
+    if (lastSelectDoc !== document) clearDocSelection(document)
+    lastSelectDoc = null
     clearSelGuard()
   }
 
@@ -297,6 +391,8 @@
 
   function teardown() {
     clearHighlights()
+    if (lastSelectDoc && lastSelectDoc !== document) clearDocSelection(lastSelectDoc)
+    lastSelectDoc = null
     if (onKey) window.removeEventListener('keydown', onKey, true)
     onKey = null
     if (bar) bar.remove()

@@ -74,7 +74,7 @@ async function boot() {
     setStatus('cannot read document metadata: ' + (e && e.message ? e.message : e), true)
     return
   }
-  if (meta.kind !== 'pdf') {
+  if (meta.kind !== 'pdf' && meta.kind !== 'epub') {
     setStatus(`unsupported document type ${meta.kind || '?'}`, true)
     document.title = meta.title || meta.url || 'reader'
     return
@@ -101,14 +101,6 @@ async function boot() {
   setStatus('opening…')
   pageId = await resolvePageId()
 
-  try {
-    pdfjs = await import('/pdf.mjs')
-  } catch (e) {
-    setStatus('pdf.js failed to load: ' + (e && e.message ? e.message : e), true)
-    return
-  }
-  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs'
-
   let saved = null
   if (pageId) {
     const got = await ask('/page_get', { page_id: pageId })
@@ -123,6 +115,34 @@ async function boot() {
       }
     }
   }
+
+  if (meta.kind === 'epub') {
+    try {
+      const { bootEpub } = await import('/epub.js')
+      await bootEpub({
+        docId,
+        meta,
+        pageId,
+        progressPageId,
+        saved,
+        root,
+        setStatus,
+        ask,
+        sleep,
+      })
+    } catch (e) {
+      setStatus('epub reader failed: ' + (e && e.message ? e.message : e), true)
+    }
+    return
+  }
+
+  try {
+    pdfjs = await import('/pdf.mjs')
+  } catch (e) {
+    setStatus('pdf.js failed to load: ' + (e && e.message ? e.message : e), true)
+    return
+  }
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs'
 
   try {
     getDocumentTask = pdfjs.getDocument({

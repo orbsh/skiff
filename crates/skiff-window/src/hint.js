@@ -183,14 +183,43 @@
     return out
   }
 
+  /** All same-origin documents reachable from `doc` (itself and any nested frames), with the chain
+   * of frame elements between them and the top page. EPUB chapters are same-origin iframes. */
+  function collectDocs(doc, chain, out, depth = 0) {
+    if (!doc || depth > 4) return
+    out.push({ doc, frames: chain })
+    for (const frame of doc.querySelectorAll('iframe')) {
+      let child = null
+      try {
+        child = frame.contentDocument
+      } catch (_) {}
+      if (!child) continue
+      collectDocs(child, chain.concat([frame]), out, depth + 1)
+    }
+  }
+
+  /** An element's box in top-page viewport coordinates. */
+  function projectRect(el, frames) {
+    const box = el.getBoundingClientRect()
+    let left = box.left
+    let top = box.top
+    for (const frame of frames || []) {
+      const r = frame.getBoundingClientRect()
+      left += r.left
+      top += r.top
+    }
+    return { left, top, width: box.width, height: box.height, right: left + box.width, bottom: top + box.height }
+  }
+
   /** The element's rect and style when it is painted and on screen, else null. */
-  function onScreen(el) {
+  function onScreen(el, frames) {
     // Skiff's own chrome is not the page: the rail and the scrollbar are pixels a hint cannot take
     // you to.
     if (el.closest && el.closest('[id^="__skiff_"]')) return null
-    const rect = el.getBoundingClientRect()
+    const rect = projectRect(el, frames)
     if (rect.width <= 0 || rect.height <= 0) return null
-    const style = getComputedStyle(el)
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window
+    const style = win.getComputedStyle(el)
     if (style.visibility === 'hidden' || style.display === 'none') return null
     if (rect.bottom <= 0 || rect.top >= innerHeight) return null
     return { rect, style }
@@ -199,29 +228,33 @@
   /** Every target a reader could mean, in document order. */
   function clickable() {
     const out = []
-    const taken = new Set()
-    for (const el of deepAll(EXPLICIT)) {
-      if (!onScreen(el)) continue
-      out.push(el)
-      taken.add(el)
-    }
-    const pointer = []
-    for (const el of deepAll('*')) {
-      if (taken.has(el)) continue
-      const seen = onScreen(el)
-      if (!seen || seen.style.cursor !== 'pointer') continue
-      pointer.push(el)
-    }
-    const chain = new Set(pointer)
-    for (const el of pointer) {
-      // The outermost of a pointer chain only: the span inside a tile is the same target as the
-      // tile, and two labels on one click is a coin flip.
-      if (el.parentElement && chain.has(el.parentElement)) continue
-      // A wrapper holding a real control is not the target — the control is.
-      if (el.querySelector(EXPLICIT)) continue
-      // An icon with no text counts only when something says what it is.
-      if (!(el.innerText || '').trim() && !el.getAttribute('aria-label') && !el.title) continue
-      out.push(el)
+    const docs = []
+    collectDocs(document, [], docs)
+    for (const { doc, frames } of docs) {
+      const taken = new Set()
+      for (const el of deepAll(EXPLICIT, doc)) {
+        if (!onScreen(el, frames)) continue
+        out.push({ el, frames })
+        taken.add(el)
+      }
+      const pointer = []
+      for (const el of deepAll('*', doc)) {
+        if (taken.has(el)) continue
+        const seen = onScreen(el, frames)
+        if (!seen || seen.style.cursor !== 'pointer') continue
+        pointer.push(el)
+      }
+      const chain = new Set(pointer)
+      for (const el of pointer) {
+        // The outermost of a pointer chain only: the span inside a tile is the same target as the
+        // tile, and two labels on one click is a coin flip.
+        if (el.parentElement && chain.has(el.parentElement)) continue
+        // A wrapper holding a real control is not the target — the control is.
+        if (el.querySelector(EXPLICIT)) continue
+        // An icon with no text counts only when something says what it is.
+        if (!(el.innerText || '').trim() && !el.getAttribute('aria-label') && !el.title) continue
+        out.push({ el, frames })
+      }
     }
     return out
   }
@@ -264,7 +297,7 @@
 
   /** Paint where the label belongs: the centre of its target, so it never claims the wrong row. */
   function place(node) {
-    const box = node.el.getBoundingClientRect()
+    const box = projectRect(node.el, node.frames)
     node.label.style.left = `${Math.max(0, box.left + box.width / 2)}px`
     node.label.style.top = `${Math.max(0, box.top + box.height / 2)}px`
   }
@@ -288,6 +321,16 @@
     window.removeEventListener('scroll', session.onMove, true)
     window.removeEventListener('resize', session.onMove)
     document.removeEventListener('click', session.onClick, true)
+    for (const doc of session.docs || []) {
+      if (doc === document) continue
+      doc.removeEventListener('click', session.onClick, true)
+      const win = doc.defaultView
+      if (win) {
+        win.removeEventListener('keydown', session.onKey, true)
+        win.removeEventListener('scroll', session.onMove, true)
+        win.removeEventListener('resize', session.onMove)
+      }
+    }
     session.root.remove()
     session = null
   }
@@ -318,8 +361,8 @@
 
   /** A ring over the target for a beat: a div tile's answer is a click, and a click that changes the
    * page invisibly leaves the reader unsure which thing they hit. */
-  function ring(el) {
-    const box = el.getBoundingClientRect()
+  function ring(el, frames) {
+    const box = projectRect(el, frames)
     const mark = document.createElement('div')
     mark.style.cssText =
       'position:fixed;pointer-events:none;z-index:2147483647;border-radius:2px;' +
@@ -329,17 +372,27 @@
     setTimeout(() => mark.remove(), 180)
   }
 
-  function activate(el, dest) {
+  function scrollIntoView(el, frames) {
+    const doc = el.ownerDocument || document
+    if (doc === document) {
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      return
+    }
+    const box = projectRect(el, frames)
+    if (box.top < 0 || box.bottom > innerHeight) {
+      window.scrollTo({ top: Math.max(0, window.scrollY + box.top - 80), behavior: 'auto' })
+    }
+  }
+
+  function activate(el, dest, frames) {
     // A text field is an insert-mode destination, not a click: focus it so the caret and the
     // insert-mode status colour both happen, exactly as `i` does.
     if (window.__skiff_is_text_field && window.__skiff_is_text_field(el)) {
       done()
-      const fieldBox = el.getBoundingClientRect()
-      if (fieldBox.top < 0 || fieldBox.bottom > innerHeight) {
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      }
-      ring(el)
-      if (window.__skiff_focus_element) window.__skiff_focus_element(el)
+      scrollIntoView(el, frames)
+      ring(el, frames)
+      if ((el.ownerDocument || document) !== document) el.focus()
+      else if (window.__skiff_focus_element) window.__skiff_focus_element(el)
       else el.focus()
       return
     }
@@ -352,7 +405,7 @@
     const rowId = anchor && anchor.getAttribute && Number(anchor.getAttribute('data-skiff-page-id') || 0)
     if (rowId) {
       done()
-      ring(el)
+      ring(el, frames)
       if (dest.kind === 'tab-bg') {
         tell('/tab_open', { url: href || '', page_id: rowId, background: true })
       } else if (dest.kind === 'tab') {
@@ -367,19 +420,20 @@
       }
       return
     }
-    // A same-page anchor is a jump, not a page: no tab, no window, whatever the destination.
+    const doc = el.ownerDocument || document
+    const loc = (doc.defaultView || window).location
+    // A same-page anchor is a jump, not a page: no tab, no window, whatever the destination. Only
+    // the top document takes this path; frame links fall through to a click so the frame's own
+    // handlers (the EPUB reader's spine jump) run.
     const jump =
-      href && anchor.hash && anchor.pathname === location.pathname && anchor.search === location.search
+      doc === document && href && anchor.hash && anchor.pathname === loc.pathname && anchor.search === loc.search
     done()
     // A hint can sit half off the edge of what it names: bring the thing fully in before it goes away.
-    const box = el.getBoundingClientRect()
-    if (box.top < 0 || box.bottom > innerHeight) {
-      el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    }
+    scrollIntoView(el, frames)
     if (href && jump && dest.kind === 'instance' && !dest.explicit) return void (location.hash = anchor.hash)
     if (href && /^https?:/i.test(href)) return follow(href, dest)
     // Anything else — a div tile, a button — means "click me", and a click is how that is said.
-    ring(el)
+    ring(el, frames)
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   }
 
@@ -394,21 +448,21 @@
     } else {
       dest = { kind: 'instance', instance: 0, explicit: false }
     }
-    const els = clickable()
+    const entries = clickable()
     // No labels to draw is a finished session, not a claim on the keyboard: tell the browser so it
     // can let the page's ordinary keys back in immediately.
-    if (!els.length) {
+    if (!entries.length) {
       tell('/session_done', {})
       return 'no clickable elements'
     }
     const pool = poolFor(skin.chars, skin.hand)
-    const list = codes(els.length, pool)
+    const list = codes(entries.length, pool)
 
     const root = document.createElement('div')
     root.id = '__skiff_hints'
     root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646'
     const css = labelCss()
-    const nodes = els.map((el, i) => {
+    const nodes = entries.map(({ el, frames }, i) => {
       const label = document.createElement('span')
       label.setAttribute(HINT_ATTR, list[i])
       label.style.cssText = css
@@ -420,19 +474,21 @@
       label.appendChild(head)
       label.appendChild(tail)
       root.appendChild(label)
-      const node = { el, code: list[i], label, head, tail }
+      const node = { el, frames, code: list[i], label, head, tail }
       place(node)
       return node
     })
     document.documentElement.appendChild(root)
 
-    session = { root, nodes, typed: '', dest, pool, onKey, onClick }
+    const docs = []
+    collectDocs(document, [], docs)
+    session = { root, nodes, typed: '', dest, pool, onKey, onClick, docs: docs.map((d) => d.doc) }
 
     function paint() {
       const typed = session.typed
       const hits = session.nodes.filter((n) => n.code.startsWith(typed))
       // The code that is the whole of what was typed is the answer: no longer code has it as a prefix.
-      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.dest)
+      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.dest, hits[0].frames)
       // Nothing matches: the session ends rather than sitting there swallowing keys that cannot land.
       if (!hits.length) return done()
       repaint()
@@ -459,12 +515,12 @@
     // argument.
     function onClick(event) {
       if (event.button !== 0 || !session) return
-      const target = event.target instanceof Element ? event.target : event.target?.parentElement
+      const target = event.target && event.target.nodeType === 1 ? event.target : event.target?.parentElement
       const hit = target && session.nodes.find((n) => n.el === target || n.el.contains(target))
       if (!hit) return
       event.preventDefault()
       event.stopPropagation()
-      activate(hit.el, session.dest)
+      activate(hit.el, session.dest, hit.frames)
     }
 
     // A viewport that moved or resized under the labels: every position is now a lie.
@@ -475,6 +531,18 @@
     window.addEventListener('resize', onMove)
     window.addEventListener('keydown', onKey, true)
     document.addEventListener('click', onClick, true)
+    // Same-origin child documents (EPUB chapters) get their own key and click listeners: events
+    // fired inside a frame do not cross into the top page.
+    for (const doc of session.docs) {
+      if (doc === document) continue
+      doc.addEventListener('click', onClick, true)
+      const win = doc.defaultView
+      if (win) {
+        win.addEventListener('keydown', onKey, true)
+        win.addEventListener('scroll', onMove, true)
+        win.addEventListener('resize', onMove)
+      }
+    }
     session.onKey = onKey
     session.onClick = onClick
     session.onMove = onMove

@@ -3466,11 +3466,12 @@ wrap_app! {
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             let Some(registrar) = registrar else { return };
             // STANDARD gives the panel a real origin (so wasm, cookies and storage behave); SECURE keeps
-            // it a secure context; LOCAL marks it as served by this process; FETCH_ENABLED lets the page
-            // fetch its own assets with CORS rules instead of the opaque scheme default.
+            // it a secure context; FETCH_ENABLED lets the page fetch its own assets with CORS rules
+            // instead of the opaque scheme default. LOCAL is deliberately absent: a local scheme
+            // document gets an opaque origin, and the reader's EPUB chapters are same-origin iframes
+            // whose parent must measure and drive them (ADR-0012).
             let options = SchemeOptions::STANDARD.get_raw()
                 | SchemeOptions::SECURE.get_raw()
-                | SchemeOptions::LOCAL.get_raw()
                 // Module scripts and `fetch` are CORS requests; without this the panel's own script
                 // never reaches the factory (the document and its stylesheet do).
                 | SchemeOptions::CORS_ENABLED.get_raw()

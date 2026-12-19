@@ -42,6 +42,28 @@ html, body {
 #reader-status.error {
   background: rgba(120, 20, 20, 0.85);
 }
+/* EPUB: each spine item is a white card holding one same-origin iframe, stacked in the outer
+   document. The shell sizes each frame to its content height (epub.js). */
+.epub-chapter {
+  flex: 0 0 auto;
+  width: min(100%, 760px);
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+}
+.epub-chapter .epub-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #ffffff;
+}
+.epub-chapter[data-error]::after {
+  content: "chapter failed to load";
+  display: block;
+  padding: 24px;
+  color: #8a1a1a;
+  font: 13px/1.4 sans-serif;
+}
 .pdf-page {
   position: relative;
   flex: 0 0 auto;

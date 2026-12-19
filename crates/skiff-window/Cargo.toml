@@ -21,6 +21,12 @@ skiff-ipc = { path = "../skiff-ipc" }
 # bytes-per-look, and a lossy WebP is a fifth of the PNG. `libwebp-sys2` vendors the C sources, so the
 # dev shell needs a C compiler (it has clang) and not a system libwebp.
 webp = "0.3"
+# EPUB documents are a zip of XHTML chapters; the browser process opens the archive per entry
+# request and serves each entry under `skiff://reader/doc/<id>/…` (ADR-0012).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# zip's flate2 feature does not pick a compression backend by itself; the pure-Rust backend is the
+# one already in the tree.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

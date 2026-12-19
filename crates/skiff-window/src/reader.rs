@@ -489,6 +489,9 @@ fn title_of(url: &str) -> String {
 }
 
 fn doc_resource(doc: Arc<Doc>, entry: &str) -> ResourceHandler {
+    if doc.kind == Kind::Epub {
+        return epub_resource(&doc, entry);
+    }
     if entry != "file" && !entry.is_empty() {
         return error(404, "no such document entry");
     }
@@ -568,6 +571,140 @@ fn error(status: i32, message: &str) -> ResourceHandler {
         vec![("Cache-Control".into(), "no-store".into())],
         None,
     )
+}
+
+// ------------------------------- EPUB entries -------------------------------
+
+/// Uncompressed entry cap: an EPUB chapter/image above this is refused instead of ballooning the
+/// browser process (zip bombs).
+const MAX_EPUB_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Normalise an archive path: percent-decode, collapse `//`/`./`, refuse `..`, backslashes and NUL.
+/// Both the request path and the archive entry names go through this, so the lookup is exact.
+fn normalize_zip_path(raw: &str) -> Option<String> {
+    let decoded = decode_percent(raw);
+    if decoded.contains('\0') || decoded.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            p => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn epub_entry_mime(path: &str) -> (&'static str, bool, bool) {
+    // (mime, text/charset, wants document CSP)
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "xhtml" | "xht" => ("application/xhtml+xml", true, true),
+        "html" | "htm" => ("text/html", true, true),
+        "css" => ("text/css", true, true),
+        "js" | "mjs" => ("text/javascript", true, false),
+        "xml" | "opf" | "ncx" => ("application/xml", true, false),
+        "svg" => ("image/svg+xml", true, true),
+        "png" => ("image/png", false, false),
+        "jpg" | "jpeg" => ("image/jpeg", false, false),
+        "gif" => ("image/gif", false, false),
+        "webp" => ("image/webp", false, false),
+        "avif" => ("image/avif", false, false),
+        "woff" => ("font/woff", false, false),
+        "woff2" => ("font/woff2", false, false),
+        "ttf" => ("font/ttf", false, false),
+        "otf" => ("font/otf", false, false),
+        _ => ("application/octet-stream", false, false),
+    }
+}
+
+fn epub_resource(doc: &Doc, entry: &str) -> ResourceHandler {
+    let Some(norm) = normalize_zip_path(entry) else {
+        return error(404, "no such document entry");
+    };
+    let (mime, text, csp) = epub_entry_mime(&norm);
+    let mut headers = vec![
+        ("Cache-Control".to_string(), "no-store".to_string()),
+        ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
+        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+    ];
+    if csp {
+        // Book XHTML/CSS is data: scripts cannot run, remote assets are blocked, inline styles stay
+        // allowed because books style chapters inline. (ADR-0012)
+        headers.push((
+            "Content-Security-Policy".to_string(),
+            "script-src 'none'; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+                .to_string(),
+        ));
+    }
+
+    match &doc.source {
+        Source::Local(path) => {
+            let Ok(file) = std::fs::File::open(path) else {
+                return error(404, &format!("cannot open {}", path.display()));
+            };
+            let Ok(mut archive) = zip::ZipArchive::new(file) else {
+                return error(422, "document is not a valid EPUB archive");
+            };
+            epub_archive_entry(&mut archive, &norm, mime, text, headers)
+        }
+        Source::Remote(remote) => {
+            let bytes = match remote.state.lock() {
+                Ok(state) => match &*state {
+                    Fetched::Loading => return error(503, "document is still loading"),
+                    Fetched::Failed(why) => return error(502, &format!("document fetch failed: {why}")),
+                    Fetched::Ready(bytes) => bytes.clone(),
+                },
+                Err(_) => return error(500, "document state unavailable"),
+            };
+            let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())) else {
+                return error(422, "document is not a valid EPUB archive");
+            };
+            epub_archive_entry(&mut archive, &norm, mime, text, headers)
+        }
+        Source::Unsupported(url) => error(400, &format!("unsupported document source {url}")),
+    }
+}
+
+fn epub_archive_entry<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    norm: &str,
+    mime: &str,
+    text: bool,
+    headers: Vec<(String, String)>,
+) -> ResourceHandler {
+    let name = {
+        let mut found = None;
+        for name in archive.file_names() {
+            if let Ok(name) = name
+                && normalize_zip_path(&name).as_deref() == Some(norm)
+            {
+                found = Some(name.into_owned());
+                break;
+            }
+        }
+        found
+    };
+    let Some(name) = name else {
+        return error(404, &format!("no such EPUB entry: {norm}"));
+    };
+    let Ok(mut file) = archive.by_name(&name) else {
+        return error(500, "cannot read EPUB entry");
+    };
+    if file.size() > MAX_EPUB_ENTRY_BYTES {
+        return error(413, "EPUB entry is too large");
+    }
+    let mut body = Vec::new();
+    if let Err(why) = std::io::Read::read_to_end(&mut file, &mut body) {
+        return error(500, &format!("cannot decompress EPUB entry: {why}"));
+    }
+    resource(200, mime, text, body, headers, None)
 }
 
 /// A resource with in-memory bytes; `file` is `Some((file, total_len))` for a disk-backed body
