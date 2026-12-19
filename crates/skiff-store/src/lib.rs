@@ -1112,6 +1112,24 @@ pub struct Feed {
     pub last_error: String,
 }
 
+// ================= FeedContent (ns 17) =================
+
+/// Key of one feed's cached entry list (the source page id).
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct FeedContentKey {
+    pub page: u64,
+}
+
+/// The feed's current entries as one JSON array of `{title, link, summary, content, published}`.
+/// Entries are feed content, not page rows: only an entry the reader opens becomes a child page
+/// row. One JSON column keeps the table schema fixed while the entry fields evolve.
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(FeedContentKey)]
+#[ok_ns(17)]
+pub struct FeedContent {
+    pub json: String,
+}
+
 // ================= PageState (ns 12) =================
 
 /// Everything about a page that is neither structure (ns 2) nor a tag: the two
@@ -1549,6 +1567,7 @@ pub struct SkiffStore {
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
     pub feeds: Collection<FjallStore, FeedKey, Feed>,
+    pub feed_contents: Collection<FjallStore, FeedContentKey, FeedContent>,
     pub states: Collection<FjallStore, PageStateKey, PageState>,
     db: FjallStore,
     /// Ids the writes since the last drain touched — the daemon shapes its
@@ -1585,6 +1604,7 @@ impl SkiffStore {
             extract_rules: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
             feeds: Collection::open(store.clone())?,
+            feed_contents: Collection::open(store.clone())?,
             states: Collection::open(store.clone())?,
             db: store,
             touched: Touched::default(),
@@ -2658,6 +2678,25 @@ impl SkiffStore {
             }
         }
         Ok(rows)
+    }
+
+    pub fn feed_content_get(&self, page: u64) -> StoreResult<Option<String>> {
+        Ok(self
+            .feed_contents
+            .get_row(&FeedContentKey { page })?
+            .map(|row| row.json))
+    }
+
+    /// Replace the feed's cached entry list; touches the source page so a delta reaches consoles.
+    pub fn feed_content_put(&mut self, page: u64, json: &str) -> StoreResult<()> {
+        self.feed_contents.put(
+            &FeedContentKey { page },
+            &FeedContent {
+                json: json.to_string(),
+            },
+        )?;
+        self.touch_page(page);
+        Ok(())
     }
 
     pub fn settings_all(&self) -> StoreResult<Vec<(SettingKey, Setting)>> {

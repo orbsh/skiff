@@ -79,6 +79,9 @@ wrap_scheme_handler_factory! {
             if host == crate::reader::HOST {
                 return Some(crate::reader::create(&url));
             }
+            if host == crate::feed::HOST {
+                return Some(crate::feed::create(&url));
+            }
             let path = asset_path(&url);
             let Some(file) = Assets::get(&path) else {
                 return Some(missing(&path));

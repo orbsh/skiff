@@ -1,58 +1,29 @@
 # ADR-0013 — Feeds as page rows (seamless mode)
 
-Date: 2026-12-19  Status: **Accepted** — RSS/Atom subscriptions implemented.
+Date: 2026-12-19  Status: **Accepted** — RSS/Atom subscriptions implemented; feed page is a two-column list/preview surface and entries are not page rows until opened.
 
 ## Context
 
-A feed reader is another application with its own database, its own unread model and its own list.
-Skiff already has the place where a link lives: a page row in the tag forest, with rank, comments,
-pin, tags, the index and the key table. A feed is not a different kind of object from a page; it is
-a source that produces pages over time.
+A feed reader is another application with its own database, its own unread model and its own list. Skiff already has the place where a link lives: a page row in the tag forest, with rank, comments, pin, tags, the index and the key table. A feed is not a different kind of object from a page; it is a source that produces pages over time.
 
-The same question was asked for PDF and EPUB (ADR-0012): a document is opened in the same window
-with the same keys and the same store row instead of being handed to an external app. The user's
-name for that stance is **seamless mode** — the web, documents and feeds share one surface.
+The same question was asked for PDF and EPUB (ADR-0012): a document is opened in the same window with the same keys and the same store row instead of being handed to an external app. The user's name for that stance is **seamless mode** — the web, documents and feeds share one surface.
 
 ## Decision
 
-1. **Source is a page row.** `/feed_add { url }` fetches the url first, then creates an ordinary
-   page row (closed, no target, title = feed title) and a `Feed` row keyed by that page id (ns 16).
-   The row keeps every page affordance: tags, rank, comments, pin, filter, delete.
-2. **Entries are child rows.** Each entry link becomes a child page row (`parent_id` = source,
-   `parent_once`). A refresh reuses existing children by url and creates only new links; duplicate
-   links in one feed are collapsed. The last `FEED_MAX_ENTRIES = 100` entries of the feed are kept.
-   No delete API exists in the store, so old entries are not removed by a refresh; they remain
-   ordinary rows (a feed subscription adds rows, it does not own or garbage-collect them).
-3. **`kind` is derived.** Page has no new column. The daemon answers `"kind": "rss"` on `/ctx_pages`,
-   `/page_get` and `/delta` rows when the row is a `Feed` key or its parent is; otherwise `"web"`.
-   The console's existing PDF/EPUB suffix classification takes precedence for those formats. The
-   index type filter (all / web / rss / ebook) therefore works without a migration.
-4. **Fetching is the daemon's job.** `skiffd/src/rss.rs` uses `ureq 3` (rustls) with the configured
-   browser proxy (`SKIFF_PROXY` or `browserProxy`), a 20 s timeout, an 8 MiB body cap, conditional
-   GET (`If-None-Match` / `If-Modified-Since` from the `Feed` row), and parses Atom, RSS 2.0 and RSS
-   1.0/RDF with `quick-xml`. `Pac`/auto proxy is not applied to feed fetch; `SKIFF_PROXY` and
-   `browserProxy` are.
-5. **Cadence and semantics.** Adding a feed fetches once synchronously and returns the created/reused
-   counts. `/feed_refresh { page_id? }` forces one feed or all feeds; a daemon thread checks every
-   minute and refreshes feeds whose last attempt (`fetched_at`, also updated on failure) is older
-   than 30 minutes, then pushes one delta. Entries are ordinary closed rows; "read" is the page's
-   own open state — there is no separate unread counter and no forced marking of the source row on
-   refresh. `last_error` records the latest fetch error on the source's `Feed` row and is shown by
-   `/feed_list`.
-6. **Interface.** Verbs `/feed_add`, `/feed_refresh`, `/feed_list`; omnibar command `feed <url>`
-   (25 s budget for the synchronous fetch); index row icon is the page square/corners with slightly
-   larger rounded corners (`rx 2.2` main, rounded corners in sidecar four-corner form), per the
-   earlier icon ruling. RSS/Atom links discovered while browsing are not auto-subscribed; adding a
-   feed is an explicit command.
+1. **One feed is one page row.** `/feed_add { url }` fetches the url first, then creates an ordinary page row (closed, no target, title = feed title) and a `Feed` row keyed by that page id (ns 16): url, site_url, etag, last_modified, fetched_at, last_error. The row keeps every page affordance: tags, rank, comments, pin, filter, delete.
+2. **Entries are feed content, not rows.** The current entry list is stored as one JSON array in `FeedContent` keyed by the source page id (ns 17): `{title, link, summary, content, published}`. RSS `description`, Atom `summary`, RSS `content:encoded` and Atom `content` feed the preview; `pubDate` / `published` / `updated` feed the timestamp. A refresh replaces the feed's entry list (latest `FEED_MAX_ENTRIES = 100` unique links, source url excluded) and records how many links are new; a 304 only touches `fetched_at`. Creating or refreshing a feed never creates page rows.
+3. **The feed page is two columns.** Opening a feed source loads `skiff://feed/?page=<id>` (host `feed` on the shared `skiff` scheme, assets embedded from `crates/skiff-panel/ui/feed`). Left column: feed title/site, refresh button/status, entry list. Right column: selected entry preview (title, timestamp, link, sanitized summary/content). Preview HTML is sanitized in the shell (scripts/styles/forms/frames removed, event handlers stripped, unsafe URLs dropped). The shell talks to the daemon through the ordinary page bridge: `/feed_view` reads header + entries, `/feed_refresh {page_id}` forces a fetch.
+4. **Only an opened entry becomes a child row.** The preview's "Open in new page" button (and double-clicking a list entry) asks the browser process `/tab_open { url }`. The new page's pane carries the feed tab as its `opener_id`, so the ordinary `/page_open` path backfills `parent_id` to the feed source. The opened page is a normal `web` page row; no row exists for entries the reader did not open.
+5. **`kind` is derived and only the source is `rss`.** Page has no new column. `/ctx_pages`, `/page_get` and `/delta` answer `"kind": "rss"` when the row id is a key in `Feed`, otherwise `"web"`. A child opened from a feed is therefore `web`, not `rss`; the index type filter (all / web / rss / ebook) works without a migration, and PDF/EPUB suffix classification stays in the console.
+6. **Fetching is the daemon's job.** `skiffd/src/rss.rs` uses `ureq 3` (rustls) with the configured browser proxy (`SKIFF_PROXY` or `browserProxy`), a 20 s timeout, an 8 MiB body cap, conditional GET (`If-None-Match` / `If-Modified-Since` from the `Feed` row), and parses Atom, RSS 2.0 and RSS 1.0/RDF with `quick-xml`. PAC/auto proxy is not applied to feed fetch; `SKIFF_PROXY` and `browserProxy` are.
+7. **Cadence.** Adding a feed fetches once synchronously. `/feed_refresh { page_id? }` forces one feed or all feeds; a daemon thread checks every minute and refreshes feeds whose last attempt (`fetched_at`, also updated on failure) is older than 30 minutes, then pushes one delta. A deleted source is skipped. There is no unread counter: opening an entry in a page is the reader's own action and the feed list keeps showing entries until the feed drops them. `last_error` records the latest fetch error on the source's `Feed` row and is shown by `/feed_list` and the feed page.
+8. **Interface.** Verbs `/feed_add`, `/feed_refresh`, `/feed_list`, `/feed_view`; omnibar command `feed <url>` (25 s budget for the synchronous fetch); index row icon is the page square/corners with slightly larger rounded corners (`rx 2.2` main, rounded corners in sidecar four-corner form), per the earlier icon ruling. RSS/Atom links discovered while browsing are not auto-subscribed; adding a feed is an explicit command.
+9. **The feed page row keeps its real url.** The browser process translates a row whose `kind` is `rss` to `skiff://feed/?page=<id>` when opening it (focus/reopen/restore all pass the page id), and maps the view back to the feed url on load start for `/page_open`, session hold and title ownership. The feed shell's placeholder title never overwrites the stored feed title.
 
 ## Consequences
 
-- An existing store opens unchanged; no Page migration. Feed metadata is one small extra table.
-- A feed source and its entries are indistinguishable from pages to every other verb (tag, rank,
-  pin, filter, delete, export). Export includes them as ordinary rows; import does not recreate the
-  `Feed` row, so an imported feed source remains a plain page until `/feed_add` is called again.
-- Removing a subscription is soft-deleting the source page; its `Feed` row stays and is skipped by
-  the tick. There is no row deletion in the store yet, so feed history accumulates.
-- Fetch is synchronous inside the verbs mutex; a slow or hanging feed blocks other verbs for up to
-  20 s during its request. At the current single-user scale this is accepted and can be moved to a
-  worker channel later without changing the verb contract.
+- An existing store opens unchanged; no Page migration. Feed metadata and entry list are two small extra tables.
+- The feed source is an ordinary page row and works with tags, rank, pin, filter, delete and export. Opened entries are ordinary `web` rows nested under the source; closing/deleting the source does not delete them.
+- Removing a subscription is soft-deleting the source page; its `Feed`/`FeedContent` rows stay and the tick skips it. There is no row deletion in the store yet.
+- Export includes the source and opened entry rows as ordinary rows; import does not recreate `Feed` rows, so an imported feed source remains a plain page until `/feed_add` is called again.
+- Fetch is synchronous inside the verbs mutex; a slow or hanging feed blocks other verbs for up to 20 s during its request. At the current single-user scale this is accepted and can be moved to a worker channel later without changing the verb contract.

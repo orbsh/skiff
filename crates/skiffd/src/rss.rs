@@ -6,13 +6,16 @@
 
 use std::time::Duration;
 
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub title: String,
     pub link: String,
+    pub summary: String,
+    pub content: String,
+    pub published: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -239,6 +242,17 @@ pub fn parse(feed_url: &str, xml: &str) -> Result<Feed, String> {
                             "link" if current.link.is_empty() && !trimmed.is_empty() => {
                                 current.link = trimmed
                             }
+                            "description" | "summary" if current.summary.is_empty() => {
+                                current.summary = trimmed
+                            }
+                            "encoded" | "content" if current.content.is_empty() => {
+                                current.content = trimmed
+                            }
+                            "pubdate" | "published" | "updated" | "date"
+                                if current.published.is_empty() =>
+                            {
+                                current.published = trimmed
+                            }
                             _ => {}
                         }
                     }
@@ -248,6 +262,9 @@ pub fn parse(feed_url: &str, xml: &str) -> Result<Feed, String> {
                                 feed.entries.push(Entry {
                                     title: done.title.trim().to_string(),
                                     link: resolve_link(feed_url, &done.link),
+                                    summary: done.summary,
+                                    content: done.content,
+                                    published: done.published,
                                 });
                             }
                         }
@@ -258,8 +275,10 @@ pub fn parse(feed_url: &str, xml: &str) -> Result<Feed, String> {
                         "title" if feed.title.is_empty() && !trimmed.is_empty() => {
                             feed.title = trimmed
                         }
-                        "link" if feed.site_url.is_empty()
-                            && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) =>
+                        "link"
+                            if feed.site_url.is_empty()
+                                && (trimmed.starts_with("http://")
+                                    || trimmed.starts_with("https://")) =>
                         {
                             feed.site_url = trimmed
                         }
@@ -295,7 +314,7 @@ mod tests {
             <rss version="2.0"><channel>
               <title>Example Feed</title>
               <link>https://example.org/</link>
-              <item><title>First &amp; one</title><link>https://example.org/a</link></item>
+              <item><title>First &amp; one</title><link>https://example.org/a</link><description>Summary A</description></item>
               <item><title>Second</title><link>/b</link></item>
             </channel></rss>"#;
         let got = parse("https://example.org/feed.xml", xml).unwrap();
@@ -304,6 +323,7 @@ mod tests {
         assert_eq!(got.entries.len(), 2);
         assert_eq!(got.entries[0].title, "First & one");
         assert_eq!(got.entries[0].link, "https://example.org/a");
+        assert_eq!(got.entries[0].summary, "Summary A");
         assert_eq!(got.entries[1].link, "https://example.org/b");
     }
 

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8"/>
+    <meta name="skiff-feed" content="1"/>
+    <meta name="color-scheme" content="light dark"/>
+    <title>feed</title>
+    <link rel="stylesheet" href="/feed.css"/>
+    <script>
+      (() => {
+        if (typeof window.__skiff_on_answer !== 'function') {
+          window.__skiff_request = () => Promise.resolve({ ok: false, err: 'no channel' })
+          return
+        }
+        const pending = new Map()
+        window.__skiff_on_answer((id, payload) => {
+          const settle = pending.get(id)
+          if (!settle) return
+          pending.delete(id)
+          settle(payload)
+        })
+        window.__skiff_request = (request) =>
+          new Promise((resolve) => {
+            if (typeof window.__skiff_invoke !== 'function') {
+              resolve({ ok: false, err: 'skiff bridge missing' })
+              return
+            }
+            const id = window.__skiff_id()
+            const timer = setTimeout(() => {
+              if (pending.delete(id)) resolve({ ok: false, err: 'timeout' })
+            }, 30000)
+            pending.set(id, (payload) => {
+              clearTimeout(timer)
+              resolve(payload)
+            })
+            window.__skiff_invoke(id, request)
+          })
+      })()
+    </script>
+    <script src="/feed.js" defer></script>
+  </head>
+  <body>
+    <div id="feed-app">
+      <aside id="feed-side">
+        <header id="feed-head">
+          <div id="feed-title">feed</div>
+          <div id="feed-site"></div>
+          <div id="feed-bar">
+            <button id="feed-refresh" type="button" title="refresh this feed">Refresh</button>
+            <span id="feed-status"></span>
+          </div>
+        </header>
+        <nav id="feed-list" aria-label="feed entries"></nav>
+      </aside>
+      <main id="feed-preview">
+        <div id="preview-empty">Select an entry</div>
+      </main>
+    </div>
+  </body>
+</html>

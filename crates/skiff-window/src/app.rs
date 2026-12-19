@@ -140,6 +140,41 @@ pub fn resolve_url_if_local(raw: &str) -> String {
     }
 }
 
+/// Ask the daemon for one page row.
+fn daemon_page(page_id: u64) -> Option<serde_json::Value> {
+    let request = json!({ "verb": "/page_get", "page_id": page_id }).to_string();
+    let answer = crate::ipc::daemon(&request);
+    serde_json::from_str::<serde_json::Value>(&answer)
+        .ok()
+        .and_then(|value| value.get("page").cloned())
+}
+
+/// The url a tab should load for a row or link: the reader shell for a document, the feed shell
+/// for a feed source page, else the address itself (ADR-0012, ADR-0013).
+fn view_url_for(url: &str, page_id: u64) -> String {
+    if page_id != 0
+        && daemon_page(page_id)
+            .and_then(|page| {
+                page.get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .as_deref()
+            == Some("rss")
+    {
+        return crate::feed::view_url(page_id);
+    }
+    crate::reader::capture_url(url)
+}
+
+/// The feed address behind a `skiff://feed/?page=<id>` view, used to keep the page row's identity
+/// and session hold on the real feed url.
+fn feed_url_of_view(url: &str) -> Option<String> {
+    let page_id = crate::feed::page_id_of_view(url)?;
+    daemon_page(page_id)
+        .and_then(|page| page.get("url").and_then(serde_json::Value::as_str).map(str::to_string))
+}
+
 /// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
 /// (`s`, `d`, `e`) belong to the page until the page says the session ended. Cleared by `/session_done`,
 /// by a load, or by the next session.
@@ -656,7 +691,7 @@ impl Strip {
         page_id: u64,
         opener_id: &str,
     ) -> Option<usize> {
-        let view_url = crate::reader::capture_url(url);
+        let view_url = view_url_for(url, page_id);
         let (view, id) = make_view(&self.window, self.instance.clone(), &view_url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
@@ -2737,6 +2772,14 @@ wrap_display_handler! {
                     }
                 }
             }
+            let feed_view = browser
+                .as_ref()
+                .and_then(|browser| browser.main_frame())
+                .map(|frame| {
+                    crate::ipc::userfree_to_string(&frame.url())
+                        .starts_with(crate::feed::PREFIX)
+                })
+                .unwrap_or(false);
             // The window's title is the visible tab's title. A background tab announcing one must not
             // rename the window its neighbour is showing.
             if let Some(browser) = browser.as_ref() {
@@ -2766,12 +2809,16 @@ wrap_display_handler! {
                 // Every tab reports its title, not only the visible one: the index names every
                 // page, and a background tab (restored, opened beside) was keeping whatever
                 // placeholder title its first navigation carried -- usually the host name.
-                report(browser, "/page_title", |body| {
-                    body.insert("title".into(), json!(title.to_string()));
-                    if page_id != 0 {
-                        body.insert("page_id".into(), json!(page_id));
-                    }
-                });
+                // A feed view's title is the page row's own title (the feed title from the fetch), so
+                // the shell's placeholder `feed` must not overwrite it in the store.
+                if !feed_view {
+                    report(browser, "/page_title", |body| {
+                        body.insert("title".into(), json!(title.to_string()));
+                        if page_id != 0 {
+                            body.insert("page_id".into(), json!(page_id));
+                        }
+                    });
+                }
             }
         }
 
@@ -2802,9 +2849,10 @@ wrap_load_handler! {
             set_session_open(browser_id, false);
             set_editable_flag(browser_id, false);
             let frame_url = crate::ipc::userfree_to_string(&frame.url());
-            // A reader view is a document: its row and session hold name the document address, never
-            // the internal `skiff://reader/?doc=…` url (ADR-0012).
-            let doc_url = crate::reader::document_url_of_reader(&frame_url);
+            // A reader view or feed view is a page: its row and session hold name the real address,
+            // never the internal `skiff://reader/…` or `skiff://feed/…` url (ADR-0012, ADR-0013).
+            let doc_url = crate::reader::document_url_of_reader(&frame_url)
+                .or_else(|| feed_url_of_view(&frame_url));
             let url = doc_url.clone().unwrap_or_else(|| frame_url.clone());
             // A real navigation means the pane is no longer showing an error page; keep no stale
             // retry target. The error document is itself loaded as a `data:` page and must not clear it.

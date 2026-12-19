@@ -384,7 +384,7 @@
       ask('/feed_add', { url: value }, 25000).then((answer) => {
         if (!window.__skiff_message) return
         if (answer && answer.ok) {
-          window.__skiff_message(`feed: ${answer.title || value} — ${answer.created ?? 0} new`)
+          window.__skiff_message(`feed: ${answer.title || value} — ${answer.entries ?? 0} entries${answer.new ? ` (${answer.new} new)` : ''}`)
         } else {
           window.__skiff_message('feed failed: ' + ((answer && answer.err) || 'no answer'))
         }

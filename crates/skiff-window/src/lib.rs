@@ -271,6 +271,7 @@ pub fn set_fast_invoke(dispatcher: std::sync::Arc<dyn Fn(&str) -> String + Send 
 }
 mod batch;
 mod collect;
+mod feed;
 pub mod host;
 mod ipc;
 mod panel;

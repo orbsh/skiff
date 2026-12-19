@@ -276,6 +276,7 @@ impl Verbs {
             "/feed_add" => self.feed_add(req),
             "/feed_refresh" => self.feed_refresh(req),
             "/feed_list" => self.feed_list(),
+            "/feed_view" => self.feed_view(req),
             "/export" => self.export_history(req),
             "/import" => self.import_history(req),
             "/setting_ls" => self.setting_ls(),
@@ -608,7 +609,7 @@ impl Verbs {
                 }
                 let tag_ids = tags.get(&pk.id).cloned().unwrap_or_default();
                 let state = states.get(&pk.id).cloned().unwrap_or_default();
-                let kind = if feed_ids.contains(&pk.id) || feed_ids.contains(&p.parent_id) {
+                let kind = if feed_ids.contains(&pk.id) {
                     "rss"
                 } else {
                     "web"
@@ -1386,10 +1387,7 @@ impl Verbs {
             .map(|k| k.id)
             .collect();
         let state = self.store.page_state(page_id).map_err(err)?;
-        let kind = if self.store.feed_get(page_id).map_err(err)?.is_some()
-            || (p.parent_id != 0
-                && self.store.feed_get(p.parent_id).map_err(err)?.is_some())
-        {
+        let kind = if self.store.feed_get(page_id).map_err(err)?.is_some() {
             "rss"
         } else {
             "web"
@@ -1771,51 +1769,50 @@ impl Verbs {
             feed.title.trim().to_string()
         };
         self.store.set_page_title(page, &title).map_err(err)?;
-        let page_row = self
+        let previous: std::collections::HashSet<String> = self
             .store
-            .pages
-            .get_row(&PageKey { id: page })
-            .map_err(err)?
-            .ok_or_else(|| format!("feed page {page} not found"))?;
-        let inst = page_row.instance_id;
-        let children: std::collections::HashMap<String, u64> = self
-            .store
-            .page_children(page)
-            .map_err(err)?
-            .into_iter()
-            .map(|(k, p)| (p.url, k.id))
-            .collect();
-        let mut known = children;
+            .feed_content_get(page)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+            .and_then(|value| value.as_array().cloned())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row["link"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
-        let (mut created, mut reused) = (0u32, 0u32);
-        for entry in feed.entries.iter().take(FEED_MAX_ENTRIES) {
+        let mut entries = Vec::new();
+        for entry in feed.entries.iter() {
             let link = entry.link.trim();
             if link.is_empty() || link == url || !seen.insert(link.to_string()) {
                 continue;
             }
-            if let Some(id) = known.get(link).copied() {
-                if !entry.title.trim().is_empty() {
-                    self.store
-                        .set_page_title(id, entry.title.trim())
-                        .map_err(err)?;
-                }
-                reused += 1;
-                continue;
+            entries.push(json!({
+                "title": entry.title.trim(),
+                "link": link,
+                "summary": entry.summary,
+                "content": entry.content,
+                "published": entry.published,
+            }));
+            if entries.len() >= FEED_MAX_ENTRIES {
+                break;
             }
-            let id = self.store.collect_page(inst, link, ts).map_err(err)?;
-            if !entry.title.trim().is_empty() {
-                self.store
-                    .set_page_title(id, entry.title.trim())
-                    .map_err(err)?;
-            }
-            if id != page {
-                let child = PageKey { id };
-                let parent = PageKey { id: page };
-                self.store.set_parent_once(&child, &parent).map_err(err)?;
-            }
-            known.insert(link.to_string(), id);
-            created += 1;
         }
+        let new_count = entries
+            .iter()
+            .filter(|entry| {
+                entry["link"]
+                    .as_str()
+                    .is_some_and(|link| !previous.contains(link))
+            })
+            .count();
+        let total = entries.len();
+        let json = Value::Array(entries).to_string();
+        self.store
+            .feed_content_put(page, &json)
+            .map_err(err)?;
         self.store
             .feed_put(
                 page,
@@ -1833,9 +1830,37 @@ impl Verbs {
             "ok": true,
             "page_id": page,
             "title": title,
-            "entries": feed.entries.len(),
-            "created": created,
-            "reused": reused,
+            "entries": total,
+            "new": new_count,
+        }))
+    }
+
+    fn feed_view(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let row = self.page_facts(page_id)?;
+        let feed = self
+            .store
+            .feed_get(page_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("page {page_id} is not a feed"))?;
+        let entries: Value = self
+            .store
+            .feed_content_get(page_id)
+            .map_err(err)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_else(|| json!([]));
+        Ok(json!({
+            "ok": true,
+            "page_id": page_id,
+            "title": row.title,
+            "url": row.url,
+            "site_url": feed.site_url,
+            "fetched_at": feed.fetched_at,
+            "last_error": feed.last_error,
+            "entries": entries,
         }))
     }
 
@@ -1940,7 +1965,14 @@ impl Verbs {
         for (k, feed) in self.store.feeds_all().map_err(err)? {
             let page = self.store.pages.get_row(&PageKey { id: k.page }).map_err(err)?;
             let title = page.as_ref().map(|p| p.title.clone()).unwrap_or_default();
-            let entries = self.store.page_children(k.page).map_err(err)?.len();
+            let entries = self
+                .store
+                .feed_content_get(k.page)
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                .and_then(|value| value.as_array().map(|a| a.len()))
+                .unwrap_or(0);
             out.push(json!({
                 "page_id": k.page,
                 "url": feed.url,

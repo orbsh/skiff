@@ -144,10 +144,7 @@ fn row_for_page(store: &SkiffStore, id: u64) -> Result<Option<Value>, String> {
         .map(|k| k.id)
         .collect();
     let state = store.page_state(id).map_err(|e| e.to_string())?;
-    let kind = if store.feed_get(id).map_err(|e| e.to_string())?.is_some()
-        || (p.parent_id != 0
-            && store.feed_get(p.parent_id).map_err(|e| e.to_string())?.is_some())
-    {
+    let kind = if store.feed_get(id).map_err(|e| e.to_string())?.is_some() {
         "rss"
     } else {
         "web"

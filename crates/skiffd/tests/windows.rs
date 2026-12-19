@@ -703,7 +703,7 @@ fn without_a_window_both_verbs_say_so() {
 }
 
 #[test]
-fn feed_add_creates_source_and_entry_rows_with_rss_kind_and_refreshes_conditionally() {
+fn feed_add_keeps_entries_in_the_feed_view_and_opened_page_becomes_the_child_row() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -718,7 +718,7 @@ fn feed_add_creates_source_and_entry_rows_with_rss_kind_and_refreshes_conditiona
             if index == 0 {
                 let body = r#"<?xml version="1.0"?><rss version="2.0"><channel>
                     <title>Feed Test</title><link>https://feed.example/</link>
-                    <item><title>One</title><link>https://feed.example/one</link></item>
+                    <item><title>One</title><link>https://feed.example/one</link><description>Summary one</description></item>
                     <item><title>Two</title><link>https://feed.example/two</link></item>
                 </channel></rss>"#;
                 let reply = format!(
@@ -740,14 +740,49 @@ fn feed_add_creates_source_and_entry_rows_with_rss_kind_and_refreshes_conditiona
     });
 
     let daemon = Daemon::start();
+    let feed_url = format!("http://{addr}/feed.xml");
     let added = daemon.call(json!({
         "verb": "/feed_add",
-        "url": format!("http://{addr}/feed.xml"),
+        "url": feed_url,
     }));
     assert_eq!(added["ok"], json!(true), "{added}");
     assert_eq!(added["title"], json!("Feed Test"), "{added}");
-    assert_eq!(added["created"], json!(2), "{added}");
+    assert_eq!(added["entries"], json!(2), "{added}");
+    assert_eq!(added["new"], json!(2), "{added}");
     let source = added["page_id"].as_u64().expect("feed page id");
+
+    // A feed is one page row: entries stay feed content, not page rows.
+    let all = daemon.call(json!({"verb": "/ctx_pages"}));
+    let rows = all["pages"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{all}");
+    assert_eq!(rows[0]["id"], json!(source), "{all}");
+    assert_eq!(rows[0]["kind"], json!("rss"), "{all}");
+
+    let view = daemon.call(json!({"verb": "/feed_view", "page_id": source}));
+    assert_eq!(view["ok"], json!(true), "{view}");
+    assert_eq!(view["entries"].as_array().map(|a| a.len()), Some(2), "{view}");
+    assert_eq!(view["entries"][0]["title"], json!("One"), "{view}");
+    assert_eq!(view["entries"][0]["summary"], json!("Summary one"), "{view}");
+
+    // Opening an entry in a page creates the child row through the ordinary opener path.
+    let source_target = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w1",
+        "url": feed_url,
+        "page_id": source,
+    }));
+    assert_eq!(source_target["ok"], json!(true), "{source_target}");
+    let entry = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w2",
+        "url": "https://feed.example/one",
+        "opener_id": "w1",
+    }));
+    assert_eq!(entry["ok"], json!(true), "{entry}");
+    let entry_id = entry["page_id"].as_u64().expect("entry page id");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": entry_id}));
+    assert_eq!(got["page"]["parent_id"], json!(source), "{got}");
+    assert_eq!(got["page"]["kind"], json!("web"), "{got}");
 
     let all = daemon.call(json!({"verb": "/ctx_pages"}));
     let rows = all["pages"].as_array().cloned().unwrap_or_default();
@@ -755,18 +790,17 @@ fn feed_add_creates_source_and_entry_rows_with_rss_kind_and_refreshes_conditiona
         .iter()
         .filter(|r| r["kind"] == json!("rss"))
         .collect();
-    assert_eq!(feed_rows.len(), 3, "{all}");
-    assert!(
-        rows.iter().any(|r| r["parent_id"] == json!(source)),
-        "{all}"
-    );
+    assert_eq!(feed_rows.len(), 1, "{all}");
+    assert_eq!(rows.len(), 2, "{all}");
 
     let listed = daemon.call(json!({"verb": "/feed_list"}));
     assert_eq!(listed["feeds"][0]["entries"], json!(2), "{listed}");
-    assert_eq!(listed["feeds"][0]["url"], json!(format!("http://{addr}/feed.xml")));
+    assert_eq!(listed["feeds"][0]["url"], json!(feed_url));
 
     let refreshed = daemon.call(json!({"verb": "/feed_refresh", "page_id": source}));
     assert_eq!(refreshed["ok"], json!(true), "{refreshed}");
     assert_eq!(refreshed["not_modified"], json!(true), "{refreshed}");
+    let view = daemon.call(json!({"verb": "/feed_view", "page_id": source}));
+    assert_eq!(view["entries"].as_array().map(|a| a.len()), Some(2), "{view}");
     server.join().expect("feed server joins");
 }

@@ -235,13 +235,23 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   as a feed and stores what fetching needs.
 - payload: `url`, `site_url`, `etag`, `last_modified`, `fetched_at`, `last_error`.
 - semantics: no column was added to Page, so an existing store opens unchanged and the `kind` the
-  console filters on is derived, not stored: a row is `rss` when its own or its parent's page id is
-  a key in this table, otherwise `web`; the console still classifies PDF/EPUB by url suffix.
-  Entries are child Page rows with `parent_id` set to the source and `parent_once`; a refresh reuses
-  an existing child by url and creates only new links. No delete primitive exists in the store, so a
-  removed feed row is soft-deleted like any other page and leaves its `Feed` row behind; the periodic
-  refresh skips a deleted source. `fetched_at` is the last attempt (also updated on failure, with
-  `last_error`), so a failing feed is retried at the 30-minute cadence rather than every tick.
+  console filters on is derived, not stored: a row is `rss` only when its own id is a key in this
+  table, otherwise `web`; the console still classifies PDF/EPUB by url suffix. Entries are not page
+  rows (see FeedContent); opening an entry in a new page creates a normal `web` child Page row via
+  the ordinary opener (`parent_id` backfilled from the feed tab). No delete primitive exists in the
+  store, so a removed feed row is soft-deleted like any other page and leaves its `Feed` row behind;
+  the periodic refresh skips a deleted source. `fetched_at` is the last attempt (also updated on
+  failure, with `last_error`), so a failing feed is retried at the 30-minute cadence rather than
+  every tick.
+
+### FeedContent (ns 17)
+- key: `page: u64` — the feed source page id.
+- payload: `json` — one JSON array of `{title, link, summary, content, published}` for the current
+  entries (latest 100 unique links, source url excluded; RSS `description`, Atom `summary`,
+  `content:encoded`/Atom `content`, and `pubDate`/`published`/`updated` are captured by the parser).
+- semantics: replaced on refresh, read by `/feed_view` for the two-column `skiff://feed/` shell and
+  counted by `/feed_list`. One JSON column keeps the schema fixed while entry fields evolve. Entries
+  are feed content, not Page rows: only an entry opened in a page becomes a child row.
 
 ## Push and deltas (what replaced the epoch)
 
