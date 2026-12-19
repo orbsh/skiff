@@ -20,7 +20,7 @@ The reader view is `skiff://reader/?doc=<id>`, where `id` is a browser-process h
 
 Local paths (`~/…`, `/…`, relative) typed in the omnibar or `read <path|url>` (an omnibar command) name a local file; the browser process resolves the path to `file://` before the document check. The session hold currently filters to `http*` in three places (`verbs.rs::held_page`, `verbs.rs::session`, `app.rs::hold_page`); they must also accept `file://` or a local book cannot come back after a restart.
 
-The book's main entry row behaves like an ordinary pinned page: opening the same document from any entry path normalises to the one row (the live row is focused, a closed row is revived under its own id with no opener) and never creates a second row; the row cannot be deleted while pinned. The pin filter still tests every row's own pin flag explicitly, so a pinned book does not pull its unpinned chapter rows into the pinned view.
+The book's main entry row is the single root for that document: opening the same document from any entry path resolves to this one row (a closed root is revived under its own id with no opener) and never creates a second root; the row cannot be deleted while pinned. The root does not forbid a second view: the same document can be opened in another window (sidecar) for side-by-side reading, each window holding its own view, and the index shows the per-window views as copies under the root — two windows open on different pages show two rows in the subtree while the root stays one. The pin filter still tests every row's own pin flag explicitly, so a pinned book does not pull its unpinned chapter or view rows into the pinned view.
 
 ### Chapters and bookmarks as rows
 
