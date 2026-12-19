@@ -1,6 +1,6 @@
 # ADR-0012 — Reading PDF and EPUB in skiff
 
-Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader) and Phase 2 (EPUB reader) implemented; polish and the local-path/`read` entry remain.
+Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader), Phase 2 (EPUB reader) and the `reader { }` config group implemented; book markdown export, remote Range streaming and `read --raw` remain.
 
 ## Context
 
@@ -51,6 +51,10 @@ One continuous scrolling document per book, not pagination. That is the model `s
 ### Reading position
 
 `PageStateBlob` grows a v5 layout carrying `progress` (a compact locator: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`) and a percentage, and a new write verb `/set_progress {page_id, locator}` stores it (the reader page writes it debounced). For a document the book's root row holds the shared reading position; its view rows read it from there on open, so reopening a book or restoring a session scrolls back to where reading stopped. `/page_get` and delta rows carry it; an EPUB restore lays out the earlier chapters synchronously to get their heights before scrolling. Older binaries read a v5 blob as no state, which the prototype policy accepts.
+
+### Reader settings
+
+`reader { }` in config carries `fontSize` (EPUB base text size), `lineWidth` (EPUB chapter column width), `theme` (`auto` follows the system colour scheme, or `dark`/`light`), `zoom` (initial PDF page zoom / EPUB text scale; `=` `-` `_` change it live) and `remoteAssets` (off keeps the EPUB CSP at `default-src 'self' data: blob:`, on allows `https:`/`http:` images, fonts and styles while `script-src 'none'` stays). The shell reads the merged config from `/config` at boot and applies colours/width/font inside the outer document and into each chapter document; the browser process caches `readerRemoteAssets` beside the rail geometry so the zip response's CSP header can honour it without a round trip.
 
 ### Index row icons
 

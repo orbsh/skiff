@@ -7,9 +7,11 @@
 // resizes the frames and turns in-book links into spine jumps.
 
 export async function bootEpub(ctx) {
-  const { docId, meta, pageId, progressPageId, saved, root, setStatus, ask } = ctx
+  const { docId, meta, pageId, progressPageId, saved, root, setStatus, ask, config } = ctx
 
   let bookTitle = meta.title || ''
+  const baseFontSize = Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
+  let zoom = Math.min(4, Math.max(0.25, Number(config && config.zoom) || 1))
   let manifest = new Map()
   let spine = []
   let pathToSpine = new Map()
@@ -368,6 +370,41 @@ export async function bootEpub(ctx) {
     return height
   }
 
+  /// Apply `reader { fontSize, zoom }` inside a chapter document: the book's own font sizing still
+  /// works relatively, but the base size and zoom scale the whole chapter.
+  function applyChapterConfig(ch) {
+    const doc = ch && ch.doc
+    if (!doc || !doc.documentElement) return
+    let style = doc.getElementById('skiff-reader-config')
+    if (!style) {
+      style = doc.createElement('style')
+      style.id = 'skiff-reader-config'
+      ;(doc.head || doc.documentElement).appendChild(style)
+    }
+    const px = Math.round(baseFontSize * zoom * 100) / 100
+    style.textContent = `html, body { font-size: ${px}px !important; }`
+  }
+
+  function setZoom(next) {
+    const clamped = Math.min(4, Math.max(0.25, next))
+    if (clamped === zoom) return
+    const pos = computeLocator()
+    zoom = clamped
+    for (const ch of chapters) {
+      if (!ch.loaded) continue
+      applyChapterConfig(ch)
+      measureChapter(ch)
+    }
+    if (pos) {
+      const ch = chapters[pos.page - 1]
+      if (ch) {
+        const frac = Number((pos.locator.split(':')[2] || '0')) || 0
+        window.scrollTo({ top: Math.max(0, ch.el.offsetTop + frac * ch.height), behavior: 'auto' })
+        currentSpine = pos.page - 1
+      }
+    }
+  }
+
   function ensureChapter(index) {
     const ch = chapters[index]
     if (!ch) return Promise.resolve(null)
@@ -384,6 +421,7 @@ export async function bootEpub(ctx) {
         if (ok) {
           ch.doc = iframe.contentDocument
           ch.loaded = true
+          applyChapterConfig(ch)
           measureChapter(ch)
           installChapterHandlers(ch)
         } else {
@@ -747,7 +785,9 @@ export async function bootEpub(ctx) {
       }
       if (op === 'next') return stepChapter(1)
       if (op === 'prev') return stepChapter(-1)
-      if (op === 'zoomin' || op === 'zoomout' || op === 'zoomreset') return
+      if (op === 'zoomin') return setZoom(zoom * 1.15)
+      if (op === 'zoomout') return setZoom(zoom / 1.15)
+      if (op === 'zoomreset') return setZoom(1)
       if (op === 'bookmark') return bookmarkCurrent()
       // The tab this runs in may have just been raised from hidden; delay the scroll a tick so the
       // layout pass for the newly visible view does not discard it.

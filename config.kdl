@@ -184,6 +184,14 @@ default {
         thumbQuality 72    // webp quality (0-100)
         indent 1.4         // page-tree indent per nesting level, in em
     }
+
+    reader {
+        fontSize 16          // EPUB chapter base text size px
+        lineWidth 760        // EPUB chapter column width px
+        theme "auto"         // auto | dark | light: reader surface palette
+        zoom 1.0             // initial zoom for PDF pages / text scale for EPUB chapters
+        remoteAssets false   // allow remote images/fonts/styles in EPUB chapters (scripts stay blocked)
+    }
 }
 
 // Omnibar commands: top-level `commands { }` adds URL-template commands to the same registry as the

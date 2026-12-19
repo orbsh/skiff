@@ -60,6 +60,25 @@ function postStatus() {
   if (!window.__skiff_reader_info) window.__skiff_reader_info = () => ({ page: currentPageNo, total: pages.length })
 }
 
+/// Apply `reader { }` config values to the shell's CSS variables and initial zoom. Returns the
+/// values another backend (EPUB) should also apply inside its chapter documents.
+function applyReaderConfig(config) {
+  const theme =
+    config.readerTheme === 'dark' || config.readerTheme === 'light'
+      ? config.readerTheme
+      : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light'
+  document.documentElement.dataset.theme = theme
+  const lineWidth = Math.min(2000, Math.max(320, Number(config.readerLineWidth) || 760))
+  document.documentElement.style.setProperty('--reader-line-width', lineWidth + 'px')
+  const fontSize = Math.min(32, Math.max(10, Number(config.readerFontSize) || 16))
+  document.documentElement.style.setProperty('--reader-font-size', fontSize + 'px')
+  const initialZoom = Math.min(4, Math.max(0.25, Number(config.readerZoom) || 1))
+  zoom = initialZoom
+  return { fontSize, lineWidth, zoom: initialZoom, theme }
+}
+
 // ------------------------------ loading ------------------------------
 
 async function boot() {
@@ -116,6 +135,13 @@ async function boot() {
     }
   }
 
+  let readerConfig = {}
+  try {
+    const answer = await ask('/config')
+    if (answer && answer.config) readerConfig = answer.config
+  } catch (_) {}
+  const readerSettings = applyReaderConfig(readerConfig)
+
   if (meta.kind === 'epub') {
     try {
       const { bootEpub } = await import('/epub.js')
@@ -129,6 +155,7 @@ async function boot() {
         setStatus,
         ask,
         sleep,
+        config: readerSettings,
       })
     } catch (e) {
       setStatus('epub reader failed: ' + (e && e.message ? e.message : e), true)

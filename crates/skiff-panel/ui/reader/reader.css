@@ -5,10 +5,17 @@
   --reader-page: #ffffff;
   --reader-gap: 10px;
   --reader-side: 24px;
+  --reader-line-width: 760px;
+  --reader-font-size: 16px;
 }
 html[data-theme="dark"] {
   --reader-bg: #1b1d21;
-  --reader-page: #26292e;
+  --reader-page: #ffffff;
+  --reader-side: 24px;
+}
+html[data-theme="light"] {
+  --reader-bg: #e9e7e2;
+  --reader-page: #ffffff;
   --reader-side: 24px;
 }
 html, body {
@@ -46,7 +53,7 @@ html, body {
    document. The shell sizes each frame to its content height (epub.js). */
 .epub-chapter {
   flex: 0 0 auto;
-  width: min(100%, 760px);
+  width: min(100%, var(--reader-line-width, 760px));
   overflow: hidden;
   background: #ffffff;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);

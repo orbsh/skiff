@@ -26,7 +26,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
@@ -1476,6 +1476,14 @@ fn cache_rail_geometry(config: &Value) {
     }
 }
 
+/// Widgets the reader's EPUB CSP allows remote images/fonts/styles for (`reader { remoteAssets }`).
+/// Cached here beside the rail geometry so the scheme handler can read it without asking daemon.
+static READER_REMOTE_ASSETS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn reader_remote_assets() -> bool {
+    READER_REMOTE_ASSETS.load(Ordering::Relaxed)
+}
+
 /// Cache the digit-prefix deadline with the rest of the config this process reads locally.
 fn cache_prefix_timeout(config: &Value) {
     let ms = config
@@ -1495,6 +1503,13 @@ fn cache_prefix_timeout(config: &Value) {
 pub fn set_keybindings(config: &Value) {
     cache_rail_geometry(config);
     cache_prefix_timeout(config);
+    READER_REMOTE_ASSETS.store(
+        config
+            .get("readerRemoteAssets")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        Ordering::Relaxed,
+    );
     let overrides = config
         .get("keybindings")
         .and_then(Value::as_object)

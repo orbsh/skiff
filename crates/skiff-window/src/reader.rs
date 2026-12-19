@@ -635,13 +635,15 @@ fn epub_resource(doc: &Doc, entry: &str) -> ResourceHandler {
         ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
     ];
     if csp {
-        // Book XHTML/CSS is data: scripts cannot run, remote assets are blocked, inline styles stay
-        // allowed because books style chapters inline. (ADR-0012)
-        headers.push((
-            "Content-Security-Policy".to_string(),
+        // Book XHTML/CSS is data: scripts cannot run, remote assets are blocked by default, inline
+        // styles stay allowed because books style chapters inline. The reader.remoteAssets setting
+        // opens the remote half while keeping script-src 'none'. (ADR-0012)
+        let policy = if crate::app::reader_remote_assets() {
+            "script-src 'none'; default-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline' https: http:"
+        } else {
             "script-src 'none'; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
-                .to_string(),
-        ));
+        };
+        headers.push(("Content-Security-Policy".to_string(), policy.to_string()));
     }
 
     match &doc.source {

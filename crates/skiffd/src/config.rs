@@ -111,6 +111,17 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        // The reader's own presentation: PDF pages and EPUB chapters (ADR-0012).
+        "reader",
+        &[
+            ("fontSize", "readerFontSize"),
+            ("lineWidth", "readerLineWidth"),
+            ("theme", "readerTheme"),
+            ("zoom", "readerZoom"),
+            ("remoteAssets", "readerRemoteAssets"),
+        ],
+    ),
+    (
         "command",
         &[
             ("bg", "cmdBg"),
@@ -201,6 +212,8 @@ const INT_KEYS: &[&str] = &[
     "stripLength",
     "scrollbarWidth",
     "scrollbarInset",
+    "readerFontSize",
+    "readerLineWidth",
 ];
 
 /// Flat keys that are real numbers but not whole ones.
@@ -211,6 +224,7 @@ const FLOAT_KEYS: &[&str] = &[
     "cmdOpacity",
     "findOpacity",
     "indent",
+    "readerZoom",
 ];
 
 /// Flat keys that are switches.
@@ -223,6 +237,7 @@ const BOOL_KEYS: &[&str] = &[
     // "does a tag show its whole path" — one switch per surface
     "consoleTagPath",
     "consoleRowTagPath",
+    "readerRemoteAssets",
 ];
 
 /// Flat keys whose value is a CSS colour literal (`auto` allowed: it means "pick
@@ -259,6 +274,7 @@ const CHOICES: &[(&str, &[&str])] = &[
     ("stripActive", &["highlight", "expand"]),
     ("scrollbarColor", &["grey", "page"]),
     ("hintHand", &["left", "both", "right"]),
+    ("readerTheme", &["auto", "dark", "light"]),
 ];
 
 /// The allowed strings for a choice key, if it is one.
@@ -277,6 +293,7 @@ const BOOL_LABELS: &[(&str, &str, &str)] = &[
     ("statusActions", "chip", "strip"),
     ("consoleTagPath", "name", "path"),
     ("consoleRowTagPath", "name", "path"),
+    ("readerRemoteAssets", "blocked", "allowed"),
 ];
 
 /// (false label, true label) for a boolean control with named sides.
@@ -313,6 +330,9 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("stripLength", 24.0, 480.0, 4.0),
     ("scrollbarWidth", 1.0, 24.0, 1.0),
     ("scrollbarInset", 0.0, 32.0, 1.0),
+    ("readerFontSize", 10.0, 32.0, 1.0),
+    ("readerLineWidth", 320.0, 1600.0, 20.0),
+    ("readerZoom", 0.25, 4.0, 0.05),
 ];
 
 /// Section titles and one-line intros, keyed by the config group name. Displayed
@@ -383,6 +403,11 @@ const GROUP_META: &[(&str, &str, &str)] = &[
         "rail",
         "Console rail",
         "Tabs along the edge of the console.",
+    ),
+    (
+        "reader",
+        "Reader",
+        "PDF pages and EPUB chapters: text size, column width, theme, zoom and remote assets.",
     ),
 ];
 
@@ -474,6 +499,12 @@ const LABELS: &[(&str, &str)] = &[
     // Browser
     ("browserProxy", "Proxy server"),
     ("browserSearch", "Search URL template"),
+    // Reader
+    ("readerFontSize", "Text size"),
+    ("readerLineWidth", "Column width"),
+    ("readerTheme", "Theme"),
+    ("readerZoom", "Initial zoom"),
+    ("readerRemoteAssets", "Remote assets"),
 ];
 
 pub fn label_of(key: &str) -> &str {
@@ -712,6 +743,27 @@ const HELP: &[(&str, &str)] = &[
     (
         "browserSearch",
         "URL template used when address-line text is treated as a search query. The placeholder {q} is replaced by the encoded query.",
+    ),
+    // Reader
+    (
+        "readerFontSize",
+        "Base text size in pixels for EPUB chapters. Books scale relative to this value.",
+    ),
+    (
+        "readerLineWidth",
+        "Maximum column width in pixels of an EPUB chapter card. PDF pages keep fitting the window.",
+    ),
+    (
+        "readerTheme",
+        "Reader surface palette. Auto follows the system colour scheme; dark and light force a choice.",
+    ),
+    (
+        "readerZoom",
+        "Initial zoom of PDF pages and text scale of EPUB chapters. The =, - and _ keys change it while reading.",
+    ),
+    (
+        "readerRemoteAssets",
+        "Allow EPUB chapters to load remote images, fonts and styles. Scripts stay blocked either way.",
     ),
 ];
 
