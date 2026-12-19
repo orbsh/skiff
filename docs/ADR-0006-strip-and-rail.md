@@ -98,14 +98,18 @@ the rail covers text because a page has no left margin, the reader **widens the 
 everyday modern-layout fix — instead of the browser adding padding on the page's behalf. Fixed
 elements stay anchored to the viewport and remain under the rail.
 
-The **console** is skiff's own UI rather than a third-party page, so it alone keeps a left inset in
-its own CSS: `.panel { padding-left: var(--skiff-rail-clear, 16px) }`, with `rail.js` setting
-`--skiff-rail-clear` to `max(12, width + inset + 8)` px on the root (the rail's column plus 8 px of
-air; default width 4 + inset 0 gives 12 px). It is a layout detail of the console, not a page-content
-config knob. Inside the console the scrolling surfaces (`.tree`) add their own 4 px padding: page,
-hook, adblock, event, extractor and setting main content start 16 px from the window edge at default
-geometry; tag adds `.tagmap` 10 px (26 px) and about adds `.about-body` 20 px (36 px). The page
-indicator occupies x = 0..4, so every console surface's main area has at least 12 px of air.
+The **console** is skiff's own UI rather than a third-party page, so it alone reserves room for
+the rail, and only in the **body** — never in the header. Every console surface is two vertical
+regions: a full-bleed header `.hdr` (fixed at the top; it may grow when its controls wrap onto more
+rows, and its bottom border is the fixed divider), and a scrolling body `main.tree` below it. The
+header carries no left inset: its own 4 px padding puts its first control at x = 4, and the rail
+overlays the top bar's left edge. The body reads `--skiff-rail-clear` (set by `rail.js` to
+`max(12, width + inset + 8)` px, default 12) and pads
+`padding-left: calc(var(--skiff-rail-clear, 12px) + 4px)` = 16 px at default geometry. Inside the
+body, tag adds `.tagmap` 10 px (26 px) and about adds `.about-body` 20 px (36 px); page, hook,
+adblock, event, extractor and setting start their body at 16 px. The page indicator occupies
+x = 0..4, so every console surface's main area has at least 12 px of air. This is a layout detail of
+the console, not a page-content config knob.
 
 The rail's chips are **square by default and rounded only when `corner` is true** — a boolean, not a
 word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, not a semantic one: the

@@ -131,7 +131,7 @@ export function mount(scope: Scope): View {
   createRoot((dispose) => {
     root = el(
       "div",
-      { class: "hk-wrap" },
+      { class: "hk-wrap col" },
       el(
         "header",
         { class: "hdr" },
@@ -174,59 +174,63 @@ export function mount(scope: Scope): View {
           ),
         ),
       ),
-      show(
-        () => !!err(),
-        () => el("div", { class: "hk-err" }, txt(err)),
-      ),
-      show(
-        () => rows().length === 0 && !err(),
-        () =>
-          el(
-            "div",
-            { class: "meta" },
-            "no rules yet — exports use the built-in article template",
-          ),
-      ),
-      show(
-        () => rows().length > 0,
-        () =>
-          list(
-            () => rows(),
-            (r: any) => JSON.stringify([r?.key, r?.updated_at, r?.enabled, r?.filename]),
-            (r: any) => {
-              const k = String(r?.key ?? "");
-              const what = k.startsWith("tpl:") ? "tpl" : "site";
-              const desc = `${r?.template || "—"} · images ${r?.images || "—"} · meta ${
-                r?.meta || "—"
-              } · ${r?.filename || "—"}`;
-              return el(
-                "div",
-                { class: "ncard hk" },
-                el(
+      el(
+        "main",
+        { class: "tree" },
+        show(
+          () => !!err(),
+          () => el("div", { class: "hk-err" }, txt(err)),
+        ),
+        show(
+          () => rows().length === 0 && !err(),
+          () =>
+            el(
+              "div",
+              { class: "meta" },
+              "no rules yet — exports use the built-in article template",
+            ),
+        ),
+        show(
+          () => rows().length > 0,
+          () =>
+            list(
+              () => rows(),
+              (r: any) => JSON.stringify([r?.key, r?.updated_at, r?.enabled, r?.filename]),
+              (r: any) => {
+                const k = String(r?.key ?? "");
+                const what = k.startsWith("tpl:") ? "tpl" : "site";
+                const desc = `${r?.template || "—"} · images ${r?.images || "—"} · meta ${
+                  r?.meta || "—"
+                } · ${r?.filename || "—"}`;
+                return el(
                   "div",
-                  { class: "row1" },
-                  el("span", { class: "meta" }, what),
+                  { class: "ncard hk" },
                   el(
-                    "button",
-                    { class: "hk-name", title: "点它把这一行装进上面的表单", onClick: () => load(r) },
-                    k,
+                    "div",
+                    { class: "row1" },
+                    el("span", { class: "meta" }, what),
+                    el(
+                      "button",
+                      { class: "hk-name", title: "点它把这一行装进上面的表单", onClick: () => load(r) },
+                      k,
+                    ),
+                    el("span", { class: "hk-match" }, desc),
+                    el(
+                      "span",
+                      { class: "meta" },
+                      txt(() => (r?.enabled ? "" : "disabled")),
+                    ),
+                    el("span", { class: "spacer" }),
+                    el(
+                      "button",
+                      { class: "act del", title: "Delete", onClick: () => remove(k) },
+                      "🗑",
+                    ),
                   ),
-                  el("span", { class: "hk-match" }, desc),
-                  el(
-                    "span",
-                    { class: "meta" },
-                    txt(() => (r?.enabled ? "" : "disabled")),
-                  ),
-                  el("span", { class: "spacer" }),
-                  el(
-                    "button",
-                    { class: "act del", title: "Delete", onClick: () => remove(k) },
-                    "🗑",
-                  ),
-                ),
-              );
-            },
-          ),
+                );
+              },
+            ),
+        ),
       ),
     );
 
@@ -246,5 +250,5 @@ export function mount(scope: Scope): View {
 
   void pull();
 
-  return { el: root, destroy };
+  return { el: root, full: true, destroy };
 }

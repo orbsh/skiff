@@ -146,10 +146,9 @@ export function mount(scope: Scope): View {
 
   const root = el(
     "div",
-    { class: "evs" },
+    { class: "evs col" },
     el("header", { class: "hdr" }, count, filts),
-    errLine,
-    body,
+    el("main", { class: "tree" }, errLine, body),
   );
 
   scope.onResync(pull);
@@ -157,6 +156,7 @@ export function mount(scope: Scope): View {
 
   return {
     el: root,
+    full: true,
     destroy() {
       destroyed = true;
       if (timer !== null) {

@@ -118,9 +118,10 @@ export function mount(scope) {
             onClick: () => toggle(h),
         }, on ? "on" : "off"), el("span", { class: "hk-name" }, h.name), el("span", { class: "hk-match" }, matches), el("span", { class: "meta" }, timeAgo(h.updated_at || 0)), el("span", { class: "spacer" }), el("button", { class: "b", onClick: () => edit(h) }, "edit"), el("button", { class: "act del", title: "Delete", onClick: () => remove(h) }, "🗑")), el("div", { class: "hk-code", title: code }, preview));
     };
-    const root = el("div", { class: "hks" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `${rows().length} hooks`)), el("button", { class: "b", onClick: newHook }, "＋ new hook")), show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (h) => [h.id, h.enabled, h.updated_at, h.matches, h.code].join("\u0002"), (h) => hookRow(h))));
+    const root = el("div", { class: "hks col" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `${rows().length} hooks`)), el("button", { class: "b", onClick: newHook }, "＋ new hook")), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (h) => [h.id, h.enabled, h.updated_at, h.matches, h.code].join("\u0002"), (h) => hookRow(h)))));
     return {
         el: root,
+        full: true,
         destroy() {
             if (pullAt) {
                 clearTimeout(pullAt);

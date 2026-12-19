@@ -33,7 +33,7 @@
 }
 html, body, #root { height: 100%; }
 body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC", sans-serif; font-size: 13px; }
-.panel { height: 100vh; display: flex; flex-direction: row; padding-left: var(--skiff-rail-clear, 16px); }
+.panel { height: 100vh; display: flex; flex-direction: row; }
 /* surface tabs: a rail on either edge — left reads upward (counterclockwise), right
    downward (clockwise); `hint.right` moves the strip, and the rotation is the side's */
 /* no horizontal padding and full-bleed children: the active tab's background has
@@ -47,13 +47,14 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .col { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
 
 /* ---- the header bar: one shape for every surface ----
+   Each surface is a `.col` of two variable regions: a fixed header (`.hdr`, flex 0 0 auto so its
+   controls can wrap onto more rows and grow it) and a scrolling body (`main.tree`, flex 1 overflow
+   auto). The header's bottom border is the fixed divider; the body never scrolls it.
    `min-height`, never `height`: a surface whose bar is one row stays at exactly
    this height (the four used to differ — 31px on the tree, 29px on the log
    views — so switching tabs moved the line the content starts at), while a
-   surface that needs more rows (adblock's form) grows on its own. Sticky covers
-   both lives: the tree's bar sits outside its scrolling area, the logs' bars
-   scroll with their rows and need to hold the top edge. */
-.hdr { position: sticky; top: 0; z-index: 2; background: var(--bg);
+   surface that needs more rows (adblock's form) grows on its own. */
+.hdr { flex: 0 0 auto; background: var(--bg);
        display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
        min-height: var(--hdr-h); padding: 4px; border-bottom: 1px solid var(--line); }
 .hdr-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -270,7 +271,7 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* The list container pads equally on four sides; a row inside carries only its own
    height (`--rowpad`). `column-gap`/`row-gap` are not needed: rows are siblings with
    nothing between them but their borders. */
-.tree { flex: 1; overflow: auto; padding: 4px; }
+.tree { flex: 1; overflow: auto; padding: 4px; padding-left: calc(var(--skiff-rail-clear, 12px) + 4px); }
 /* The console page carries no scrollbar: the classic one paints above every
    element and cannot be put behind anything, and a 16px gutter on a 720px
    window is a whole column of content. The position moves to the corner mark

@@ -207,34 +207,39 @@ export function mount(scope: Scope): View {
 
   const root = el(
     "div",
-    { class: "hks" },
+    { class: "hks col" },
     el(
       "header",
       { class: "hdr" },
       el("span", { class: "count" }, txt(() => `${rows().length} hooks`)),
       el("button", { class: "b", onClick: newHook }, "＋ new hook"),
     ),
-    show(
-      () => err() !== "",
-      () => el("div", { class: "err" }, txt(err)),
-    ),
-    show(
-      () => open(),
-      () => editor(),
-    ),
-    show(
-      () => rows().length > 0,
-      () =>
-        list(
-          () => rows(),
-          (h) => [h.id, h.enabled, h.updated_at, h.matches, h.code].join("\u0002"),
-          (h) => hookRow(h),
-        ),
+    el(
+      "main",
+      { class: "tree" },
+      show(
+        () => err() !== "",
+        () => el("div", { class: "err" }, txt(err)),
+      ),
+      show(
+        () => open(),
+        () => editor(),
+      ),
+      show(
+        () => rows().length > 0,
+        () =>
+          list(
+            () => rows(),
+            (h) => [h.id, h.enabled, h.updated_at, h.matches, h.code].join("\u0002"),
+            (h) => hookRow(h),
+          ),
+      ),
     ),
   );
 
   return {
     el: root,
+    full: true,
     destroy() {
       if (pullAt) {
         clearTimeout(pullAt);

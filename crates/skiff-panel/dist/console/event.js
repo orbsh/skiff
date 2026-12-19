@@ -95,11 +95,12 @@ export function mount(scope) {
         const full = argSummary(e.args);
         return el("div", { class: "ev" }, el("span", { class: "ev-id" }, `#${e.id}`), el("span", { class: "ev-kind" }, e.kind), el("span", { class: "ev-args", title: full }, full), el("span", { class: "meta" }, timeAgo(Number(e.at) || 0)));
     });
-    const root = el("div", { class: "evs" }, el("header", { class: "hdr" }, count, filts), errLine, body);
+    const root = el("div", { class: "evs col" }, el("header", { class: "hdr" }, count, filts), el("main", { class: "tree" }, errLine, body));
     scope.onResync(pull);
     pull();
     return {
         el: root,
+        full: true,
         destroy() {
             destroyed = true;
             if (timer !== null) {

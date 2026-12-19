@@ -70,7 +70,7 @@ export function mount(scope) {
             onClick: () => toggle(r),
         }, on ? "on" : "off"), el("span", { class: "hk-name" }, r.filter), el("span", { class: "hk-match" }, r.note), el("span", { class: "meta" }, timeAgo(r.updated_at || 0)), el("span", { class: "spacer" }), el("button", { class: "act del", title: "Delete", onClick: () => remove(r) }, "🗑")));
     };
-    const root = el("div", { class: "hk-wrap" }, el("header", { class: "hdr" }, el("div", { class: "hk-edit" }, el("div", { class: "hk-f" }, el("input", {
+    const root = el("div", { class: "hk-wrap col" }, el("header", { class: "hdr" }, el("div", { class: "hk-edit" }, el("div", { class: "hk-f" }, el("input", {
         class: "hk-in",
         type: "text",
         placeholder: "filter — a DNR urlFilter: ||ads.example^  /banner\\d+/  ||host^$image",
@@ -84,12 +84,13 @@ export function mount(scope) {
         onInput: (ev) => {
             draft.note = ev.target.value;
         },
-    })), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: add }, "add"), el("span", { class: "meta" }, "served at GET /adblock; the extension polls every 5 minutes")))), show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), 
+    })), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: add }, "add"), el("span", { class: "meta" }, "served at GET /adblock; the extension polls every 5 minutes")))), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), 
     // an error already explains an empty list; saying "none" beside "unknown endpoint"
     // reads like two different failures
-    show(() => rows().length === 0 && err() === "", () => el("div", { class: "meta" }, "no managed filters — the extension's built-in ruleset still applies")), show(() => rows().length > 0, () => list(() => rows(), (r) => [r.id, r.enabled, r.updated_at, r.filter, r.note].join("\u0002"), (r) => ruleRow(r))));
+    show(() => rows().length === 0 && err() === "", () => el("div", { class: "meta" }, "no managed filters — the extension's built-in ruleset still applies")), show(() => rows().length > 0, () => list(() => rows(), (r) => [r.id, r.enabled, r.updated_at, r.filter, r.note].join("\u0002"), (r) => ruleRow(r)))));
     return {
         el: root,
+        full: true,
         destroy() {
             if (pullAt) {
                 clearTimeout(pullAt);

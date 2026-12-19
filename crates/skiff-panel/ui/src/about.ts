@@ -64,15 +64,15 @@ export function mount(scope: Scope): View {
 
   const root = el(
     "div",
-    { class: "about" },
+    { class: "about col" },
     el(
       "header",
       { class: "hdr" },
       el("span", { class: "about-name" }, NAME),
       el("span", { class: "about-sub" }, SUB),
     ),
-    body,
+    el("main", { class: "tree" }, body),
   );
 
-  return { el: root };
+  return { el: root, full: true };
 }

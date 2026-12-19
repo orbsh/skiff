@@ -114,7 +114,7 @@ export function mount(scope: Scope): View {
 
   const root = el(
     "div",
-    { class: "hk-wrap" },
+    { class: "hk-wrap col" },
     el(
       "header",
       { class: "hdr" },
@@ -157,34 +157,39 @@ export function mount(scope: Scope): View {
         ),
       ),
     ),
-    show(
-      () => err() !== "",
-      () => el("div", { class: "err" }, txt(err)),
-    ),
-    // an error already explains an empty list; saying "none" beside "unknown endpoint"
-    // reads like two different failures
-    show(
-      () => rows().length === 0 && err() === "",
-      () =>
-        el(
-          "div",
-          { class: "meta" },
-          "no managed filters — the extension's built-in ruleset still applies",
-        ),
-    ),
-    show(
-      () => rows().length > 0,
-      () =>
-        list(
-          () => rows(),
-          (r) => [r.id, r.enabled, r.updated_at, r.filter, r.note].join("\u0002"),
-          (r) => ruleRow(r),
-        ),
+    el(
+      "main",
+      { class: "tree" },
+      show(
+        () => err() !== "",
+        () => el("div", { class: "err" }, txt(err)),
+      ),
+      // an error already explains an empty list; saying "none" beside "unknown endpoint"
+      // reads like two different failures
+      show(
+        () => rows().length === 0 && err() === "",
+        () =>
+          el(
+            "div",
+            { class: "meta" },
+            "no managed filters — the extension's built-in ruleset still applies",
+          ),
+      ),
+      show(
+        () => rows().length > 0,
+        () =>
+          list(
+            () => rows(),
+            (r) => [r.id, r.enabled, r.updated_at, r.filter, r.note].join("\u0002"),
+            (r) => ruleRow(r),
+          ),
+      ),
     ),
   );
 
   return {
     el: root,
+    full: true,
     destroy() {
       if (pullAt) {
         clearTimeout(pullAt);

@@ -119,16 +119,16 @@ export function mount(scope) {
     let destroy = () => { };
     let root;
     createRoot((dispose) => {
-        root = el("div", { class: "hk-wrap" }, el("header", { class: "hdr" }, el("div", { class: "hk-edit" }, field("key", "tpl:article  or  site:mp.weixin.qq.com", key, setKey), field("template", "site rows: which template (empty = article)", template, setTemplate), field("content", "selector chain, first hit is the root (empty = article, main, [role=main])", content, setContent), field("drop", "removed inside the root (empty = the built-in list)", drop, setDrop), field("images", "keep / drop / link", images, setImages), field("links", "keep / strip", links, setLinks), field("meta", "page facts for the frontmatter: author, published, site", meta, setMeta), field("filename", "{date}-{host}-{title} — the id always leads", filename, setFilename), field("minWidth", "narrower pictures are not content", minWidth, setMinWidth), el("div", { class: "hk-f" }, el("label", { class: "meta" }, el("input", {
+        root = el("div", { class: "hk-wrap col" }, el("header", { class: "hdr" }, el("div", { class: "hk-edit" }, field("key", "tpl:article  or  site:mp.weixin.qq.com", key, setKey), field("template", "site rows: which template (empty = article)", template, setTemplate), field("content", "selector chain, first hit is the root (empty = article, main, [role=main])", content, setContent), field("drop", "removed inside the root (empty = the built-in list)", drop, setDrop), field("images", "keep / drop / link", images, setImages), field("links", "keep / strip", links, setLinks), field("meta", "page facts for the frontmatter: author, published, site", meta, setMeta), field("filename", "{date}-{host}-{title} — the id always leads", filename, setFilename), field("minWidth", "narrower pictures are not content", minWidth, setMinWidth), el("div", { class: "hk-f" }, el("label", { class: "meta" }, el("input", {
             type: "checkbox",
             checked: h1,
             onChange: (ev) => setH1(!!ev.target.checked),
-        }), " h1: write the title as the first line")), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: () => save() }, "save"), el("span", { class: "meta" }, "stored in the store (ns 13); the next export uses it")))), show(() => !!err(), () => el("div", { class: "hk-err" }, txt(err))), show(() => rows().length === 0 && !err(), () => el("div", { class: "meta" }, "no rules yet — exports use the built-in article template")), show(() => rows().length > 0, () => list(() => rows(), (r) => JSON.stringify([r?.key, r?.updated_at, r?.enabled, r?.filename]), (r) => {
+        }), " h1: write the title as the first line")), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: () => save() }, "save"), el("span", { class: "meta" }, "stored in the store (ns 13); the next export uses it")))), el("main", { class: "tree" }, show(() => !!err(), () => el("div", { class: "hk-err" }, txt(err))), show(() => rows().length === 0 && !err(), () => el("div", { class: "meta" }, "no rules yet — exports use the built-in article template")), show(() => rows().length > 0, () => list(() => rows(), (r) => JSON.stringify([r?.key, r?.updated_at, r?.enabled, r?.filename]), (r) => {
             const k = String(r?.key ?? "");
             const what = k.startsWith("tpl:") ? "tpl" : "site";
             const desc = `${r?.template || "—"} · images ${r?.images || "—"} · meta ${r?.meta || "—"} · ${r?.filename || "—"}`;
             return el("div", { class: "ncard hk" }, el("div", { class: "row1" }, el("span", { class: "meta" }, what), el("button", { class: "hk-name", title: "点它把这一行装进上面的表单", onClick: () => load(r) }, k), el("span", { class: "hk-match" }, desc), el("span", { class: "meta" }, txt(() => (r?.enabled ? "" : "disabled"))), el("span", { class: "spacer" }), el("button", { class: "act del", title: "Delete", onClick: () => remove(k) }, "🗑")));
-        })));
+        }))));
         destroy = () => {
             live = false;
             if (timer) {
@@ -143,5 +143,5 @@ export function mount(scope) {
             schedulePull(150);
     });
     void pull();
-    return { el: root, destroy };
+    return { el: root, full: true, destroy };
 }

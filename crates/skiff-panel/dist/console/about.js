@@ -46,6 +46,6 @@ export function mount(scope) {
             row("subject", SUBJECT, "about-subject"),
         ]
         : el("div", { class: "about-note" }, "no git metadata in this build"), row("theme", themeValue(scope)));
-    const root = el("div", { class: "about" }, el("header", { class: "hdr" }, el("span", { class: "about-name" }, NAME), el("span", { class: "about-sub" }, SUB)), body);
-    return { el: root };
+    const root = el("div", { class: "about col" }, el("header", { class: "hdr" }, el("span", { class: "about-name" }, NAME), el("span", { class: "about-sub" }, SUB)), el("main", { class: "tree" }, body));
+    return { el: root, full: true };
 }
