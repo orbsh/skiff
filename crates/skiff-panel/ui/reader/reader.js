@@ -174,8 +174,9 @@ async function boot() {
   pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs'
 
   try {
+    const source = await openPdfSource()
     getDocumentTask = pdfjs.getDocument({
-      url: `/doc/${docId}/file`,
+      ...source,
       cMapUrl: '/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: '/standard_fonts/',
@@ -267,6 +268,43 @@ async function pdfBookMarkdown() {
 }
 
 window.__skiff_book_markdown = pdfBookMarkdown
+
+/// Open the document with explicit Range requests. PDF.js disables range transport for non-http
+/// schemes, so a skiff:// file URL would always be fetched whole; the transport below asks for
+/// 64 KiB chunks and works for local files and remote URLs (the browser process turns each chunk
+/// into a disk range or a CEF Range request).
+async function openPdfSource() {
+  const url = `/doc/${docId}/file`
+  // Query chunks instead of a Range header: a custom-scheme 206 with a non-zero start is cancelled
+  // by Chromium's fetch before response headers reach the page; a 200 chunk with X-Skiff-Total is
+  // what the reader's own transport follows.
+  const first = await fetch(`${url}?range=0-65535`)
+  if (!first.ok) {
+    throw new Error(`document request answered HTTP ${first.status}`)
+  }
+  const initial = new Uint8Array(await first.arrayBuffer())
+  const totalHeader = first.headers.get('X-Skiff-Total') || ''
+  const total = Number(totalHeader)
+  if (!Number.isFinite(total) || total <= 0 || initial.length >= total) {
+    return { data: initial }
+  }
+  const transport = new pdfjs.PDFDataRangeTransport(total, initial, true)
+  transport.requestDataRange = (begin, end) => {
+    fetch(`${url}?range=${begin}-${end - 1}`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`range HTTP ${res.status}`)
+        return res.arrayBuffer()
+      })
+      .then((buffer) => transport.onDataRange(begin, new Uint8Array(buffer)))
+      .catch((e) => {
+        setStatus('range read failed: ' + (e && e.message ? e.message : e), true)
+        try {
+          transport.onDataRange(begin, new Uint8Array(0))
+        } catch (_) {}
+      })
+  }
+  return { range: transport, rangeChunkSize: 65536 }
+}
 
 function pageCount() {
   return pdf ? pdf.numPages : 0

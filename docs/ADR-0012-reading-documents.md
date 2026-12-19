@@ -1,6 +1,6 @@
 # ADR-0012 — Reading PDF and EPUB in skiff
 
-Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader), Phase 2 (EPUB reader), the `reader { }` config group, book markdown export and the `read --raw` escape hatch implemented; remote Range streaming remains.
+Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader), Phase 2 (EPUB reader), the `reader { }` config group, book markdown export, the `read --raw` escape hatch and remote PDF Range streaming implemented.
 
 ## Context
 
@@ -32,8 +32,8 @@ The reader's status bar gains a bookmark control directly after the pin control.
 
 `skiff://reader/` is the static shell (`crates/skiff-panel/ui/reader/{index.html,reader.css,reader.js,epub.js}`, embedded with `rust_embed`; pdf.js 5.6.205 is vendored under `ui/vendor/pdfjs/`). `skiff://reader/doc/<id>/<entry>` serves document bytes from the browser process:
 
-- Local file: read from disk; PDF supports `Range` (206 plus `Content-Range`) so large books are not loaded whole.
-- Remote url: fetched in the browser process through CEF's `urlrequest_create` with the profile's request context, so cookies, the proxy switch and the disk cache are the session's (the crate exposes `urlrequest_create`, `UrlrequestClient` and `wrap_urlrequest_client!`). Phase 1 fetches the whole body with a size cap and a progress state; Range streaming comes later.
+- Local file: read from disk; the reader shell requests 64 KiB chunks with `?range=start-end` (200 plus `X-Skiff-Total`) so large books are not loaded whole.
+- Remote PDF: each range chunk is fetched in the browser process through CEF's `urlrequest_create` with the profile's request context (cookies, proxy switch and disk cache are the session's), one HTTP Range request per chunk, then served as a 200 chunk with `X-Skiff-Total`. Remote EPUB still fetches the whole archive once (zip needs random access) with a 256 MiB cap and a progress state.
 - EPUB: entries are read out of the zip by normalised archive path (rejecting `..` and anything outside the root), with a MIME type by extension. XHTML and CSS responses carry `CSP: script-src 'none'; default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'` (inline styles stay allowed because books style chapters inline): book scripts cannot run and remote resources are blocked by default; the shell parses `META-INF/container.xml`, the OPF and the NCX/nav through `DOMParser` to get metadata, spine order and the table of contents. Fixed-layout and content-encrypted EPUBs are refused with a clear message; font obfuscation is allowed.
 
 `collect`/`kick_capture` translate a document url to its reader url before rendering, so thumbnails and the palette come from the first page or cover through the existing capture and palette code.
@@ -82,4 +82,4 @@ Costs: remote fetches must go through CEF's URLRequest (the crate's bindings cov
 
 1. PDF end to end: scheme host routing, document handler (local disk with Range, remote via URLRequest), identity interception and the `file://` session-hold filters, reader shell, vendored pdf.js (continuous scroll, lazy canvases, text layer, TOC, password prompt), chapter rows from the outline or flat page numbers and the bookmark control, main-entry pin normalisation, `/set_progress`, the reader keys, the status bar/scroll check narrowing, capture/thumbnail translation. Acceptance: a real window opens a local and a remote PDF; `d`/`j`/`G`/`/`/`t` work; closing and reopening or restarting restores the position; the row carries title, tags, rank and comment.
 2. EPUB: zip entry serving with CSP, container/OPF/NCX parsing, spine iframes with height sizing and lazy load, internal and external links, bookmark rows nested by the outline hierarchy, `find.js`/`hint.js` iframe descent.
-3. Polish: `reader { }` config group (font size, line width, theme, zoom, remote-asset switch), book markdown export and `m`, remote Range streaming, a `read --raw` escape hatch to Chromium's own PDF viewer for forms/JS, fixed-layout EPUB or explicit refusal.
+3. Polish: `reader { }` config group (font size, line width, theme, zoom, remote-asset switch), book markdown export and `m`, remote PDF Range streaming, a `read --raw` escape hatch to Chromium's own PDF viewer for forms/JS, fixed-layout EPUB or explicit refusal.

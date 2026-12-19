@@ -146,7 +146,11 @@ struct Remote {
 
 enum Source {
     Local(std::path::PathBuf),
+    /// Remote EPUB: the zip needs random access over the whole archive, so it is fetched once.
     Remote(Remote),
+    /// Remote PDF: bytes are requested on demand with HTTP Range through CEF's URLRequest
+    /// (same profile cookies/proxy), so a large book opens without waiting for the whole download.
+    RemoteStreaming,
     Unsupported(String),
 }
 
@@ -202,12 +206,16 @@ pub fn open_url(url: &str) -> String {
     let source = if let Some(path) = file_url_to_path(url) {
         Source::Local(path)
     } else if url.starts_with("http://") || url.starts_with("https://") {
-        Source::Remote(Remote {
-            mime: Mutex::new(String::new()),
-            state: Mutex::new(Fetched::Loading),
-            buffer: Mutex::new(Vec::new()),
-            overflow: Mutex::new(false),
-        })
+        if kind == Kind::Pdf {
+            Source::RemoteStreaming
+        } else {
+            Source::Remote(Remote {
+                mime: Mutex::new(String::new()),
+                state: Mutex::new(Fetched::Loading),
+                buffer: Mutex::new(Vec::new()),
+                overflow: Mutex::new(false),
+            })
+        }
     } else {
         Source::Unsupported(url.to_string())
     };
@@ -401,11 +409,19 @@ fn mime(path: &str) -> (&'static str, bool) {
 /// Route a `skiff://reader/…` request. Called by the shared `skiff` factory after the host check.
 pub fn create(url: &str) -> ResourceHandler {
     crate::trace(&format!("reader: {url}"));
-    let path = url
+    let raw_path = url
         .strip_prefix(PREFIX)
         .or_else(|| url.strip_prefix("skiff://reader"))
         .unwrap_or(url);
-    let path = path.split(['?', '#']).next().unwrap_or("");
+    let query = raw_path
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or(""))
+        .unwrap_or("");
+    let range = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("range="))
+        .and_then(parse_range_spec);
+    let path = raw_path.split(['?', '#']).next().unwrap_or("");
     let path = path.trim_start_matches('/');
 
     // Document bytes and metadata: `/doc/<id>/<entry>`.
@@ -422,7 +438,7 @@ pub fn create(url: &str) -> ResourceHandler {
         if entry == "meta" || entry.is_empty() {
             return meta_resource(&doc);
         }
-        return doc_resource(doc, entry);
+        return doc_resource(doc, entry, range);
     }
 
     // Shell assets: `/` → index.html, `/pdf.mjs` → embedded file.
@@ -465,6 +481,7 @@ fn meta_resource(doc: &Doc) -> ResourceHandler {
             let mime = remote.mime.lock().map(|m| m.clone()).unwrap_or_default();
             (state, mime, error)
         }
+        Source::RemoteStreaming => ("ready", doc.kind.mime().to_string(), String::new()),
         Source::Unsupported(url) => ("failed", String::new(), format!("unsupported document source {url}")),
     };
     let body = serde_json::json!({
@@ -500,7 +517,33 @@ fn title_of(url: &str) -> String {
     }
 }
 
-fn doc_resource(doc: Arc<Doc>, entry: &str) -> ResourceHandler {
+fn parse_range_spec(spec: &str) -> Option<(u64, u64)> {
+    let (a, b) = spec.trim().split_once('-')?;
+    let start = a.parse::<u64>().ok()?;
+    let end = b.parse::<u64>().ok()?;
+    if end < start { None } else { Some((start, end)) }
+}
+
+fn chunk_resource(
+    mime: &str,
+    bytes: Vec<u8>,
+    total: u64,
+) -> ResourceHandler {
+    resource(
+        200,
+        mime,
+        false,
+        bytes,
+        vec![
+            ("Cache-Control".into(), "no-store".into()),
+            ("Access-Control-Allow-Origin".into(), "*".into()),
+            ("X-Skiff-Total".into(), total.to_string()),
+        ],
+        None,
+    )
+}
+
+fn doc_resource(doc: Arc<Doc>, entry: &str, range: Option<(u64, u64)>) -> ResourceHandler {
     if doc.kind == Kind::Epub {
         return epub_resource(&doc, entry);
     }
@@ -516,6 +559,25 @@ fn doc_resource(doc: Arc<Doc>, entry: &str) -> ResourceHandler {
                 return error(500, "cannot stat document");
             };
             let total = meta.len();
+            if let Some((start, end)) = range {
+                if start >= total {
+                    return error(416, "range not satisfiable");
+                }
+                let end = end.min(total - 1);
+                let len = (end - start + 1) as usize;
+                use std::os::unix::fs::FileExt;
+                let mut buf = vec![0u8; len];
+                let mut done = 0usize;
+                while done < len {
+                    match file.read_at(&mut buf[done..], start + done as u64) {
+                        Ok(0) => break,
+                        Ok(n) => done += n,
+                        Err(e) => return error(500, &format!("cannot read document: {e}")),
+                    }
+                }
+                buf.truncate(done);
+                return chunk_resource(doc.kind.mime(), buf, total);
+            }
             resource(
                 200,
                 doc.kind.mime(),
@@ -566,6 +628,7 @@ fn doc_resource(doc: Arc<Doc>, entry: &str) -> ResourceHandler {
             }
             _ => error(502, "remote document fetch failed"),
         },
+        Source::RemoteStreaming => stream_resource(doc, range),
         Source::Unsupported(url) => error(400, &format!("unsupported document source {url}")),
     }
 }
@@ -682,6 +745,7 @@ fn epub_resource(doc: &Doc, entry: &str) -> ResourceHandler {
             };
             epub_archive_entry(&mut archive, &norm, mime, text, headers)
         }
+        Source::RemoteStreaming => error(400, "remote EPUB must be fetched as a whole"),
         Source::Unsupported(url) => error(400, &format!("unsupported document source {url}")),
     }
 }
@@ -721,6 +785,366 @@ fn epub_archive_entry<R: std::io::Read + std::io::Seek>(
     resource(200, mime, text, body, headers, None)
 }
 
+// ------------------------------- remote PDF stream -------------------------------
+
+/// One `doc/<id>/file` request for a remote PDF: the handler issues a CEF URLRequest for the
+/// requested byte range on the shared profile context, buffers only that response, then serves it
+/// synchronously to CEF. PDF.js asks for small ranges (header, xref, pages), so a large remote book
+/// opens without downloading the whole file.
+struct StreamState {
+    data: Vec<u8>,
+    status: i32,
+    mime: String,
+    /// Full document length parsed from the upstream `Content-Range` (or Content-Length for a 200).
+    total: Option<i64>,
+    content_length: i64,
+    overflow: bool,
+    done: bool,
+    cancelled: bool,
+    open_cb: Option<Callback>,
+    pos: u64,
+    doc_url: String,
+    range: Option<(u64, u64)>,
+}
+
+fn content_range_length(value: &str) -> Option<i64> {
+    let after = value.trim().strip_prefix("bytes ")?;
+    let (range, _total) = after.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start = start.trim().parse::<i64>().ok()?;
+    let end = end.trim().parse::<i64>().ok()?;
+    if end < start {
+        None
+    } else {
+        Some(end - start + 1)
+    }
+}
+
+fn content_range_total(value: &str) -> Option<i64> {
+    let after = value.trim().strip_prefix("bytes ")?;
+    let (_range, total) = after.split_once('/')?;
+    total.trim().parse::<i64>().ok()
+}
+
+fn finish_stream(
+    state: &Arc<Mutex<StreamState>>,
+    status: i32,
+    mime: String,
+    total: Option<i64>,
+    content_length: i64,
+    body: Vec<u8>,
+) {
+    let cb = {
+        let Ok(mut st) = state.lock() else { return };
+        st.status = status;
+        if !mime.is_empty() {
+            st.mime = mime;
+        }
+        st.total = total;
+        st.content_length = content_length;
+        st.data = body;
+        st.done = true;
+        st.open_cb.take()
+    };
+    if let Some(cb) = cb {
+        continue_on_io(cb);
+    }
+}
+
+wrap_task! {
+    struct ContinueStream {
+        cb: Callback,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            self.cb.cont();
+        }
+    }
+}
+
+fn continue_on_io(cb: Callback) {
+    let mut task = ContinueStream::new(cb);
+    post_delayed_task(ThreadId::IO, Some(&mut task), 0);
+}
+
+fn start_stream_request(
+    state: Arc<Mutex<StreamState>>,
+    url: &str,
+    range: Option<&str>,
+) {
+    let Some(mut req) = request_create() else {
+        finish_stream(&state, 502, String::new(), None, 0, Vec::new());
+        return;
+    };
+    req.set_url(Some(&CefString::from(url)));
+    req.set_method(Some(&CefString::from("GET")));
+    if let Some(range) = range {
+        req.set_header_by_name(
+            Some(&CefString::from("Range")),
+            Some(&CefString::from(range)),
+            1,
+        );
+    }
+    let mut client = StreamClient::new(Arc::clone(&state));
+    let mut ctx = request_context_get_global_context();
+    if urlrequest_create(Some(&mut req), Some(&mut client), ctx.as_mut()).is_none() {
+        finish_stream(&state, 502, String::new(), None, 0, Vec::new());
+    }
+}
+
+wrap_task! {
+    struct StartStream {
+        state: Arc<Mutex<StreamState>>,
+        url: String,
+        range: Option<String>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            start_stream_request(Arc::clone(&self.state), &self.url, self.range.as_deref());
+        }
+    }
+}
+
+wrap_urlrequest_client! {
+    struct StreamClient {
+        state: Arc<Mutex<StreamState>>,
+    }
+
+    impl UrlrequestClient {
+        #[allow(unsafe_code)]
+        fn on_download_data(
+            &self,
+            _request: Option<&mut Urlrequest>,
+            data: *const u8,
+            data_length: usize,
+        ) {
+            if data.is_null() || data_length == 0 {
+                return;
+            }
+            // SAFETY: CEF owns `data` for `data_length` bytes for the duration of this callback.
+            let bytes = unsafe { std::slice::from_raw_parts(data, data_length) };
+            let Ok(mut st) = self.state.lock() else {
+                return;
+            };
+            if st.cancelled || st.overflow {
+                return;
+            }
+            if st.data.len().saturating_add(bytes.len()) > MAX_REMOTE_BYTES {
+                st.overflow = true;
+                return;
+            }
+            st.data.extend_from_slice(bytes);
+        }
+
+        fn on_download_progress(
+            &self,
+            _request: Option<&mut Urlrequest>,
+            _current: i64,
+            _total: i64,
+        ) {
+        }
+
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            let cb = {
+                let Ok(mut st) = self.state.lock() else {
+                    return;
+                };
+                let response = request.and_then(|r| r.response());
+                let upstream_status = response.as_ref().map(|r| r.status()).unwrap_or(0);
+                let mime = response
+                    .as_ref()
+                    .map(|r| ipc::userfree_to_string(&r.mime_type()))
+                    .unwrap_or_default();
+                let content_range = response
+                    .as_ref()
+                    .map(|r| {
+                        ipc::userfree_to_string(
+                            &r.header_by_name(Some(&CefString::from("content-range"))),
+                        )
+                    })
+                    .unwrap_or_default();
+                let content_length_header = response
+                    .as_ref()
+                    .map(|r| {
+                        ipc::userfree_to_string(
+                            &r.header_by_name(Some(&CefString::from("content-length"))),
+                        )
+                    })
+                    .unwrap_or_default();
+                let mut length = content_length_header.trim().parse::<i64>().ok();
+                if length.is_none() && upstream_status == 206 {
+                    length = content_range_length(&content_range);
+                }
+                let overflow = st.overflow;
+                let ok = (200..300).contains(&upstream_status) && !overflow;
+                st.status = if overflow {
+                    413
+                } else if upstream_status == 0 {
+                    502
+                } else if ok {
+                    200
+                } else {
+                    upstream_status
+                };
+                if !ok {
+                    st.data.clear();
+                }
+                if !mime.is_empty() {
+                    st.mime = mime;
+                }
+                st.total = if upstream_status == 206 {
+                    content_range_total(&content_range).or(length)
+                } else {
+                    length
+                };
+                st.content_length = if ok {
+                    st.data.len() as i64
+                } else {
+                    0
+                };
+                st.done = true;
+                st.open_cb.take()
+            };
+            if let Some(cb) = cb {
+                continue_on_io(cb);
+            }
+        }
+    }
+}
+
+wrap_resource_handler! {
+    struct StreamHandler {
+        state: Arc<Mutex<StreamState>>,
+    }
+    impl ResourceHandler {
+        fn open(
+            &self,
+            request: Option<&mut Request>,
+            handle_request: Option<&mut i32>,
+            callback: Option<&mut Callback>,
+        ) -> i32 {
+            let (range, doc_url) = {
+                let Ok(st) = self.state.lock() else { return 0 };
+                let range = match st.range {
+                    Some((start, end)) => format!("bytes={start}-{end}"),
+                    None => request
+                        .as_ref()
+                        .map(|r| {
+                            ipc::userfree_to_string(
+                                &r.header_by_name(Some(&CefString::from("range"))),
+                            )
+                        })
+                        .unwrap_or_default(),
+                };
+                (range.trim().to_string(), st.doc_url.clone())
+            };
+            if let Some(cb) = callback {
+                if let Ok(mut st) = self.state.lock() {
+                    st.open_cb = Some(cb.clone());
+                }
+            }
+            if let Some(handle) = handle_request {
+                *handle = 0;
+            }
+            let state = Arc::clone(&self.state);
+            let range = if range.is_empty() { None } else { Some(range.to_string()) };
+            let mut task = StartStream::new(state, doc_url, range);
+            post_delayed_task(ThreadId::UI, Some(&mut task), 0);
+            1
+        }
+
+        fn response_headers(
+            &self,
+            response: Option<&mut Response>,
+            response_length: Option<&mut i64>,
+            _redirect_url: Option<&mut CefString>,
+        ) {
+            let Ok(st) = self.state.lock() else { return };
+            if let Some(response) = response {
+                response.set_status(st.status);
+                response.set_mime_type(Some(&CefString::from(st.mime.as_str())));
+                response.set_header_by_name(
+                    Some(&CefString::from("Cache-Control")),
+                    Some(&CefString::from("no-store")),
+                    1,
+                );
+                response.set_header_by_name(
+                    Some(&CefString::from("Access-Control-Allow-Origin")),
+                    Some(&CefString::from("*")),
+                    1,
+                );
+                if let Some(total) = st.total {
+                    let total = total.to_string();
+                    response.set_header_by_name(
+                        Some(&CefString::from("X-Skiff-Total")),
+                        Some(&CefString::from(total.as_str())),
+                        1,
+                    );
+                }
+            }
+            if let Some(length) = response_length {
+                *length = st.content_length;
+            }
+        }
+
+        #[allow(unsafe_code)]
+        fn read(
+            &self,
+            data_out: *mut u8,
+            bytes_to_read: i32,
+            bytes_read: Option<&mut i32>,
+            _callback: Option<&mut ResourceReadCallback>,
+        ) -> i32 {
+            let Ok(mut st) = self.state.lock() else { return 0 };
+            let wanted = bytes_to_read.max(0) as usize;
+            let pos = st.pos as usize;
+            if pos >= st.data.len() {
+                if let Some(read) = bytes_read {
+                    *read = if st.status >= 400 { -2 } else { 0 };
+                }
+                return 0;
+            }
+            let count = wanted.min(st.data.len() - pos);
+            // SAFETY: CEF hands us a buffer of `bytes_to_read` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(st.data[pos..pos + count].as_ptr(), data_out, count);
+            }
+            st.pos += count as u64;
+            if let Some(read) = bytes_read {
+                *read = count as i32;
+            }
+            i32::from(count > 0)
+        }
+
+        fn cancel(&self) {
+            if let Ok(mut st) = self.state.lock() {
+                st.cancelled = true;
+                st.open_cb = None;
+                st.data.clear();
+            }
+        }
+    }
+}
+
+fn stream_resource(doc: Arc<Doc>, range: Option<(u64, u64)>) -> ResourceHandler {
+    let state = Arc::new(Mutex::new(StreamState {
+        data: Vec::new(),
+        status: 200,
+        mime: doc.kind.mime().to_string(),
+        total: None,
+        content_length: -1,
+        overflow: false,
+        done: false,
+        cancelled: false,
+        open_cb: None,
+        pos: 0,
+        doc_url: doc.url.clone(),
+        range,
+    }));
+    StreamHandler::new(state)
+}
 /// A resource with in-memory bytes; `file` is `Some((file, total_len))` for a disk-backed body
 /// (Range is applied in `open`).
 fn resource(
