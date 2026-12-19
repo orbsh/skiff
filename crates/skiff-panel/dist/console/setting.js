@@ -416,7 +416,7 @@ function groupRows(rows) {
 const LINE_LAYOUT = {
     strip: [
         ["stripWidth", "stripInset"],
-        ["stripClearance", "stripLength"],
+        ["stripLength"],
         ["stripCorner", "stripGradient"],
         ["stripActive"],
     ],

@@ -126,7 +126,6 @@ default {
     strip {
         width 4                          // px (logical) — indicator line width; also the gap between chips
         inset 0                          // px between the indicator line and the window's left edge; 0 puts it on the edge
-        clearance 8                      // px from the page's left edge that content is held back to clear the rail; 0 = no shift; capped at 2 * (width + inset)
         length 120                       // px — maximum height of one indicator; pages share the window when short, a group with N pages counts N times (capped here)
         corner false                     // true rounds each chip's ends; false = square (default); a line has no cap
         gradient false                   // true paints chips with the page's palette gradient (needs a captured palette)

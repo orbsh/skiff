@@ -28,13 +28,12 @@ use serde_json::{Value, json};
 const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
     (
         // The strip's rail: the thin indicator column at the left edge (ADR-0006). Its
-        // numbers and switches are the whole of its design, plus the clearance the page
-        // content leaves for it.
+        // numbers and switches are the whole of its design; ordinary page content is never
+        // shifted for it (only the console's own panel leaves it room).
         "strip",
         &[
             ("width", "stripWidth"),
             ("inset", "stripInset"),
-            ("clearance", "stripClearance"),
             ("length", "stripLength"),
             ("corner", "stripCorner"),
             ("gradient", "stripGradient"),
@@ -208,7 +207,6 @@ const INT_KEYS: &[&str] = &[
     "seqTimeout",
     "stripWidth",
     "stripInset",
-    "stripClearance",
     "stripLength",
     "scrollbarWidth",
     "scrollbarInset",
@@ -326,7 +324,6 @@ const RANGES: &[(&str, f64, f64, f64)] = &[
     ("indent", 0.0, 4.0, 0.1),
     ("stripWidth", 1.0, 24.0, 1.0),
     ("stripInset", 0.0, 32.0, 1.0),
-    ("stripClearance", 0.0, 120.0, 1.0),
     ("stripLength", 24.0, 480.0, 4.0),
     ("scrollbarWidth", 1.0, 24.0, 1.0),
     ("scrollbarInset", 0.0, 32.0, 1.0),
@@ -433,7 +430,6 @@ const LABELS: &[(&str, &str)] = &[
     // Page indicator
     ("stripWidth", "Line width"),
     ("stripInset", "Distance from window edge"),
-    ("stripClearance", "Content clearance"),
     ("stripLength", "Indicator height limit"),
     ("stripCorner", "Indicator chip ends"),
     ("stripGradient", "Indicator colours"),
@@ -527,10 +523,6 @@ const HELP: &[(&str, &str)] = &[
     (
         "stripInset",
         "Gap in pixels between the page indicator strip and the window's left edge.",
-    ),
-    (
-        "stripClearance",
-        "Space in pixels kept clear at the left of page content so it does not sit under the strip. Set to 0 to turn the shift off; the maximum is twice the line width plus the inset.",
     ),
     (
         "stripLength",

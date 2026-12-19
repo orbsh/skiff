@@ -160,15 +160,16 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
 - `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
   `/config`); `search` is the address-line search template (`browserSearch`).
-- `strip { width inset clearance length corner gradient active }` — the page indicator gutter: one line at
-  the left edge; `clearance` is how far page content is held back from the left page edge to clear
-  the rail (0 = no shift, measured from the edge, maximum `2 * (width + inset)`); `length` is the
-  maximum height of one indicator (a group of N pages counts N times, capped); `corner` rounds ends;
-  `gradient` paints chips from the page palette; `active` picks how the current page chip is marked,
-  independent of gradient: `highlight` (default) is full opacity while the rest are half; `expand`
-  keeps every chip at half opacity and marks the active one by shape alone — thicker by `inset` and
-  flush on the page edge (no left gap). Width and inset here belong to the indicator only; the
-  scrollbar has its own settings under `scroll`.
+- `strip { width inset length corner gradient active }` — the page indicator gutter: one line at
+  the left edge; ordinary page content is not shifted (the rail overlays the page's own margins; a
+  page without enough left margin is handled by widening the window); the console's own `.panel`
+  pads itself by `max(12, width + inset + 8)` px; `length` is the maximum height of one indicator (a
+  group of N pages counts N times, capped); `corner` rounds ends; `gradient` paints chips from the
+  page palette; `active` picks how the current page chip is marked, independent of gradient:
+  `highlight` (default) is full opacity while the rest are half; `expand` keeps every chip at half
+  opacity and marks the active one by shape alone — thicker by `inset` and flush on the page edge
+  (no left gap). Width and inset here belong to the indicator only; the scrollbar has its own
+  settings under `scroll`.
 - `status { font height fg bg insertFg insertBg blur actions }` — the page's bottom bar (full-width
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text

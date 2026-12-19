@@ -31,7 +31,7 @@
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
-  const cfg = { width: 4, inset: 0, clearance: 12, length: 120, corner: false, gradient: false, active: "highlight" }
+  const cfg = { width: 4, inset: 0, length: 120, corner: false, gradient: false, active: "highlight" }
 
   // A page that has not reported a colour yet is grey, never invisible.
   const FALLBACK = '#8a919b'
@@ -450,30 +450,13 @@
     const hitWidth = css(cfg.inset) + css(cfg.width)
     host.style.left = '0px'
     host.style.width = hitWidth + 'px'
-    // Every page (the console included) holds its content back from the left edge by `clearance`,
-    // measured from the page edge so 0 means no shift at all; the cap is twice the gutter (width +
-    // inset) so the shift cannot exceed twice what the rail itself occupies. The rule goes on the
-    // root element with box-sizing border-box; a constructed stylesheet (when present) keeps it out
-    // of the page's own inline style and is removed cleanly when clearance is 0.
+    // The rail is an overlay and ordinary pages are never shifted: a global root padding indents
+    // full-width site navbars (GitHub's header was the counter-example). Pages keep their own
+    // margins, and if the rail covers text the reader widens the window. The console is skiff's own
+    // UI, so it alone reads --skiff-rail-clear and pads its `.panel` past the rail's column.
     const gutter = Math.max(0, Number(cfg.width) || 0) + Math.max(0, Number(cfg.inset) || 0)
-    const clear = Math.min(Math.max(0, Number(cfg.clearance) || 0), gutter * 2)
-    if (typeof window.__skiff_style === 'function') {
-      window.__skiff_style(
-        '__skiff_rail_clear',
-        clear > 0
-          ? `html{padding-left:${clear}px !important;box-sizing:border-box !important}`
-          : ''
-      )
-    } else {
-      const rootStyle = document.documentElement.style
-      if (clear > 0) {
-        rootStyle.setProperty('padding-left', clear + 'px', 'important')
-        rootStyle.setProperty('box-sizing', 'border-box', 'important')
-      } else {
-        rootStyle.removeProperty('padding-left')
-        rootStyle.removeProperty('box-sizing')
-      }
-    }
+    const clear = Math.max(12, gutter + 8)
+    document.documentElement.style.setProperty('--skiff-rail-clear', clear + 'px')
     const { gap, heights } = metrics(chips)
     group.style.width = hitWidth + 'px'
     // No flex gap: each chip's hit row owns half the gap above and below it, so the empty edge

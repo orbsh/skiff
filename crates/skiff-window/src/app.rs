@@ -1491,7 +1491,6 @@ fn cache_rail_geometry(config: &Value) {
     for (key, into) in [
         ("stripWidth", "width"),
         ("stripInset", "inset"),
-        ("stripClearance", "clearance"),
         ("stripLength", "length"),
         ("stripCorner", "corner"),
         ("stripGradient", "gradient"),

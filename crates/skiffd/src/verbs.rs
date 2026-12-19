@@ -1139,19 +1139,6 @@ impl Verbs {
         if crate::config::parse_value(kind, &text).is_none() {
             return Err(format!("setting: {key} is {kind:?}, not {text:?}"));
         }
-        if key == "stripClearance" {
-            let value = crate::config::parse_value(crate::config::Kind::Int, &text)
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let width = self.config.get("stripWidth").and_then(Value::as_f64).unwrap_or(4.0);
-            let inset = self.config.get("stripInset").and_then(Value::as_f64).unwrap_or(0.0);
-            let max = (width + inset) * 2.0;
-            if value > max {
-                return Err(format!(
-                    "setting: stripClearance max is {max} = 2 * (stripWidth + stripInset)"
-                ));
-            }
-        }
         if let Some(choices) = crate::config::choices_of(key)
             && !choices.contains(&text.as_str())
         {
@@ -2752,14 +2739,7 @@ impl Verbs {
                     None => Value::Null,
                 };
                 let (min, max, step) = match crate::config::range_of(info.key) {
-                    Some((min, mut max, step)) => {
-                        if info.key == "stripClearance" {
-                            let width = self.config.get("stripWidth").and_then(Value::as_f64).unwrap_or(4.0);
-                            let inset = self.config.get("stripInset").and_then(Value::as_f64).unwrap_or(0.0);
-                            max = (width + inset) * 2.0;
-                        }
-                        (json!(min), json!(max), json!(step))
-                    }
+                    Some((min, max, step)) => (json!(min), json!(max), json!(step)),
                     None => (Value::Null, Value::Null, Value::Null),
                 };
                 let options = crate::config::choices_of(info.key)

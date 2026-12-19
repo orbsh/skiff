@@ -3,7 +3,7 @@
 Status: accepted (2026-12-14). Supersedes the "one window, one page" reading of ADR-0001; ADR-0001's
 claim that the page is the chrome still holds, and this is what it means once a window holds several
 pages. Amended 2026-12-15: the rail draws **one chip per tab**, not one bar divided into bands. A plain page is
-one chip; the console is a **group** whose internal surfaces share one chip. Every page's root content is shifted right by `strip { clearance }` (measured from the page edge, capped at `2 * (width + inset)`; 0 = no shift), so the rail's column stays free of text without adding a coloured bar — the background under it is the page's own.
+one chip; the console is a **group** whose internal surfaces share one chip. Amended 2026-12-19: the global content-clearance shift was removed — ordinary pages keep their own margins and the rail is an overlay; only the console pads its own panel (see "The rail does not shift page content").
 
 ## The window
 
@@ -85,27 +85,34 @@ single page's share (capped at the configured maximum) rather than being squeeze
 The alternative — one column of words per window — was costing a column of the working area for nine
 fixed words.
 
-### Every page clears the rail
+### The rail does not shift page content
 
-The rail is an overlay at the left edge, so every page — the console included — shifts its content right by
-`strip { clearance }` (default 8 px; capped at `2 * (width + inset)`, the settings slider's maximum is
-computed from the live gutter). `rail.js` puts one rule on the root element via a constructed
-stylesheet (`window.__skiff_style`): `html { padding-left: <clearance>px !important; box-sizing:
-border-box !important }`. The width is measured from the page edge, not derived from `inset + width`, so
-a reader can set `clearance 0` to leave no reservation at all (the rule is dropped when it is 0). Normal
-flow moves right, `100vw` layouts do not overflow, and the background under the padding is the page's
-own. Fixed-position elements stay anchored to the viewport and remain under the rail. The console's
-`.panel` carries no clearance of its own any more; its content clears the rail through the same root
-rule as every other page.
+The rail is an **overlay** at the left edge and ordinary pages are never shifted for it. An earlier
+version injected a global `html { padding-left: <stripClearance> }` rule into every page, with a
+`strip { clearance }` setting; that was removed on 2026-12-19. Shifting the page root indents every
+full-width element, and sites whose navigation bar runs edge to edge (GitHub is the counter-example)
+end up with their header and nav inset from the window edge — visually wrong, and not something a
+browser should impose on the page's own layout. A page already has its own margins and grid; the rail
+is a thin overlay that should use the whitespace those margins leave, not reflow the document. When
+the rail covers text because a page has no left margin, the reader **widens the window** — the
+everyday modern-layout fix — instead of the browser adding padding on the page's behalf. Fixed
+elements stay anchored to the viewport and remain under the rail.
 
-The rail remains a fixed overlay above the page; the padding only keeps its column free of text.
+The **console** is skiff's own UI rather than a third-party page, so it alone keeps a left inset in
+its own CSS: `.panel { padding-left: var(--skiff-rail-clear, 16px) }`, with `rail.js` setting
+`--skiff-rail-clear` to `max(12, width + inset + 8)` px on the root (the rail's column plus 8 px of
+air; default width 4 + inset 0 gives 12 px). It is a layout detail of the console, not a page-content
+config knob. Inside the console the scrolling surfaces (`.tree`) add their own 4 px padding: page,
+hook, adblock, event, extractor and setting main content start 16 px from the window edge at default
+geometry; tag adds `.tagmap` 10 px (26 px) and about adds `.about-body` 20 px (36 px). The page
+indicator occupies x = 0..4, so every console surface's main area has at least 12 px of air.
 
 The rail's chips are **square by default and rounded only when `corner` is true** — a boolean, not a
 word (`corner true`); the scrollbar has no cap to shape. This is a taste knob, not a semantic one: the
 layout does not change with it. Separate chips are also why `corner` finally reads: it shapes each
 chip's two ends, where it used to shape only the bar's outermost ones.
 
-The keys live in the `strip` group: `width` (4), `inset` (0), `clearance` (8 — how far from the page edge content is held back to clear the rail; 0 disables the shift; max `2 * (width + inset)`), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. `width` and `inset` belong to the page indicator; `length` is its own budget, and `corner` shapes each chip's ends.
+The keys live in the `strip` group: `width` (4), `inset` (0), `length` (120), `corner` (false — true rounds) — plus the gap, which is `width` and therefore not a key of its own. `width` and `inset` belong to the page indicator and also determine the console panel's own inset; `length` is its own budget, and `corner` shapes each chip's ends. There is no content-clearance setting: ordinary page content is not shifted by skiff.
 
 The three numbers are **logical pixels** — CSS pixels, which is what a reader means by "four". A setting that meant a
 different thickness on a different monitor would ask its owner to know their display's scale factor, and a

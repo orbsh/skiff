@@ -513,7 +513,7 @@ function groupRows(rows: SettingRow[]): [string, SettingRow[]][] {
 const LINE_LAYOUT: Record<string, string[][]> = {
   strip: [
     ["stripWidth", "stripInset"],
-    ["stripClearance", "stripLength"],
+    ["stripLength"],
     ["stripCorner", "stripGradient"],
     ["stripActive"],
   ],
