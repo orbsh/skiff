@@ -93,8 +93,13 @@ with no export until the rules stopped crossing the channel in both directions.
 Measured: three pages in one run, `{"errors":[],"ok":3,"requested":3}`, three files on disk with the right
 titles, headings, lists and links.
 
+`skiffd md --stdout <url>` takes one url and prints the page's markdown body to standard output instead of
+writing a file. The browser, profile and rules are the same as the batch's hidden browser; the difference
+is the verb's answer: `/export_md { inline: true }` returns the markdown in its answer instead of writing
+`<data>/md`, the batch keeps it in `results`, and the CLI prints it. Nothing lands on disk.
+
 ## Not this path
 
-AI processing. The export writes a file; whatever reads that file (a summariser, an agent, an external
-service) is a separate process with no browser in it. Keeping that boundary is why this ADR stops at a file
-and a path in the answer.
+AI processing. The export writes a file (or prints the markdown when asked for `--stdout`); whatever reads
+that output (a summariser, an agent, an external service) is a separate process with no browser in it.
+Keeping that boundary is why this ADR stops at a file, a path or a stdout stream.

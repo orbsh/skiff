@@ -325,7 +325,8 @@ fn answer(request: &Value) -> Value {
             if urls.is_empty() {
                 return json!({ "ok": false, "err": "urls required" });
             }
-            match crate::batch::embedded(urls) {
+            let inline = request.get("inline").and_then(Value::as_bool).unwrap_or(false);
+            match crate::batch::embedded(urls, inline) {
                 Ok(line) => serde_json::from_str(&line)
                     .unwrap_or_else(|err| json!({ "ok": false, "err": format!("batch answered {line:?}: {err}") })),
                 Err(why) => json!({ "ok": false, "err": why }),

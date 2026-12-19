@@ -125,6 +125,9 @@ enum Cmd {
         /// Stop after this many pages
         #[arg(long)]
         limit: Option<usize>,
+        /// Print the page's markdown to stdout instead of writing a file (takes one url)
+        #[arg(long)]
+        stdout: bool,
     },
     /// Export the history table as NDJSON (default `<data>/history.ndjson`)
     Export {
@@ -246,7 +249,8 @@ fn main() -> std::process::ExitCode {
             urls,
             from_store,
             limit,
-        } => md(urls, from_store, limit),
+            stdout,
+        } => md(urls, from_store, limit, stdout),
     };
     match out {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -287,7 +291,12 @@ fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
 }
 
 #[cfg(feature = "window")]
-fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), String> {
+fn md(
+    urls: Vec<String>,
+    from_store: bool,
+    limit: Option<usize>,
+    stdout: bool,
+) -> Result<(), String> {
     let cache = profile_dir()?;
     let mut list = urls;
     if from_store {
@@ -305,6 +314,9 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
     if list.is_empty() {
         return Err("nothing to export: pass urls or --from-store".into());
     }
+    if stdout && (from_store || list.len() != 1) {
+        return Err("md --stdout takes one url (no --from-store)".into());
+    }
     if let Ok(cfg) = load_config()
         && let Ok(socket) = client::socket_path(&cfg, None)
     {
@@ -313,9 +325,12 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
             let budget = std::time::Duration::from_secs((list.len() as u64 * 32).max(60));
             let answer = skiff_window::host::request_with_timeout(
                 &control,
-                &json!({ "verb": "/osr_batch", "urls": list }),
+                &json!({ "verb": "/osr_batch", "urls": list, "inline": stdout }),
                 budget,
             )?;
+            if stdout {
+                return print_inline_markdown(&answer);
+            }
             println!("{answer}");
             return Ok(());
         }
@@ -325,9 +340,50 @@ fn md(urls: Vec<String>, from_store: bool, limit: Option<usize>) -> Result<(), S
         &cache,
         list,
         Box::new(move |request| verbs.borrow_mut().dispatch(request)),
+        stdout,
     )?;
+    if stdout {
+        let value: Value = serde_json::from_str(&answer)
+            .map_err(|e| format!("batch answered {answer:?}, which is not JSON: {e}"))?;
+        return print_inline_markdown(&value);
+    }
     println!("{answer}");
     Ok(())
+}
+
+/// The answer of an inline batch: print the page's markdown, or say why there is none.
+#[cfg(feature = "window")]
+fn print_inline_markdown(answer: &Value) -> Result<(), String> {
+    if answer.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(answer
+            .get("err")
+            .and_then(Value::as_str)
+            .unwrap_or("the export failed")
+            .to_string());
+    }
+    let markdown = answer
+        .get("results")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get("markdown"))
+        .and_then(Value::as_str);
+    if let Some(markdown) = markdown {
+        print!("{markdown}");
+        if !markdown.ends_with('\n') {
+            println!();
+        }
+        return Ok(());
+    }
+    let errors: Vec<&str> = answer
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if errors.is_empty() {
+        Err(format!("no markdown: {answer}"))
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 /// Open a window on `url`, in the one browser process — starting it only when nothing answers.

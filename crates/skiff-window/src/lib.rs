@@ -287,18 +287,19 @@ pub fn batch(
     cache_dir: &Path,
     urls: Vec<String>,
     dispatcher: Box<dyn Fn(&str) -> String>,
+    inline: bool,
 ) -> Result<String, String> {
     // The queue learns that a page is finished from the verb that wrote its file — the only signal that
     // says "this one is done" rather than "this one has been asked".
     let dispatcher = Box::new(move |request: &str| {
         let answer = dispatcher(request);
         if request.contains("\"/export_md\"") && answer.contains("\"ok\":true") {
-            batch::note_export();
+            batch::note_export(&answer);
         }
         answer
     });
     ipc::set_invoke(dispatcher);
-    batch::run(cache_dir, urls)
+    batch::run(cache_dir, urls, inline)
 }
 
 pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result<String, String> {
@@ -341,7 +342,7 @@ pub fn host(
         std::sync::Arc::new(move |request: &str| {
             let answer = dispatcher(request);
             if request.contains("\"/export_md\"") && answer.contains("\"ok\":true") {
-                batch::note_export();
+                batch::note_export(&answer);
             }
             answer
         });

@@ -384,16 +384,18 @@
     const got = pageAsMarkdown()
     if (!got.markdown.trim()) return 'empty'
     if (!window.__skiff_invoke) return 'no-channel'
+    const payload = {
+      verb: '/export_md',
+      url: location.href,
+      title: document.title || location.hostname,
+      markdown: got.markdown,
+      meta: got.meta,
+      filename: RULES.filename,
+    }
+    if (window.__skiff_export_inline === true) payload.inline = true
     window.__skiff_invoke(
       window.__skiff_id ? window.__skiff_id() : 0,
-      JSON.stringify({
-        verb: '/export_md',
-        url: location.href,
-        title: document.title || location.hostname,
-        markdown: got.markdown,
-        meta: got.meta,
-        filename: RULES.filename,
-      }),
+      JSON.stringify(payload),
     )
     return 'sent'
   }

@@ -31,6 +31,11 @@ struct Queue {
     loading: bool,
     /// The page's export reached the verbs, so a file exists for it.
     exported: bool,
+    /// Answer with the markdown itself instead of writing files (the `md --stdout` path): no file is
+    /// written and the page's text travels back in `results`.
+    inline: bool,
+    /// `{url, title, markdown}` for each page when `inline` is set.
+    results: Vec<serde_json::Value>,
     /// A capture inside the running browser process answers its control request and leaves the
     /// message loop alone; an offline `skiffd md` has no reply and quits when the queue ends.
     reply: Option<Sender<Result<String, String>>>,
@@ -45,7 +50,7 @@ const WATCHDOG_MS: i64 = 30_000;
 const EXPORT_DEADLINE_MS: i64 = 10_000;
 
 /// Load every url in turn, exporting each one, and answer one line of JSON per page.
-pub fn run(cache_dir: &std::path::Path, urls: Vec<String>) -> Result<String, String> {
+pub fn run(cache_dir: &std::path::Path, urls: Vec<String>, inline: bool) -> Result<String, String> {
     if urls.is_empty() {
         return Err("no urls".into());
     }
@@ -58,6 +63,8 @@ pub fn run(cache_dir: &std::path::Path, urls: Vec<String>) -> Result<String, Str
             errors: Vec::new(),
             loading: false,
             exported: false,
+            inline,
+            results: Vec::new(),
             reply: None,
         });
     });
@@ -81,11 +88,11 @@ pub fn start() -> bool {
 
 /// Run a markdown-export batch inside the running browser process: every hidden browser shares the
 /// windows' profile and RequestContext, so a logged-in page exports the way the reader sees it.
-pub fn embedded(urls: Vec<String>) -> Result<String, String> {
+pub fn embedded(urls: Vec<String>, inline: bool) -> Result<String, String> {
     let (reply, answer) = std::sync::mpsc::channel();
     let per_page = (WATCHDOG_MS + SETTLE_MS) as u64;
     let budget = (urls.len() as u64 * per_page).saturating_add(35_000).max(60_000);
-    let mut task = StartBatch::new(urls, reply);
+    let mut task = StartBatch::new(urls, inline, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     answer
         .recv_timeout(std::time::Duration::from_millis(budget))
@@ -95,6 +102,7 @@ pub fn embedded(urls: Vec<String>) -> Result<String, String> {
 wrap_task! {
     struct StartBatch {
         urls: Vec<String>,
+        inline: bool,
         reply: Sender<Result<String, String>>,
     }
 
@@ -114,6 +122,8 @@ wrap_task! {
                     errors: Vec::new(),
                     loading: false,
                     exported: false,
+                    inline: self.inline,
+                    results: Vec::new(),
                     reply: Some(self.reply.clone()),
                 });
             });
@@ -176,13 +186,24 @@ fn advance() {
 /// Closing here rather than on a timer is what makes the batch correct rather than merely fast: the
 /// page's export is a promise (it asks for rules first), and a browser closed on a fixed delay is a
 /// browser that may be killed between the two messages.
-pub fn note_export() {
+pub fn note_export(answer: &str) {
     let browser = QUEUE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(queue) = slot.as_mut() else {
             return None;
         };
         queue.exported = true;
+        if queue.inline {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) {
+                if let Some(markdown) = value.get("markdown").and_then(|v| v.as_str()) {
+                    queue.results.push(serde_json::json!({
+                        "url": value.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                        "title": value.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        "markdown": markdown,
+                    }));
+                }
+            }
+        }
         queue.browser.take()
     });
     if let Some(browser) = browser {
@@ -201,6 +222,7 @@ fn finish() {
                 "ok": queue.done,
                 "requested": queue.urls.len(),
                 "errors": queue.errors,
+                "results": queue.results,
             })
             .to_string()
         });
@@ -239,6 +261,12 @@ fn export_this_page(browser: Option<&mut Browser>) {
             let push = format!("window.__skiff_rules && window.__skiff_rules({rules})");
             frame.execute_java_script(Some(&CefString::from(push.as_str())), None, 0);
         }
+    }
+    // Inline mode: the page asks the verbs for the markdown text instead of a written file.
+    let inline = QUEUE.with(|slot| slot.borrow().as_ref().is_some_and(|queue| queue.inline));
+    if inline {
+        let flag = CefString::from("window.__skiff_export_inline = true");
+        frame.execute_java_script(Some(&flag), None, 0);
     }
     let call = CefString::from("window.__skiff_export_now && window.__skiff_export_now()");
     frame.execute_java_script(Some(&call), None, 0);

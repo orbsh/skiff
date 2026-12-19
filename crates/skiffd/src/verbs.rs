@@ -2133,6 +2133,16 @@ impl Verbs {
         if markdown.trim().is_empty() {
             return Err("export: empty markdown".into());
         }
+        // Inline export (`md --stdout`): the markdown goes back to the caller instead of a file.
+        if request.get("inline").and_then(Value::as_bool).unwrap_or(false) {
+            return Ok(json!({
+                "ok": true,
+                "inline": true,
+                "url": url,
+                "title": title,
+                "markdown": markdown,
+            }));
+        }
         let meta = request.get("meta").cloned().unwrap_or(Value::Null);
         // The name comes from the rules if the page passed them back, else the title names the file.
         let pattern = request
