@@ -13,6 +13,7 @@ const statusEl = document.getElementById('reader-status')
 
 let bookTitle = ''
 let pdf = null
+let readerMeta = null
 let pdfjs = null
 let pages = [] // { el, num, w, h, rendered, rendering }
 let outline = [] // flat entries { title, level, page, parent, path, entry }
@@ -98,6 +99,7 @@ async function boot() {
     document.title = meta.title || meta.url || 'reader'
     return
   }
+  readerMeta = meta
   document.title = meta.title || 'reader'
   bookTitle = meta.title || ''
 
@@ -211,6 +213,60 @@ async function boot() {
   restoreProgress(saved)
   postStatus()
 }
+
+/// The book as markdown for `m` (markdown.js calls this on the reader host instead of walking
+/// the shell DOM). PDF text comes from every page's text content, one row per visual line.
+async function pdfBookMarkdown() {
+  if (!pdf) return { ok: false, err: 'document is not loaded' }
+  const pagesText = []
+  for (let n = 1; n <= pdf.numPages; n++) {
+    let content
+    try {
+      const page = await pdf.getPage(n)
+      content = await page.getTextContent()
+    } catch (_) {
+      continue
+    }
+    const rows = []
+    for (const item of content.items || []) {
+      if (!item || typeof item.str !== 'string' || !item.str.trim()) continue
+      const transform = item.transform || [1, 0, 0, 1, 0, 0]
+      const x = Number(transform[4]) || 0
+      const y = Number(transform[5]) || 0
+      let row = rows.find((r) => Math.abs(r.y - y) <= 2)
+      if (!row) {
+        row = { y, items: [] }
+        rows.push(row)
+      }
+      row.items.push({ x, text: item.str })
+    }
+    rows.sort((a, b) => b.y - a.y)
+    const text = rows
+      .map((row) =>
+        row.items
+          .sort((a, b) => a.x - b.x)
+          .map((i) => i.text)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .filter(Boolean)
+      .join('\n')
+    if (text) pagesText.push(text)
+  }
+  const title = bookTitle || (readerMeta && readerMeta.title) || document.title || 'document'
+  const body = pagesText.join('\n\n')
+  const markdown = `# ${title}\n\n${body}`.trimEnd() + '\n'
+  return {
+    ok: true,
+    markdown,
+    url: (readerMeta && readerMeta.url) || location.href,
+    title,
+    filename: '{title}',
+  }
+}
+
+window.__skiff_book_markdown = pdfBookMarkdown
 
 function pageCount() {
   return pdf ? pdf.numPages : 0

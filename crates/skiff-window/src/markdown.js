@@ -331,9 +331,45 @@
     if (window.__skiff_message) window.__skiff_message(text)
   }
 
+  async function writeExport(payload) {
+    if (!window.__skiff_invoke || !window.__skiff_on_answer) return { ok: false, err: 'no channel' }
+    const id = window.__skiff_id ? window.__skiff_id() : 0
+    const answer = await new Promise((resolve) => {
+      window.__skiff_on_answer((answerId, got) => {
+        if (answerId === id) resolve(got)
+      })
+      window.__skiff_invoke(id, JSON.stringify({ verb: '/export_md', ...payload }))
+    })
+    const out = answer || { ok: false, err: 'no answer' }
+    if (out.ok === false) flash('export failed: ' + (out.err || 'no answer'))
+    else flash('saved → ' + (out.display || out.path || '?'))
+    return out
+  }
+
   async function exportMarkdown() {
-    // The console is the UI, not a document. The reader page has no book export yet.
+    // The console is the UI, not a document. The reader page converts its own book.
     if (location.protocol === 'skiff:') {
+      if (location.host === 'reader' && typeof window.__skiff_book_markdown === 'function') {
+        flash('exporting markdown…')
+        let got
+        try {
+          got = await window.__skiff_book_markdown()
+        } catch (e) {
+          flash('export failed: ' + (e && e.message ? e.message : e))
+          return { ok: false, err: String((e && e.message) || e) }
+        }
+        if (!got || !String(got.markdown || '').trim()) {
+          flash('nothing to export')
+          return { ok: false, err: 'nothing to export' }
+        }
+        return writeExport({
+          url: got.url || location.href,
+          title: got.title || document.title || location.hostname,
+          markdown: got.markdown,
+          meta: got.meta || null,
+          filename: got.filename || '{title}',
+        })
+      }
       const message = location.host === 'reader' ? 'book export is not available yet' : 'the console page is not exported'
       flash(message)
       return { ok: false, err: message }
@@ -346,28 +382,13 @@
       flash('nothing to export')
       return { ok: false, err: 'nothing to export' }
     }
-    if (!window.__skiff_invoke || !window.__skiff_on_answer) return { ok: false, err: 'no channel' }
-    const id = window.__skiff_id ? window.__skiff_id() : 0
-    const answer = await new Promise((resolve) => {
-      window.__skiff_on_answer((answerId, payload) => {
-        if (answerId === id) resolve(payload)
-      })
-      window.__skiff_invoke(
-        id,
-        JSON.stringify({
-          verb: '/export_md',
-          url: location.href,
-          title: document.title || location.hostname,
-          markdown: got.markdown,
-          meta: got.meta,
-          filename: RULES.filename,
-        }),
-      )
+    return writeExport({
+      url: location.href,
+      title: document.title || location.hostname,
+      markdown: got.markdown,
+      meta: got.meta,
+      filename: RULES.filename,
     })
-    const out = answer || { ok: false, err: 'no answer' }
-    if (out.ok === false) flash('export failed: ' + (out.err || 'no answer'))
-    else flash('saved → ' + (out.display || out.path || '?'))
-    return out
   }
 
   window.__skiff_export = exportMarkdown

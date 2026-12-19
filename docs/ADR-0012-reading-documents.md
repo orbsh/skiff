@@ -1,6 +1,6 @@
 # ADR-0012 — Reading PDF and EPUB in skiff
 
-Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader), Phase 2 (EPUB reader) and the `reader { }` config group implemented; book markdown export, remote Range streaming and `read --raw` remain.
+Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader), Phase 2 (EPUB reader), the `reader { }` config group, book markdown export and the `read --raw` escape hatch implemented; remote Range streaming remains.
 
 ## Context
 
@@ -70,7 +70,7 @@ The pre-key table already owns every letter, so reader operations are keymap act
 
 ### Existing page scripts
 
-The reader page is a normal page to the status bar, rail, scrollbar, find and hints, with two checks narrowed: `statusbar.js` mounts its compact console bar only on `skiff://panel` (not on every `skiff:` page), and `scroll.js::scroller()` returns `main.tree` only on the console, so a reader page scrolls the document. `/page_self` already answers by pane, so the full status bar's mark, pin, rank, tag and comment controls work on a book row. In phase 2 `find.js` and `hint.js` learn to descend into same-origin iframes (their TreeWalkers and selectors currently see the top document only), with rects offset by the frame's box. `markdown.js` skips iframes and canvases, so `m` on a reader page is refused until book export exists; exporting a book's text is a later phase.
+The reader page is a normal page to the status bar, rail, scrollbar, find and hints, with two checks narrowed: `statusbar.js` mounts its compact console bar only on `skiff://panel` (not on every `skiff:` page), and `scroll.js::scroller()` returns `main.tree` only on the console, so a reader page scrolls the document. `/page_self` already answers by pane, so the full status bar's mark, pin, rank, tag and comment controls work on a book row. `find.js` and `hint.js` descend into same-origin iframes for EPUB chapters, with rects offset by the frame's box. `markdown.js` on the reader host asks `window.__skiff_book_markdown()` instead of walking the shell DOM: PDF exports every page's text rows, EPUB walks the spine chapters (fetching each XHTML) and converts headings, paragraphs, lists, blockquotes and code with outline chapter titles; the document URL and title (not `skiff://reader`) go to `/export_md`. `read --raw <pdf>` marks the url fragment with `skiff-raw`; `is_document_url` ignores marked urls so Chromium's own PDF viewer loads for forms/JS.
 
 ## Consequences
 

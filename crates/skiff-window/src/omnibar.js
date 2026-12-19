@@ -332,20 +332,32 @@
   function readRows(arg) {
     const t = String(arg || '').trim()
     if (!t) return []
-    const isUrl = /^[a-z][a-z0-9+.-]*:/i.test(t)
-    return [{ label: `read ${t}`, desc: isUrl ? 'open url' : 'open local file', value: t, kind: 'literal' }]
+    const raw = /^--raw(?:\s+|$)/.test(t)
+    const body = raw ? t.replace(/^--raw\s*/, '') : t
+    if (!body) return []
+    const isUrl = /^[a-z][a-z0-9+.-]*:/i.test(body)
+    return [
+      {
+        label: `read ${t}`,
+        desc: raw ? 'open in browser PDF viewer' : isUrl ? 'open url' : 'open local file',
+        value: t,
+        kind: 'literal',
+      },
+    ]
   }
 
   commands.define({
     name: 'read',
     desc: 'read a document file or url',
-    placeholder: () => 'path or url',
+    placeholder: () => 'path or url (--raw for the browser PDF viewer)',
     preview: (arg) => readRows(arg),
     complete: async (arg) => readRows(arg),
     delay: 0,
     run: (arg, item) => {
       const value = item && item.value ? item.value : String(arg || '').trim()
-      if (value) go(value, 'here', true)
+      const raw = /^--raw(?:\s+|$)/.test(value)
+      const target = raw ? value.replace(/^--raw\s*/, '').trim() : value
+      if (target) go(target, 'here', true, raw)
     },
   })
 
@@ -556,26 +568,34 @@
   /** Where the pick goes. `here` is this page; the browser process owns the other destinations
    * (`tab` = this window's new tab, `sidecar` = a new sidecar window). A local path is resolved by
    * the browser process (`$HOME` and cwd are its) before the destination is chosen. */
-  function go(url, mode, local = false) {
-    const raw = String(url || '').trim()
-    if (!raw) return
+  function go(url, mode, local = false, raw = false) {
+    const raw2 = String(url || '').trim()
+    if (!raw2) return
     const route = (resolved) => {
+      let target = resolved
+      if (raw) {
+        if (!/\.pdf(?:[?#]|$)/i.test(target)) {
+          if (window.__skiff_message) window.__skiff_message('raw view is for PDF documents')
+          return
+        }
+        target = target.includes('#') ? target + '&skiff-raw' : target + '#skiff-raw'
+      }
       // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
       if ((mode === 'here' || !mode) && location.protocol === 'skiff:' && location.host === 'panel') mode = 'tab'
-      if (mode === 'tab') return tell('/tab_open', { url: resolved })
-      if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url: resolved })
-      location.assign(resolved)
+      if (mode === 'tab') return tell('/tab_open', { url: target })
+      if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url: target })
+      location.assign(target)
     }
-    if (local || looksLikePath(raw)) {
-      ask('/resolve_path', { path: raw }).then((answer) => {
+    if ((local && !/^[a-z][a-z0-9+.-]*:/i.test(raw2)) || looksLikePath(raw2)) {
+      ask('/resolve_path', { path: raw2 }).then((answer) => {
         if (answer && answer.ok && answer.url) route(answer.url)
         else if (window.__skiff_message) {
-          window.__skiff_message('cannot open ' + raw + ': ' + ((answer && answer.err) || 'no answer'))
+          window.__skiff_message('cannot open ' + raw2 + ': ' + ((answer && answer.err) || 'no answer'))
         }
       })
       return
     }
-    route(raw)
+    route(raw2)
   }
 
   /** Take a row. A command row fills its name + space into the line; any other row runs the line's command. */

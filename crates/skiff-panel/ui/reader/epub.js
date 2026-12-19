@@ -754,6 +754,155 @@ export async function bootEpub(ctx) {
     await ensureChapter(0)
   }
 
+  // ------------------------------ markdown export ------------------------------
+
+  function inlineMarkdown(node) {
+    let out = ''
+    for (const child of node.childNodes || []) {
+      if (child.nodeType === 3) {
+        out += String(child.nodeValue || '').replace(/\s+/g, ' ')
+      } else if (child.nodeType === 1) {
+        const tag = (child.localName || child.tagName || '').toLowerCase()
+        if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'head') continue
+        if (tag === 'br') out += '  \n'
+        else if (tag === 'ul' || tag === 'ol') continue
+        else if (tag === 'strong' || tag === 'b') out += '**' + inlineMarkdown(child).trim() + '**'
+        else if (tag === 'em' || tag === 'i') out += '*' + inlineMarkdown(child).trim() + '*'
+        else if (tag === 'code') out += '`' + String(child.textContent || '').replace(/`/g, "'") + '`'
+        else if (tag === 'a') {
+          const text = inlineMarkdown(child).trim()
+          let href = child.getAttribute('href') || ''
+          try {
+            href = new URL(href, child.baseURI || location.href).href
+          } catch (_) {
+            href = ''
+          }
+          out += /^https?:/i.test(href) && text ? `[${text}](${href})` : text
+        } else if (tag === 'img') {
+          const alt = String(child.getAttribute('alt') || '').replace(/[[\]]/g, '').trim()
+          if (alt) out += alt
+        } else {
+          out += inlineMarkdown(child)
+        }
+      }
+    }
+    return out
+  }
+
+  function listMarkdown(list, depth) {
+    const ordered = (list.localName || '').toLowerCase() === 'ol'
+    let n = parseInt(list.getAttribute('start') || '1', 10)
+    if (!Number.isFinite(n)) n = 1
+    const lines = []
+    for (const li of Array.from(list.children || []).filter((c) => c.localName === 'li')) {
+      const text = inlineMarkdown(li).replace(/\s+/g, ' ').trim()
+      if (text) lines.push('  '.repeat(depth) + (ordered ? `${n++}. ` : '- ') + text)
+      for (const sub of Array.from(li.children || [])) {
+        if (sub.localName === 'ul' || sub.localName === 'ol') {
+          const nested = listMarkdown(sub, text ? depth + 1 : depth)
+          if (nested) lines.push(nested)
+        }
+      }
+    }
+    return lines.join('\n')
+  }
+
+  function blocksMarkdown(root) {
+    const out = []
+    let buf = ''
+    const flush = () => {
+      const t = buf.replace(/\s+/g, ' ').trim()
+      if (t) out.push(t)
+      buf = ''
+    }
+    const headings = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 }
+    function walk(node) {
+      for (const child of node.childNodes || []) {
+        if (child.nodeType === 3) {
+          buf += String(child.nodeValue || '').replace(/\s+/g, ' ')
+          continue
+        }
+        if (child.nodeType !== 1) continue
+        const tag = (child.localName || child.tagName || '').toLowerCase()
+        if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'head') continue
+        if (tag === 'ul' || tag === 'ol') {
+          flush()
+          const md = listMarkdown(child, 0)
+          if (md) out.push(md)
+          continue
+        }
+        if (headings[tag]) {
+          flush()
+          const t = inlineMarkdown(child).replace(/\s+/g, ' ').trim()
+          if (t) out.push('#'.repeat(headings[tag]) + ' ' + t)
+          continue
+        }
+        if (tag === 'p' || tag === 'pre' || tag === 'blockquote' || tag === 'figcaption') {
+          flush()
+          if (tag === 'pre') {
+            const t = String(child.textContent || '').replace(/\n$/, '')
+            if (t.trim()) out.push('```\n' + t + '\n```')
+          } else if (tag === 'blockquote') {
+            const t = inlineMarkdown(child).replace(/\s+/g, ' ').trim()
+            if (t) out.push('> ' + t)
+          } else {
+            const t = inlineMarkdown(child).replace(/\s+/g, ' ').trim()
+            if (t) out.push(t)
+          }
+          continue
+        }
+        if (
+          ['body', 'div', 'section', 'article', 'main', 'header', 'footer', 'aside', 'figure',
+            'table', 'tbody', 'thead', 'tr', 'td', 'th', 'dl', 'dt', 'dd'].includes(tag)
+        ) {
+          flush()
+          walk(child)
+          continue
+        }
+        buf += inlineMarkdown(child)
+      }
+    }
+    walk(root)
+    flush()
+    return out
+  }
+
+  async function epubBookMarkdown() {
+    const title = bookTitle || meta.title || document.title || 'document'
+    const lines = []
+    for (const section of spine) {
+      const text = await fetchText(section.entry, true)
+      if (!text) continue
+      const doc = parseMarkup(text)
+      const body = doc && (doc.body || doc.documentElement)
+      if (!body) continue
+      const blocks = blocksMarkdown(body)
+      const chapterTitle =
+        outline.find((entry) => entry.spine === section.index + 1 && !entry.fragment)?.title || ''
+      if (chapterTitle) {
+        lines.push(`## ${chapterTitle}`)
+        if (
+          blocks[0] &&
+          /^#/.test(blocks[0]) &&
+          blocks[0].replace(/^#+\s*/, '').trim().toLowerCase() === chapterTitle.toLowerCase()
+        ) {
+          blocks.shift()
+        }
+      }
+      if (blocks.length) lines.push(blocks.join('\n\n'))
+    }
+    const markdown = `# ${title}\n\n${lines.join('\n\n')}`.trimEnd() + '\n'
+    return {
+      ok: true,
+      markdown,
+      url: meta.url || location.href,
+      title,
+      filename: '{title}',
+    }
+  }
+
+  window.__skiff_book_markdown = epubBookMarkdown
+
   // ------------------------------ commands ------------------------------
 
   window.__skiff_reader_info = () => ({ page: currentSpine + 1, total: spine.length })

@@ -62,9 +62,21 @@ impl Kind {
     }
 }
 
+/// A `read --raw` url: the document fragment carries `skiff-raw` and must load in Chromium's own
+/// viewer instead of the reader shell (ADR-0012 escape hatch for PDF forms/JS).
+pub fn is_raw_marker(url: &str) -> bool {
+    let Some((_, fragment)) = url.split_once('#') else {
+        return false;
+    };
+    fragment.split('&').any(|part| part == "skiff-raw")
+}
+
 /// A document address: `.pdf` / `.epub` path suffix, query and fragment ignored.
 pub fn is_document_url(url: &str) -> bool {
     if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) {
+        return false;
+    }
+    if is_raw_marker(url) {
         return false;
     }
     Kind::of(url).is_some()
