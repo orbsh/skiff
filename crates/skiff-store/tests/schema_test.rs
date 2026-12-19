@@ -1084,3 +1084,39 @@ fn page_state_stores_a_comment_in_v4_and_clears_back_to_v2() {
     assert_eq!(cleared.comment, "");
     assert_eq!(cleared.encode()[0], PageStateBlob::VERSION_V2);
 }
+
+#[test]
+fn page_state_keeps_a_reading_position_in_v5() {
+    let placed = PageStateBlob {
+        importance: 2,
+        urgency: 1,
+        aversion: 0,
+        pinned: 9,
+        done: 10,
+        comment: "note".to_string(),
+        progress: "pdf:12:0.25".to_string(),
+        percent: 42,
+        ..Default::default()
+    };
+    let bytes = placed.encode();
+    assert_eq!(bytes[0], PageStateBlob::VERSION_V5);
+    assert_eq!(PageStateBlob::decode(&bytes), Some(placed));
+
+    let mut torn = bytes.clone();
+    torn.pop();
+    assert_eq!(PageStateBlob::decode(&torn), None);
+
+    let (_d, mut s) = open_tmp();
+    let page = 11;
+    s.set_page_progress(page, "  pdf:3:0.5  ", 150).unwrap();
+    let state = s.page_state(page).unwrap();
+    assert_eq!(state.progress, "pdf:3:0.5");
+    assert_eq!(state.percent, 100);
+    assert_eq!(state.encode()[0], PageStateBlob::VERSION_V5);
+
+    s.set_page_progress(page, "", 0).unwrap();
+    let cleared = s.page_state(page).unwrap();
+    assert_eq!(cleared.progress, "");
+    assert_eq!(cleared.percent, 0);
+    assert_eq!(cleared.encode()[0], PageStateBlob::VERSION_V2);
+}

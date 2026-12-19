@@ -3631,7 +3631,11 @@ fn strip_has_console(strip: &Strip) -> bool {
 /// `skiff://` and a load with no row (`about:blank`, an error page) never enter: the first is chrome, the
 /// second names nothing the store could bring back.
 fn hold_page(strip: &Strip, page: u64, url: &str, title: &str) {
-    if page == 0 || !url.starts_with("http") {
+    if page == 0
+        || !(url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("file://"))
+    {
         return;
     }
     HELD.with(|held| {
@@ -3830,11 +3834,11 @@ struct RestoredWindow {
     tabs: Vec<(String, Option<u64>)>,
 }
 
-/// An http tab row from `/session`: the console and the rail are skiff itself, not pages a reader went
-/// to, so they never become restore targets.
+/// A restorable tab row from `/session`: the console and the rail are skiff itself, not pages a
+/// reader went to, so they never become restore targets. Local documents (`file://`) are pages too.
 fn tab_target(row: &Value) -> Option<(String, Option<u64>)> {
     let url = row.get("url")?.as_str()?.trim();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) {
         return None;
     }
     Some((url.to_string(), row.get("id").and_then(Value::as_u64)))

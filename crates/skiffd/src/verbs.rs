@@ -225,6 +225,7 @@ impl Verbs {
             "/set_pin" => self.set_pin(req),
             "/set_rank" => self.set_rank(req),
             "/set_comment" => self.set_comment(req),
+            "/set_progress" => self.set_progress(req),
             "/page_get" => self.page_get(req),
             "/pinned_page" => self.pinned_page(req),
             "/mark_done" => self.mark_done(req),
@@ -321,7 +322,7 @@ impl Verbs {
             .live_pages()
             .map_err(err)?
             .into_iter()
-            .filter(|(_, p)| p.closed_at == 0 && p.url.starts_with("http"))
+            .filter(|(_, p)| p.closed_at == 0 && is_restorable_url(&p.url))
             .map(|(k, p)| (p.opened_at, k.id, p.url, p.title))
             .collect();
         let held = self.held_windows()?;
@@ -670,13 +671,17 @@ fn held_window_json(window: &HeldWindow) -> Value {
 ///
 /// The filter is not decoration: `/session`'s answer becomes a window's tabs, and a tab with no row would
 /// be a second row for the same address, while a `skiff://` tab would be chrome restored as content.
+fn is_restorable_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")
+}
+
 fn held_page(value: &Value) -> Option<HeldPage> {
     let id = value
         .get("id")
         .and_then(Value::as_u64)
         .filter(|id| *id != 0)?;
     let url = value.get("url").and_then(Value::as_str)?.trim();
-    if !url.starts_with("http") {
+    if !is_restorable_url(url) {
         return None;
     }
     Some(HeldPage {
@@ -830,6 +835,8 @@ pub(crate) fn page_row(
         "pinned": state.is_pinned(),
         "pin_at": state.pinned,
         "comment": state.comment,
+        "progress": state.progress,
+        "percent": state.percent,
         "opens": state.opens.count(),
         "opens_at": state.opens.to_millis(),
         "last_open": state.opens.last().unwrap_or(0),
@@ -1405,6 +1412,47 @@ impl Verbs {
             .map_err(err)?;
         let saved = self.store.page_state(page_id).map_err(err)?;
         Ok(json!({ "page_id": page_id, "comment": saved.comment }))
+    }
+
+    /// The page's reading position (a compact locator such as `pdf:12:0.25` plus a percentage
+    /// 0..=100). Stored in the PageState blob (v5), so `/page_get` and delta rows carry it to the
+    /// reader on reopen; an empty locator clears it.
+    fn set_progress(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let locator = req
+            .get("locator")
+            .and_then(Value::as_str)
+            .ok_or("locator (string) required")?;
+        if locator.len() > 256 {
+            return Err("locator too long (256 bytes max)".into());
+        }
+        let percent = req
+            .get("percent")
+            .and_then(|v| v.as_f64().or_else(|| v.as_u64().map(|n| n as f64)))
+            .unwrap_or(0.0);
+        let percent = if percent.is_finite() {
+            percent.clamp(0.0, 100.0).round() as u8
+        } else {
+            0
+        };
+        self.store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0)
+            .ok_or(format!("page {page_id} not found"))?;
+        self.store
+            .set_page_progress(page_id, locator, percent)
+            .map_err(err)?;
+        let saved = self.store.page_state(page_id).map_err(err)?;
+        Ok(json!({
+            "page_id": page_id,
+            "progress": saved.progress,
+            "percent": saved.percent,
+        }))
     }
 
     fn set_rank(&mut self, req: &Value) -> Result<Value, String> {

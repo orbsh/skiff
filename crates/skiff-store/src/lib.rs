@@ -1124,7 +1124,8 @@ pub struct PageState {
 ///   flags  = importance << 4 | urgency   (both 0..=5, so a nibble each)
 ///   aversion = negative evaluation, 0..=5 (v3/v4; v1/v2 decode as 0)
 ///   done   = millis, 0 = not finished
-///   comment_len + comment = UTF-8 free text, absent in v1/v2/v3 (v4 only)
+///   comment_len + comment = UTF-8 free text, absent in v1/v2/v3 (v4/v5)
+///   progress_len + progress = UTF-8 reading locator, percent u8 (v5 only)
 ///   times  = Times<Millis>: eight bytes an instant, no head of its own
 /// ```
 ///
@@ -1146,6 +1147,11 @@ pub struct PageStateBlob {
     /// free-text note about the page; empty = none. Stored in the same versioned blob so the
     /// PageState row needs no schema change and travels with the row in every delta.
     pub comment: String,
+    /// Reading position for a document: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`.
+    /// Empty for ordinary pages.
+    pub progress: String,
+    /// Percentage through the document, 0..=100.
+    pub percent: u8,
     /// every time this page was opened, oldest first
     pub opens: okm_core::okm_value::Times<okm_core::okm_value::Millis>,
 }
@@ -1154,6 +1160,7 @@ impl PageStateBlob {
     pub const VERSION: u8 = 3;
     pub const VERSION_V2: u8 = 2;
     pub const VERSION_V4: u8 = 4;
+    pub const VERSION_V5: u8 = 5;
     /// version 1 was `ver + flags + done`; the pin came second and took a
     /// column of its own, so a v1 row decodes at a different head
     const HEAD_V1: usize = 10;
@@ -1184,7 +1191,9 @@ impl PageStateBlob {
 
     pub fn encode(&self) -> Vec<u8> {
         let aversion = self.aversion.min(5);
-        let version = if !self.comment.is_empty() {
+        let version = if !self.progress.is_empty() || self.percent != 0 {
+            Self::VERSION_V5
+        } else if !self.comment.is_empty() {
             Self::VERSION_V4
         } else if aversion == 0 {
             Self::VERSION_V2
@@ -1194,6 +1203,9 @@ impl PageStateBlob {
         let fixed = match version {
             Self::VERSION_V2 => Self::HEAD_V2,
             Self::VERSION_V4 => Self::HEAD_V4 + self.comment.len(),
+            Self::VERSION_V5 => {
+                Self::HEAD_V4 + self.comment.len() + 4 + self.progress.len() + 1
+            }
             _ => Self::HEAD,
         };
         let mut out = Vec::with_capacity(fixed + self.opens.count() * 8);
@@ -1204,9 +1216,14 @@ impl PageStateBlob {
         }
         out.extend_from_slice(&self.pinned.to_be_bytes());
         out.extend_from_slice(&self.done.to_be_bytes());
-        if version == Self::VERSION_V4 {
+        if version == Self::VERSION_V4 || version == Self::VERSION_V5 {
             out.extend_from_slice(&(self.comment.len() as u32).to_be_bytes());
             out.extend_from_slice(self.comment.as_bytes());
+        }
+        if version == Self::VERSION_V5 {
+            out.extend_from_slice(&(self.progress.len() as u32).to_be_bytes());
+            out.extend_from_slice(self.progress.as_bytes());
+            out.push(self.percent.min(100));
         }
         out.extend_from_slice(&self.opens.encode());
         out
@@ -1217,13 +1234,13 @@ impl PageStateBlob {
     /// state" — the same answer an absent row gives.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let flags = *bytes.get(1)?;
-        let (aversion, pinned, done, comment, rest) = match *bytes.first()? {
+        let (aversion, pinned, done, comment, progress, percent, rest) = match *bytes.first()? {
             1 => {
                 if bytes.len() < Self::HEAD_V1 {
                     return None;
                 }
                 let done = u64::from_be_bytes(bytes[2..Self::HEAD_V1].try_into().ok()?);
-                (0, 0, done, String::new(), &bytes[Self::HEAD_V1..])
+                (0, 0, done, String::new(), String::new(), 0, &bytes[Self::HEAD_V1..])
             }
             v if v == Self::VERSION_V2 => {
                 if bytes.len() < Self::HEAD_V2 {
@@ -1231,9 +1248,9 @@ impl PageStateBlob {
                 }
                 let pinned = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[10..Self::HEAD_V2].try_into().ok()?);
-                (0, pinned, done, String::new(), &bytes[Self::HEAD_V2..])
+                (0, pinned, done, String::new(), String::new(), 0, &bytes[Self::HEAD_V2..])
             }
-            v if v == Self::VERSION || v == Self::VERSION_V4 => {
+            v if v == Self::VERSION || v == Self::VERSION_V4 || v == Self::VERSION_V5 => {
                 if bytes.len() < Self::HEAD {
                     return None;
                 }
@@ -1241,7 +1258,7 @@ impl PageStateBlob {
                 let pinned = u64::from_be_bytes(bytes[3..11].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[11..Self::HEAD].try_into().ok()?);
                 if v == Self::VERSION {
-                    (aversion, pinned, done, String::new(), &bytes[Self::HEAD..])
+                    (aversion, pinned, done, String::new(), String::new(), 0, &bytes[Self::HEAD..])
                 } else {
                     if bytes.len() < Self::HEAD_V4 {
                         return None;
@@ -1253,7 +1270,22 @@ impl PageStateBlob {
                         return None;
                     }
                     let comment = std::str::from_utf8(&bytes[start..end]).ok()?.to_string();
-                    (aversion, pinned, done, comment, &bytes[end..])
+                    if v == Self::VERSION_V4 {
+                        (aversion, pinned, done, comment, String::new(), 0, &bytes[end..])
+                    } else {
+                        let head = end + 4;
+                        if head > bytes.len() {
+                            return None;
+                        }
+                        let plen = u32::from_be_bytes(bytes[end..head].try_into().ok()?) as usize;
+                        let pend = head.checked_add(plen)?;
+                        if pend >= bytes.len() {
+                            return None;
+                        }
+                        let progress = std::str::from_utf8(&bytes[head..pend]).ok()?.to_string();
+                        let percent = bytes[pend].min(100);
+                        (aversion, pinned, done, comment, progress, percent, &bytes[pend + 1..])
+                    }
                 }
             }
             _ => return None,
@@ -1265,6 +1297,8 @@ impl PageStateBlob {
             pinned,
             done,
             comment,
+            progress,
+            percent,
             opens: okm_core::okm_value::Times::decode(rest)?,
         })
     }
@@ -1691,6 +1725,26 @@ impl SkiffStore {
             return Ok(());
         }
         blob.comment = next.to_string();
+        self.put_state(page, &blob)?;
+        Ok(())
+    }
+
+    /// Write the reading position of a document (`""` clears it): a compact locator
+    /// (`pdf:<page>:<fraction>` / `epub:<spine>:<fraction>`) and the percentage 0..=100.
+    pub fn set_page_progress(
+        &mut self,
+        page: u64,
+        locator: &str,
+        percent: u8,
+    ) -> StoreResult<()> {
+        let next = locator.trim();
+        let percent = percent.min(100);
+        let mut blob = self.page_state(page)?;
+        if blob.progress == next && blob.percent == percent {
+            return Ok(());
+        }
+        blob.progress = next.to_string();
+        blob.percent = percent;
         self.put_state(page, &blob)?;
         Ok(())
     }

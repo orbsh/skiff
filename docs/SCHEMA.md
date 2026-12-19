@@ -190,11 +190,11 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
 
 - key: `page: u64` (mirrors the page id).
 - payload: `page`, `blob: Bytes` — a versioned layout, decoded here rather than spread across kv
-  columns:  `{ ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ comment_len u32 }{ comment… }{ opens… }` (v4 when
+  columns:  `{ ver u8 }{ flags u8 }{ aversion u8 }{ pinned u64 }{ done u64 }{ comment_len u32 }{ comment… }{ progress_len u32 }{ progress… }{ percent u8 }{ opens… }` (v5 when a reading position is present, v4 when
   a `comment` is non-empty, else v3 when `aversion > 0`, else v2 — `{ ver } { flags } { pinned } { done } { opens… }`; v1 had no
-  `pinned` and still decodes; v1/v2/v3 decode `comment` as empty). `flags` packs `importance << 4 | urgency` (nibbles 0..=5); `aversion` is the
+  `pinned` and still decodes; v1/v2/v3 decode `comment` as empty, v1–v4 decode `progress` as empty). `flags` packs `importance << 4 | urgency` (nibbles 0..=5); `aversion` is the
   negative rating (0..=5, v1/v2 decode as 0); `done` 0 = unread,
-  non-0 = finished millis; `pinned` 0 = not pinned; `comment` is UTF-8 free text (trimmed, 64 KiB max via `/set_comment`); `opens` is the list of open instants, oldest
+  non-0 = finished millis; `pinned` 0 = not pinned; `comment` is UTF-8 free text (trimmed, 64 KiB max via `/set_comment`); `progress` is a document reading locator (`pdf:<page>:<fraction>` / `epub:<spine>:<fraction>`, 256 bytes max via `/set_progress`) and `percent` 0..=100; `opens` is the list of open instants, oldest
   first (`Times<Millis>`). Writes are deliberate (`done` only by `z`/`:q`/console ⨯, never by a window
   disappearing — a closed window leaves the row unread).
 - Why one column for the marks: okm refuses an unknown field shape without a schema bump, and the
