@@ -44,6 +44,14 @@ One continuous scrolling document per book, not pagination. That is the model `s
 
 `PageStateBlob` grows a v5 layout carrying `progress` (a compact locator: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`) and a percentage, and a new write verb `/set_progress {page_id, locator}` stores it (the reader page writes it debounced). `/page_get` and delta rows carry it, so reopening a book or restoring a session scrolls back to where reading stopped; an EPUB restore lays out the earlier chapters synchronously to get their heights before scrolling. Older binaries read a v5 blob as no state, which the prototype policy accepts.
 
+### Index row icons
+
+A book is still a page row, so the index row's state-slot icon carries the format: an ordinary page keeps
+the current 16×16 hollow square (main) and four corners with the sidecar digit (stroke 1). EPUB draws the
+same square and four corners with a thicker stroke, still hollow; PDF draws them solid (filled, a little
+thicker). Closed rows stay X and pinned rows keep their centre dot. The kind is read the same way the reader
+route reads it: `.pdf`/`.epub` on the row's url.
+
 ### Keys
 
 The pre-key table already owns every letter, so reader operations are keymap actions that call a page hook: `Action::Reader(op)` runs `window.__skiff_reader(op)`. `t` (free since sidecar went away) opens the table of contents as the omnibar prefilled `toc` — the reader registers a `toc` command in the existing command engine, so typing narrows chapters or pages and Enter jumps. `[` and `]` step to the previous and next chapter (PDF: page); `=` and `-` zoom in and out and `_` resets to fit. `0` cannot be bound: digits are the window-instance prefix consumed before the action table. All of these enter `skiff-keys::DEFAULTS`, `app::shortcut`, the `/keymap` surface and `tests/keys.rs` together.
