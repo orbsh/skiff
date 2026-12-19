@@ -297,23 +297,28 @@
     host.style.cssText = "position:fixed;z-index:2147483647;display:none;width:max-content;--tint:" + (props.tint || "currentColor");
     host.appendChild(card);
     let closeT = 0;
+    let anchorAt = { x: 0, y: 0 };
+    let watchRaf = 0;
     const cancel = () => {
       if (closeT) {
         clearTimeout(closeT);
         closeT = 0;
       }
     };
+    const shut = () => {
+      cancel();
+      setOpen(false);
+      setHover(null);
+    };
     const scheduleClose = () => {
       cancel();
-      closeT = window.setTimeout(() => {
-        setOpen(false);
-        setHover(null);
-      }, 160);
+      closeT = window.setTimeout(shut, 160);
     };
     const place = () => {
       const r = chipHold.getBoundingClientRect();
       const w = host.offsetWidth || 120;
       const h = host.offsetHeight || 24;
+      anchorAt = { x: r.left, y: r.top };
       host.style.left = Math.max(2, Math.min(r.left, window.innerWidth - w - 2)) + "px";
       host.style.top = (up ? Math.max(2, r.bottom - h) : r.top) + "px";
     };
@@ -328,6 +333,16 @@
     root.addEventListener("mouseleave", scheduleClose);
     host.addEventListener("mouseenter", cancel);
     host.addEventListener("mouseleave", scheduleClose);
+    const watch = () => {
+      watchRaf = 0;
+      if (!open()) return;
+      const r = chipHold.getBoundingClientRect();
+      if (!root.isConnected || Math.abs(r.left - anchorAt.x) > 1 || Math.abs(r.top - anchorAt.y) > 1) {
+        shut();
+        return;
+      }
+      watchRaf = window.requestAnimationFrame(watch);
+    };
     createEffect(() => {
       const lit = hover() != null ? hover() + 1 : cur();
       chipHold.className = chipBase() + (cur() > 0 ? " on" : "") + (open() ? " hidden" : "");
@@ -338,7 +353,12 @@
         if (!host.isConnected) document.documentElement.appendChild(host);
         host.style.display = "block";
         place();
+        if (!watchRaf) watchRaf = window.requestAnimationFrame(watch);
       } else {
+        if (watchRaf) {
+          window.cancelAnimationFrame(watchRaf);
+          watchRaf = 0;
+        }
         host.style.display = "none";
         host.remove();
       }
@@ -525,8 +545,11 @@
       }
     }), host);
     let placed = false;
+    let anchorAt = { x: 0, y: 0 };
+    let watchRaf = 0;
     const place = () => {
       const r = anchor.getBoundingClientRect();
+      anchorAt = { x: r.left, y: r.top };
       const w = host.getBoundingClientRect().width;
       if (!w) return;
       host.style.left = Math.max(4, Math.min(r.left, window.innerWidth - w - 4)) + "px";
@@ -561,6 +584,10 @@
       if (closed) return;
       closed = true;
       keep();
+      if (watchRaf) {
+        window.cancelAnimationFrame(watchRaf);
+        watchRaf = 0;
+      }
       document.removeEventListener("mousedown", onDoc, true);
       document.removeEventListener("keydown", onKey, true);
       host.removeEventListener("mouseenter", keep);
@@ -575,6 +602,17 @@
       host.remove();
       opts.onClose?.();
     };
+    const watch = () => {
+      watchRaf = 0;
+      if (closed) return;
+      const r = anchor.getBoundingClientRect();
+      if (!anchor.isConnected || Math.abs(r.left - anchorAt.x) > 1 || Math.abs(r.top - anchorAt.y) > 1) {
+        close();
+        return;
+      }
+      watchRaf = window.requestAnimationFrame(watch);
+    };
+    watchRaf = window.requestAnimationFrame(watch);
     const leave = () => {
       keep();
       closeT = window.setTimeout(close, 180);
