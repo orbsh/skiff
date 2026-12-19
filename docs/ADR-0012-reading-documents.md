@@ -20,6 +20,14 @@ The reader view is `skiff://reader/?doc=<id>`, where `id` is a browser-process h
 
 Local paths (`~/…`, `/…`, relative) typed in the omnibar or `read <path|url>` (an omnibar command) name a local file; the browser process resolves the path to `file://` before the document check. The session hold currently filters to `http*` in three places (`verbs.rs::held_page`, `verbs.rs::session`, `app.rs::hold_page`); they must also accept `file://` or a local book cannot come back after a restart.
 
+The book's main entry row behaves like an ordinary pinned page: opening the same document from any entry path normalises to the one row (the live row is focused, a closed row is revived under its own id with no opener) and never creates a second row; the row cannot be deleted while pinned. The pin filter still tests every row's own pin flag explicitly, so a pinned book does not pull its unpinned chapter rows into the pinned view.
+
+### Chapters and bookmarks as rows
+
+The main entry carries one fixed title, the document title. The book's internal bookmarks become index rows: each bookmark is a child row titled with the chapter title, and the child rows nest by the book's own outline levels (a/b/c), carried by `parent_id`. Rows are created lazily — only chapters the reader marks exist in the store; the unmarked entries of the table of contents are never written.
+
+The reader's status bar gains a bookmark control directly after the pin control. Marking the current chapter creates the child path a/b/c for that chapter on the spot, creating the missing ancestors on the way so the index shows the outline hierarchy, and nothing for the unmarked chapters. Opening a chapter row focuses the book and jumps to that chapter, using the row's locator (`pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`). A document with no outline (a PDF without bookmarks) marks flat page numbers as its child rows.
+
 ### Serving bytes
 
 `skiff://reader/` is the static shell (Solid + TypeScript, built next to the console and embedded with `rust_embed`). `skiff://reader/doc/<id>/<entry>` serves document bytes from the browser process:
@@ -68,6 +76,6 @@ Costs: remote fetches must go through CEF's URLRequest (the crate's bindings cov
 
 ## Phases
 
-1. PDF end to end: scheme host routing, document handler (local disk with Range, remote via URLRequest), identity interception and the `file://` session-hold filters, reader shell, vendored pdf.js (continuous scroll, lazy canvases, text layer, TOC, password prompt), `/set_progress`, the reader keys, the status bar/scroll check narrowing, capture/thumbnail translation. Acceptance: a real window opens a local and a remote PDF; `d`/`j`/`G`/`/`/`t` work; closing and reopening or restarting restores the position; the row carries title, tags, rank and comment.
-2. EPUB: zip entry serving with CSP, container/OPF/NCX parsing, spine iframes with height sizing and lazy load, internal and external links, `find.js`/`hint.js` iframe descent.
+1. PDF end to end: scheme host routing, document handler (local disk with Range, remote via URLRequest), identity interception and the `file://` session-hold filters, reader shell, vendored pdf.js (continuous scroll, lazy canvases, text layer, TOC, password prompt), chapter rows from the outline or flat page numbers and the bookmark control, main-entry pin normalisation, `/set_progress`, the reader keys, the status bar/scroll check narrowing, capture/thumbnail translation. Acceptance: a real window opens a local and a remote PDF; `d`/`j`/`G`/`/`/`t` work; closing and reopening or restarting restores the position; the row carries title, tags, rank and comment.
+2. EPUB: zip entry serving with CSP, container/OPF/NCX parsing, spine iframes with height sizing and lazy load, internal and external links, bookmark rows nested by the outline hierarchy, `find.js`/`hint.js` iframe descent.
 3. Polish: `reader { }` config group (font size, line width, theme, zoom, remote-asset switch), book markdown export and `m`, remote Range streaming, a `read --raw` escape hatch to Chromium's own PDF viewer for forms/JS, fixed-layout EPUB or explicit refusal.
