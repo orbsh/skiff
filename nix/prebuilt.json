@@ -1,7 +1,7 @@
 {
   "skiffd": {
-    "url": "http://box.d/nixos/skiffd-0.3.4-x86_64-linux",
-    "hash": "sha256-Ey+v29N4ftkMUxCsq3sXR/cyBA0V1q+5EZU3frqP1IY="
+    "url": "http://box.d/nixos/skiffd-0.3.5-x86_64-linux",
+    "hash": "sha256-bLfYpzeMXc7Mr39b/f0FsTns6dFEemq40vM8dGy0OnY="
   },
   "cef": {
     "url": "http://box.d/nixos/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2",
