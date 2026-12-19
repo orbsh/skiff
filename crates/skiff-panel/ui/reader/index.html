@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8"/>
+    <meta name="skiff-reader" content="1"/>
+    <meta name="color-scheme" content="light dark"/>
+    <title>reader</title>
+    <link rel="stylesheet" href="/reader.css"/>
+    <script>
+      (() => {
+        // The bridge only exists in a page with skiff's chrome (visible tabs, `--scripts`
+        // captures). A bare off-screen collector still renders the document; it just has no verbs.
+        if (typeof window.__skiff_on_answer !== 'function') {
+          window.__skiff_request = () => Promise.resolve({ ok: false, err: 'no channel' })
+          return
+        }
+        const pending = new Map()
+        window.__skiff_on_answer((id, payload) => {
+          const settle = pending.get(id)
+          if (!settle) return
+          pending.delete(id)
+          settle(payload)
+        })
+        window.__skiff_request = (request) =>
+          new Promise((resolve) => {
+            if (typeof window.__skiff_invoke !== 'function') {
+              resolve({ ok: false, err: 'skiff bridge missing' })
+              return
+            }
+            const id = window.__skiff_id()
+            const timer = setTimeout(() => {
+              if (pending.delete(id)) resolve({ ok: false, err: 'timeout' })
+            }, 4000)
+            pending.set(id, (payload) => {
+              clearTimeout(timer)
+              resolve(payload)
+            })
+            window.__skiff_invoke(id, request)
+          })
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="reader-root">
+      <div id="reader-status">loading…</div>
+    </div>
+    <script type="module" src="/reader.js"></script>
+  </body>
+</html>

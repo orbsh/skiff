@@ -468,6 +468,104 @@ fn set_progress_travels_in_page_reads() {
 }
 
 #[test]
+fn a_document_gets_one_pinned_root_and_view_rows_under_it() {
+    let daemon = Daemon::start();
+    let url = "file:///home/reader/paper.pdf";
+    let first = daemon.call(json!({"verb": "/page_open", "target_id": "w1", "url": url}));
+    assert_eq!(first["ok"], json!(true), "{first}");
+    let view1 = first["page_id"].as_u64().expect("view id");
+    let root = first["root_id"].as_u64().expect("root id");
+    assert_ne!(view1, root, "{first}");
+
+    // The root is pinned, has no browser target, and its title is the file name; the view hangs under it.
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["pinned"], json!(true), "{got_root}");
+    assert_eq!(got_root["page"]["url"], json!(url), "{got_root}");
+    assert_eq!(got_root["page"]["title"], json!("paper.pdf"), "{got_root}");
+    assert_eq!(got_root["page"]["target_id"], json!(""), "{got_root}");
+    assert_eq!(got_root["page"]["parent_id"], json!(0), "{got_root}");
+    let got_view = daemon.call(json!({"verb": "/page_get", "page_id": view1}));
+    assert_eq!(got_view["page"]["parent_id"], json!(root), "{got_view}");
+    assert_eq!(got_view["page"]["target_id"], json!("w1"), "{got_view}");
+    assert_eq!(got_view["page"]["pinned"], json!(false), "{got_view}");
+
+    // A second window (another browser target) opens a second view under the same root; the root
+    // stays one row (opening the root row itself does not bind it to a target either).
+    let second = daemon.call(json!({"verb": "/page_open", "target_id": "w2", "url": url}));
+    assert_eq!(second["root_id"], json!(root), "{second}");
+    let view2 = second["page_id"].as_u64().expect("view id");
+    assert_ne!(view1, view2, "{second}");
+    let got_view2 = daemon.call(json!({"verb": "/page_get", "page_id": view2}));
+    assert_eq!(got_view2["page"]["parent_id"], json!(root), "{got_view2}");
+    let via_root = daemon.call(json!({"verb": "/page_open", "target_id": "w3", "url": url, "page_id": root}));
+    let view3 = via_root["page_id"].as_u64().expect("view id");
+    assert_eq!(via_root["root_id"], json!(root), "{via_root}");
+    assert_ne!(view3, root, "{via_root}");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["target_id"], json!(""), "{got_root}");
+
+    // The reader's title lands on the root as well as the view.
+    let titled = daemon.call(json!({
+        "verb": "/page_title",
+        "page_id": view1,
+        "title": "Trace-based JIT",
+    }));
+    assert_eq!(titled["ok"], json!(true), "{titled}");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["title"], json!("Trace-based JIT"), "{got_root}");
+
+    // Bookmarks create only the marked path, nested under the root, and reuse existing ancestors.
+    let book = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view1,
+        "path": ["Chapter 1", "Section A"],
+        "locator": "pdf:3:0.5",
+    }));
+    assert_eq!(book["ok"], json!(true), "{book}");
+    assert_eq!(book["created"], json!(2), "{book}");
+    let section = book["page_id"].as_u64().expect("bookmark id");
+    let chapter = daemon.call(json!({"verb": "/page_get", "page_id": section}))["page"]["parent_id"]
+        .as_u64()
+        .expect("chapter id");
+    assert_ne!(chapter, root, "{book}");
+    let got_chapter = daemon.call(json!({"verb": "/page_get", "page_id": chapter}));
+    assert_eq!(got_chapter["page"]["title"], json!("Chapter 1"), "{got_chapter}");
+    assert_eq!(got_chapter["page"]["parent_id"], json!(root), "{got_chapter}");
+    let got_section = daemon.call(json!({"verb": "/page_get", "page_id": section}));
+    assert_eq!(got_section["page"]["title"], json!("Section A"), "{got_chapter}");
+    assert_eq!(got_section["page"]["parent_id"], json!(chapter), "{got_section}");
+    assert_eq!(got_section["page"]["url"], json!(format!("{url}#skiff=pdf:3:0.5")), "{got_section}");
+    assert_eq!(got_chapter["page"]["url"], json!(format!("{url}#skiff=pdf:3:0.5")), "{got_chapter}");
+
+    let again = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view2,
+        "path": ["Chapter 1", "Section A"],
+        "locator": "pdf:3:0.5",
+    }));
+    assert_eq!(again["created"], json!(0), "{again}");
+    assert_eq!(again["page_id"], json!(section), "{again}");
+    let deeper = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view2,
+        "path": ["Chapter 1", "Section B"],
+        "locator": "pdf:4:0.0",
+    }));
+    assert_eq!(deeper["created"], json!(1), "{deeper}");
+    assert_eq!(deeper["root_id"], json!(root), "{deeper}");
+
+    // A non-document page is still an ordinary row.
+    let plain = daemon.call(json!({"verb": "/page_open", "target_id": "w4", "url": "https://example.org/"}));
+    let plain_id = plain["page_id"].as_u64().expect("plain id");
+    let got_plain = daemon.call(json!({"verb": "/page_get", "page_id": plain_id}));
+    assert_eq!(got_plain["page"]["parent_id"], json!(0), "{got_plain}");
+
+    // A plain url opening while a document view row exists must not reuse/root-ify that row.
+    let bad = daemon.call(json!({"verb": "/bookmark", "page_id": plain_id, "path": ["x"]}));
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+}
+
+#[test]
 fn a_live_row_a_window_holds_is_focused_not_reopened() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

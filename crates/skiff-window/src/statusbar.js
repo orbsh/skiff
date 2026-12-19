@@ -332,6 +332,7 @@
           onComment: (anchor) => openCommentEditor(anchor),
           onCommentEnter: (anchor) => showCommentHover(anchor),
           onCommentLeave: () => leaveCommentHover(),
+          onBookmark: () => window.__skiff_reader && window.__skiff_reader("bookmark"),
         }, window.SkiffUI.Controls)
         tagUi = window.SkiffUI.mount(tagsEl, {
           state: stateForUi,
@@ -854,7 +855,7 @@
   }
 
   async function boot() {
-    if (location.protocol === 'skiff:') {
+    if (location.protocol === 'skiff:' && location.host === 'panel') {
       await loadConfig()
       const start = () => { mountConsole(); paintConsole() }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })

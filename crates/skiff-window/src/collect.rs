@@ -128,6 +128,11 @@ pub fn start() -> bool {
 /// hover thumbnail sees the cookies the reader already signed in with. Several captures may run at
 /// once, each with its own hidden browser and job id.
 pub fn embedded(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
+    let url = crate::reader::capture_url(url);
+    embedded_with_url(&url, out, scripts)
+}
+
+fn embedded_with_url(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
     EMBEDDED.store(true, Ordering::Relaxed);
     let (reply, answer) = std::sync::mpsc::channel();
     let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, reply);
@@ -230,6 +235,8 @@ fn begin(job_id: u64) {
 const WATCHDOG_MS: i64 = 15_000;
 /// How long to wait after `on_load_end` before reading the frame: fonts and lazy images land late.
 const SETTLE_MS: i64 = 600;
+/// Reader views render the first PDF page asynchronously after load-end.
+const SETTLE_READER_MS: i64 = 4_000;
 
 wrap_task! {
     struct Watchdog {
@@ -719,9 +726,15 @@ wrap_load_handler! {
             frame.execute_java_script(Some(&code), None, 0);
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
-            // thumbnail 600ms late.
+            // thumbnail 600ms late. A reader view (`skiff://reader/`) loads pdf.js and renders its
+            // first page asynchronously after load-end; give it time for that page to paint.
+            let wait = if crate::ipc::userfree_to_string(&frame.url()).starts_with("skiff://reader/") {
+                SETTLE_READER_MS
+            } else {
+                SETTLE_MS
+            };
             let mut settle = Settle::new(self.job);
-            post_delayed_task(ThreadId::UI, Some(&mut settle), SETTLE_MS);
+            post_delayed_task(ThreadId::UI, Some(&mut settle), wait);
         }
 
         fn on_load_error(

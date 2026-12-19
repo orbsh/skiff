@@ -1,0 +1,112 @@
+/* The reader's own page styles. The chrome (status bar, rail, scrollbar, find bar) is injected by
+   the browser process like on any page; this file only lays out the document. */
+:root {
+  --reader-bg: #3a3a3a;
+  --reader-page: #ffffff;
+  --reader-gap: 10px;
+  --reader-side: 24px;
+}
+html[data-theme="dark"] {
+  --reader-bg: #1b1d21;
+  --reader-page: #26292e;
+  --reader-side: 24px;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--reader-bg);
+  min-height: 100%;
+}
+#reader-root {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 16px var(--reader-side) 80px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--reader-gap);
+  min-height: 100vh;
+}
+#reader-status {
+  position: fixed;
+  left: 50%;
+  top: 24px;
+  transform: translateX(-50%);
+  color: rgba(255, 255, 255, 0.85);
+  font: 14px/1.5 sans-serif;
+  background: rgba(0, 0, 0, 0.45);
+  padding: 6px 12px;
+  border-radius: 4px;
+  z-index: 10;
+}
+#reader-status.error {
+  background: rgba(120, 20, 20, 0.85);
+}
+.pdf-page {
+  position: relative;
+  flex: 0 0 auto;
+  background: var(--reader-page);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+}
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.pdf-page .textLayer {
+  --csstools-color-scheme--light: initial;
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
+  --min-font-size: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-page .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.pdf-page .textLayer > :not(.markedContent),
+.pdf-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-page .textLayer .markedContent {
+  display: contents;
+}
+.pdf-page .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.pdf-page .textLayer ::selection {
+  background: rgba(0, 0, 255, 0.25);
+}
+.pdf-page .textLayer .highlight {
+  margin: -1px;
+  padding: 1px;
+  background-color: rgb(180 0 170 / 0.25);
+  border-radius: 4px;
+}

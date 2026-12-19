@@ -621,6 +621,107 @@ impl SkiffStore {
         Ok(k.id)
     }
 
+    /// The document root row at `base_url`: the one non-deleted row with an empty target id and
+    /// no parent (a document's main entry; ADR-0012). Chapter/bookmark rows also have empty
+    /// targets but carry a parent, and view rows carry a browser target.
+    pub fn doc_root_by_url(&self, base_url: &str) -> StoreResult<Option<(PageKey, Page)>> {
+        for k in all_keys(&self.pages)? {
+            if let Some(p) = self.pages.get_row(&k)?
+                && p.deleted_at == 0
+                && p.target_id.is_empty()
+                && p.parent_id == 0
+                && p.url == base_url
+            {
+                return Ok(Some((k, p)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Create a document's root row (pinned by the caller). It has no browser target: it is the
+    /// index entry the book hangs under, not a tab.
+    pub fn insert_doc_root(
+        &mut self,
+        instance_id: u32,
+        url: &str,
+        title: &str,
+        ts: u64,
+    ) -> StoreResult<PageKey> {
+        let position = self
+            .pages_of_instance(instance_id, true)?
+            .into_iter()
+            .map(|(_, p)| p.position)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0);
+        let k = PageKey {
+            id: self.next_id(state::PAGE_ID)?,
+        };
+        self.pages.put(
+            &k,
+            &Page {
+                instance_id,
+                target_id: String::new(),
+                url: url.to_string(),
+                title: title.to_string(),
+                position,
+                opened_at: ts,
+                closed_at: 0,
+                deleted_at: 0,
+                parent_id: 0,
+            },
+        )?;
+        self.touch_page(k.id);
+        Ok(k)
+    }
+
+    /// Create a child row under a document (a chapter/bookmark entry): no browser target, live
+    /// (not closed) so the index paints it as a normal row rather than a deleted one.
+    pub fn insert_doc_child(
+        &mut self,
+        instance_id: u32,
+        parent_id: u64,
+        url: &str,
+        title: &str,
+        ts: u64,
+    ) -> StoreResult<PageKey> {
+        let k = PageKey {
+            id: self.next_id(state::PAGE_ID)?,
+        };
+        self.pages.put(
+            &k,
+            &Page {
+                instance_id,
+                target_id: String::new(),
+                url: url.to_string(),
+                title: title.to_string(),
+                position: 0,
+                opened_at: ts,
+                closed_at: 0,
+                deleted_at: 0,
+                parent_id,
+            },
+        )?;
+        self.touch_page(k.id);
+        Ok(k)
+    }
+
+    /// Move a page row under a parent (or back to 0). Used when a normal row becomes a document
+    /// view (attach to its book root) or navigates away from a document (detach).
+    pub fn set_parent(&mut self, page: u64, parent_id: u64) -> StoreResult<bool> {
+        let k = PageKey { id: page };
+        let Some(mut row) = self.pages.get_row(&k)? else {
+            return Ok(false);
+        };
+        if row.parent_id == parent_id {
+            return Ok(false);
+        }
+        row.parent_id = parent_id;
+        self.pages.put(&k, &row)?;
+        self.touch_page(page);
+        Ok(true)
+    }
+
     /// The title a capture learned, on a row that has no target to refresh it.
     pub fn set_page_title(&mut self, page: u64, title: &str) -> StoreResult<()> {
         let k = PageKey { id: page };

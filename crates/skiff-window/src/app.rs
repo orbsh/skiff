@@ -565,7 +565,8 @@ impl Strip {
         page_id: u64,
         opener_id: &str,
     ) -> Option<usize> {
-        let (view, id) = make_view(&self.window, self.instance.clone(), url)?;
+        let view_url = crate::reader::capture_url(url);
+        let (view, id) = make_view(&self.window, self.instance.clone(), &view_url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
             window.add_child_view(Some(&mut child));
@@ -1166,6 +1167,7 @@ wrap_keyboard_handler! {
                     true
                 }
                 Action::Help => help(browser),
+                Action::Reader(op) => reader(browser, op),
             };
             i32::from(hit)
         }
@@ -1200,6 +1202,8 @@ pub enum Action {
     Yank,
     /// `?`: the keymap help overlay.
     Help,
+    /// Reader-page operations: runs `window.__skiff_reader(op)`; a no-op on ordinary pages.
+    Reader(&'static str),
 }
 
 /// A scroll move, named the way the page understands it.
@@ -1316,6 +1320,13 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'Z', false) => Action::CloseUnread,
         // `?` is Shift+/ on a US layout; `event.character` carries the shifted glyph already.
         (b'?', false) => Action::Help,
+        // Reader operations (a no-op on pages without `__skiff_reader`).
+        (b't', false) => Action::Reader("toc"),
+        (b']', false) => Action::Reader("next"),
+        (b'[', false) => Action::Reader("prev"),
+        (b'=', false) => Action::Reader("zoomin"),
+        (b'-', false) => Action::Reader("zoomout"),
+        (b'_', false) => Action::Reader("zoomreset"),
         _ => return None,
     })
 }
@@ -1422,6 +1433,12 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "yank" => Action::Yank,
         "close" => Action::Close,
         "closeUnread" => Action::CloseUnread,
+        "readerToc" => Action::Reader("toc"),
+        "readerNext" => Action::Reader("next"),
+        "readerPrev" => Action::Reader("prev"),
+        "readerZoomIn" => Action::Reader("zoomin"),
+        "readerZoomOut" => Action::Reader("zoomout"),
+        "readerZoomReset" => Action::Reader("zoomreset"),
         _ => return None,
     })
 }
@@ -1525,6 +1542,21 @@ pub mod session {
     /// `m`: the page as markdown. `markdown.js` walks the DOM and the daemon writes the file — the page
     /// half is here, and it is not a key session: nothing about the page's keys changes while it runs.
     pub const EXPORT_MD: &str = "window.__skiff_export && window.__skiff_export()";
+}
+
+/// A reader-page operation (`t`, `[`, `]`, `=`, `-`, `_`): the page owns the action and exposes it
+/// through `window.__skiff_reader(op)`; ordinary pages have no such hook and the key is a no-op there.
+fn reader(browser: Option<&mut Browser>, op: &'static str) -> bool {
+    let Some(browser) = browser else { return false };
+    let Some(frame) = browser.main_frame() else {
+        return false;
+    };
+    if op == "toc" {
+        begin_session(browser.identifier());
+    }
+    let code = format!("window.__skiff_reader && window.__skiff_reader({:?})", op);
+    frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
+    true
 }
 
 /// `i`: the caret in the page's first field. Installed with `editable.js`, which owns the judgement of
@@ -1994,7 +2026,8 @@ pub fn open_in(
             return json!({ "ok": made, "tab": true }).to_string();
         }
         if let Some(frame) = browser.and_then(|b| b.main_frame()) {
-            let target = CefString::from(url);
+            let target = crate::reader::capture_url(url);
+            let target = CefString::from(target.as_str());
             frame.load_url(Some(&target));
             return json!({ "ok": true, "navigated": true }).to_string();
         }
@@ -2646,10 +2679,14 @@ wrap_load_handler! {
             let browser_id = browser.identifier();
             set_session_open(browser_id, false);
             set_editable_flag(browser_id, false);
-            let url = crate::ipc::userfree_to_string(&frame.url());
+            let frame_url = crate::ipc::userfree_to_string(&frame.url());
+            // A reader view is a document: its row and session hold name the document address, never
+            // the internal `skiff://reader/?doc=…` url (ADR-0012).
+            let doc_url = crate::reader::document_url_of_reader(&frame_url);
+            let url = doc_url.clone().unwrap_or_else(|| frame_url.clone());
             // A real navigation means the pane is no longer showing an error page; keep no stale
             // retry target. The error document is itself loaded as a `data:` page and must not clear it.
-            if !url.starts_with("data:text/html") {
+            if !frame_url.starts_with("data:text/html") {
                 clear_failed_url(&browser);
             }
             // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
@@ -2657,7 +2694,9 @@ wrap_load_handler! {
             // `data:text/html` error document is the same kind of transient: reporting it as
             // `/page_open` minted a fake "ERR_…" page row and moved the pane's page_id onto it, so a
             // later `f` had no failed URL to retry and only reloaded the error document itself.
-            if url.starts_with("skiff://") || url.starts_with("data:text/html") {
+            if (frame_url.starts_with("skiff://") && doc_url.is_none())
+                || frame_url.starts_with("data:text/html")
+            {
                 return;
             }
             // A load this process was told to make for a row (`/reopen`, restore, or a navigation of a
@@ -3181,6 +3220,13 @@ wrap_request_handler! {
                     strip.open_with_opener(&url, true, 0, &opener);
                     return 1;
                 }
+            }
+            // A document navigation goes to the reader view while the page row keeps the document
+            // address (the load-start handler reports it).
+            if crate::reader::is_document_url(&url) {
+                let view = crate::reader::capture_url(&url);
+                request.set_url(Some(&CefString::from(view.as_str())));
+                return 0;
             }
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return 0;

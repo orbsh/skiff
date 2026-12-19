@@ -68,6 +68,17 @@ wrap_scheme_handler_factory! {
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let url = request.map(|r| crate::ipc::userfree_to_string(&r.url())).unwrap_or_default();
+            // One `skiff` scheme, two hosts: `panel` is the console, `reader` is the document reader
+            // (ADR-0012). Same-origin per host, so the reader's shell and document bytes share an
+            // origin while the console keeps its own storage and styles.
+            let host = url
+                .trim_start_matches("skiff://")
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("");
+            if host == crate::reader::HOST {
+                return Some(crate::reader::create(&url));
+            }
             let path = asset_path(&url);
             let Some(file) = Assets::get(&path) else {
                 return Some(missing(&path));

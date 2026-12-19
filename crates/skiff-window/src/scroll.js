@@ -34,7 +34,7 @@
   // What scrolls: the document, or on the console the index's `main.tree` (the document itself is
   // fixed to the viewport there, so the ordinary scroll keys had nothing to move).
   const scroller = () => {
-    const tree = location.protocol === 'skiff:' ? document.querySelector('main.tree') : null
+    const tree = location.protocol === 'skiff:' && location.host === 'panel' ? document.querySelector('main.tree') : null
     if (tree && tree.scrollHeight > tree.clientHeight + 1) return tree
     return document.scrollingElement || document.documentElement
   }

@@ -528,7 +528,7 @@
    * (`tab` = this window's new tab, `sidecar` = a new sidecar window). */
   function go(url, mode) {
     // The console is not a page that navigates (ADR-0006): an in-place open there lands beside it.
-    if ((mode === 'here' || !mode) && location.protocol === 'skiff:') mode = 'tab'
+    if ((mode === 'here' || !mode) && location.protocol === 'skiff:' && location.host === 'panel') mode = 'tab'
     if (mode === 'tab') return tell('/tab_open', { url })
     if (mode === 'sidecar' || mode === 'window') return tell('/window_open', { url })
     location.assign(url)
@@ -609,7 +609,8 @@
       console: { destination: 'here', prefill: 'console ' },
       pages: { destination: 'here', prefill: 'pages ' },
     }
-    const invocation = invocations[mode] || invocations.command
+    const invocation = invocations[mode] ||
+      (typeof mode === 'string' && mode ? { destination: 'here', prefill: mode + ' ' } : invocations.command)
     const frost =
       skin.blur > 0
         ? `-webkit-backdrop-filter:blur(${skin.blur}px);backdrop-filter:blur(${skin.blur}px);`

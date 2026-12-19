@@ -71,6 +71,31 @@
     return scope;
   };
 
+  // The reader page's bookmark control: directly after the pin, only on a `skiff://reader/` page.
+  // The reader owns the chapter calculation and the daemon write; the bar only asks it.
+  const BookmarkBtn = (props) => {
+    const btn = el("button", { class: "rd bookmark", "data-hint": "书签当前章节", "aria-label": "书签当前章节" });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("viewBox", "0 0 13 13");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.1");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", "M3.5 2.2h6v8.6L6.5 8.4 3.5 10.8z");
+    svg.appendChild(p);
+    btn.appendChild(svg);
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (props.onBookmark) props.onBookmark();
+    });
+    return btn;
+  };
+
   const CommentBtn = (props) => {
     const btn = el("button", { class: "rd comment", "data-hint": "评论页面", "aria-label": "评论页面" }, commentGlyph(false));
     btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); if (props.onOpen) props.onOpen(btn); });
@@ -91,6 +116,11 @@
     root.append(
       Mark({ read: () => s().read, onToggle: () => props.onToggleRead() }),
       Pin({ pinned: () => s().pinned, onToggle: () => props.onTogglePin() }),
+    );
+    if (location.host === 'reader') {
+      root.append(BookmarkBtn({ onBookmark: () => props.onBookmark && props.onBookmark() }));
+    }
+    root.append(
       RankFuse({
         kind: "imp", label: "importance", axisClass: "imp",
         tint: "oklch(0.78 0.14 75)", place: "up", hint: true,

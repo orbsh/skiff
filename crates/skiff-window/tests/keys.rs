@@ -69,10 +69,15 @@ fn s_and_o_pick_a_destination_by_modifier() {
         shortcut(b'S', true),
         Some(Action::Session(session::HINT_TAB_BG))
     );
-    // `t` opened a sidecar without naming where it would land; sidecars are reached through
-    // `<digit>s` so the target window is explicit, and `t` is free.
-    assert_eq!(shortcut(b't', false), None);
+    // `t` is the reader's table of contents now (the sidecar entry is `<digit>s`).
+    assert_eq!(shortcut(b't', false), Some(Action::Reader("toc")));
     assert_eq!(shortcut(b't', true), None);
+    // Reader keys: chapter walk and zoom.
+    assert_eq!(shortcut(b'[', false), Some(Action::Reader("prev")));
+    assert_eq!(shortcut(b']', false), Some(Action::Reader("next")));
+    assert_eq!(shortcut(b'=', false), Some(Action::Reader("zoomin")));
+    assert_eq!(shortcut(b'-', false), Some(Action::Reader("zoomout")));
+    assert_eq!(shortcut(b'_', false), Some(Action::Reader("zoomreset")));
     // Alt+s / Alt+Shift+o / Alt+Shift+w were the swarm destinations; swarm is gone, so they are free.
     assert_eq!(shortcut(b's', true), None);
     assert_eq!(shortcut(b'O', true), None);
@@ -269,9 +274,10 @@ fn a_session_beside_the_console_lands_in_a_tab_and_a_sidecar_stays_one() {
 }
 
 #[test]
-fn t_is_free_after_the_sidecar_hint_was_retired() {
-    // `t` used to open a sidecar with no number; sidecar targets are `<digit>s` only.
-    assert_eq!(shortcut(b't', false), None);
+fn t_is_the_readers_contents_after_the_sidecar_hint_was_retired() {
+    // `t` used to open a sidecar with no number; sidecar targets are `<digit>s` only. Now `t` opens
+    // the reader's table of contents (a no-op on ordinary pages).
+    assert_eq!(shortcut(b't', false), Some(Action::Reader("toc")));
     assert_eq!(shortcut(b't', true), None);
 }
 

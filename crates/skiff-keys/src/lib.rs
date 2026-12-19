@@ -50,6 +50,12 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "yank", group: "Page", label: "copy url / title", help: "yy copies the url, yt copies the title", keys: &["y"] },
     Binding { action: "close", group: "Page", label: "close page", help: "close the current tab (marks read)", keys: &["z"] },
     Binding { action: "closeUnread", group: "Page", label: "close page, mark unread, back to index", help: "close the current tab, mark it unread, and return to the index", keys: &["Z"] },
+    Binding { action: "readerToc", group: "Reader", label: "contents", help: "open the table of contents as an omnibar command", keys: &["t"] },
+    Binding { action: "readerNext", group: "Reader", label: "next chapter", help: "jump to the next chapter (next page for a document without chapters)", keys: &["]"] },
+    Binding { action: "readerPrev", group: "Reader", label: "previous chapter", help: "jump to the previous chapter (previous page without chapters)", keys: &["["] },
+    Binding { action: "readerZoomIn", group: "Reader", label: "zoom in", help: "zoom the document in", keys: &["="] },
+    Binding { action: "readerZoomOut", group: "Reader", label: "zoom out", help: "zoom the document out", keys: &["-"] },
+    Binding { action: "readerZoomReset", group: "Reader", label: "fit width", help: "reset zoom to fit the page width", keys: &["_"] },
 ];
 
 /// Parse a key spec (`"a"`, `"S"`, `"?"`, `"Alt+s"`, `"Space"`, `"Alt+Shift+s"`) into the byte and

@@ -1,6 +1,6 @@
 # ADR-0012 — Reading PDF and EPUB in skiff
 
-Date: 2026-12-19  Status: **Accepted** — design only.
+Date: 2026-12-19  Status: **Accepted** — Phase 1 (PDF reader) implemented; EPUB is phase 2.
 
 ## Context
 
@@ -20,7 +20,7 @@ The reader view is `skiff://reader/?doc=<id>`, where `id` is a browser-process h
 
 Local paths (`~/…`, `/…`, relative) typed in the omnibar or `read <path|url>` (an omnibar command) name a local file; the browser process resolves the path to `file://` before the document check. The session hold currently filters to `http*` in three places (`verbs.rs::held_page`, `verbs.rs::session`, `app.rs::hold_page`); they must also accept `file://` or a local book cannot come back after a restart.
 
-The book's main entry row is the single root for that document: opening the same document from any entry path resolves to this one row (a closed root is revived under its own id with no opener) and never creates a second root; the row cannot be deleted while pinned. The root does not forbid a second view: the same document can be opened in another window (sidecar) for side-by-side reading, each window holding its own view, and the index shows the per-window views as copies under the root — two windows open on different pages show two rows in the subtree while the root stays one. The pin filter still tests every row's own pin flag explicitly, so a pinned book does not pull its unpinned chapter or view rows into the pinned view.
+The book's main entry row is the single root for that document: opening the same document from any entry path resolves to this one row (a closed root is revived under its own id with no opener) and never creates a second root; the row cannot be deleted while pinned. The root is a pinned row with no browser target (a container, not a tab); each open pane lands a view row under it carrying the browser target, so the root does not forbid a second view: the same document can be opened in another window (sidecar) for side-by-side reading, each window holding its own view, and the index shows the per-window views as copies under the root — two windows open on different pages show two rows in the subtree while the root stays one. The pin filter still tests every row's own pin flag explicitly, so a pinned book does not pull its unpinned chapter or view rows into the pinned view.
 
 ### Chapters and bookmarks as rows
 
@@ -50,7 +50,7 @@ One continuous scrolling document per book, not pagination. That is the model `s
 
 ### Reading position
 
-`PageStateBlob` grows a v5 layout carrying `progress` (a compact locator: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`) and a percentage, and a new write verb `/set_progress {page_id, locator}` stores it (the reader page writes it debounced). `/page_get` and delta rows carry it, so reopening a book or restoring a session scrolls back to where reading stopped; an EPUB restore lays out the earlier chapters synchronously to get their heights before scrolling. Older binaries read a v5 blob as no state, which the prototype policy accepts.
+`PageStateBlob` grows a v5 layout carrying `progress` (a compact locator: `pdf:<page>:<fraction>` or `epub:<spine>:<fraction>`) and a percentage, and a new write verb `/set_progress {page_id, locator}` stores it (the reader page writes it debounced). For a document the book's root row holds the shared reading position; its view rows read it from there on open, so reopening a book or restoring a session scrolls back to where reading stopped. `/page_get` and delta rows carry it; an EPUB restore lays out the earlier chapters synchronously to get their heights before scrolling. Older binaries read a v5 blob as no state, which the prototype policy accepts.
 
 ### Index row icons
 

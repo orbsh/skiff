@@ -226,6 +226,7 @@ impl Verbs {
             "/set_rank" => self.set_rank(req),
             "/set_comment" => self.set_comment(req),
             "/set_progress" => self.set_progress(req),
+            "/bookmark" => self.bookmark(req),
             "/page_get" => self.page_get(req),
             "/pinned_page" => self.pinned_page(req),
             "/mark_done" => self.mark_done(req),
@@ -673,6 +674,32 @@ fn held_window_json(window: &HeldWindow) -> Value {
 /// be a second row for the same address, while a `skiff://` tab would be chrome restored as content.
 fn is_restorable_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")
+}
+
+/// The document url without its fragment (the address a root row and its views share).
+fn doc_base_url(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Whether `url` names a document skiff reads (`.pdf` / `.epub`, query and fragment ignored).
+fn is_document_url(url: &str) -> bool {
+    let base = doc_base_url(url);
+    let path = base.split('?').next().unwrap_or(base);
+    let lower = path.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://"))
+        && (lower.ends_with(".pdf") || lower.ends_with(".epub"))
+}
+
+/// The best title a document url offers before the reader reports one: its file name.
+fn doc_title(url: &str) -> String {
+    let base = doc_base_url(url);
+    let path = base.split('?').next().unwrap_or(base);
+    let last = path.rsplit('/').next().unwrap_or(path);
+    if last.is_empty() {
+        base.to_string()
+    } else {
+        last.to_string()
+    }
 }
 
 fn held_page(value: &Value) -> Option<HeldPage> {
@@ -1452,6 +1479,96 @@ impl Verbs {
             "page_id": page_id,
             "progress": saved.progress,
             "percent": saved.percent,
+        }))
+    }
+
+    /// Mark a chapter of the current document: create its row path under the document root
+    /// (`a/b/c` → nested child rows) parented by the view row's root. Only the path the reader
+    /// marked is created; other chapters of the outline are never written (ADR-0012).
+    fn bookmark(&mut self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let view = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0)
+            .ok_or(format!("page {page_id} not found"))?;
+        let root_id = view.parent_id;
+        if root_id == 0 {
+            return Err("page is not a document view".into());
+        }
+        let root = self
+            .store
+            .pages
+            .get_row(&PageKey { id: root_id })
+            .map_err(err)?
+            .filter(|p| p.deleted_at == 0 && p.target_id.is_empty())
+            .ok_or("no document root under this page")?;
+        let locator = req.get("locator").and_then(Value::as_str).unwrap_or("");
+        if locator.len() > 256 {
+            return Err("locator too long (256 bytes max)".into());
+        }
+        let mut path: Vec<String> = req
+            .get("path")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if path.is_empty() {
+            let title = req
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("path or title required")?;
+            path.push(title.to_string());
+        }
+        if path.len() > 32 {
+            path.truncate(32);
+        }
+        let base = doc_base_url(&root.url).to_string();
+        let url = if locator.is_empty() {
+            base
+        } else {
+            format!("{base}#skiff={locator}")
+        };
+        let ts = now_ms();
+        let mut parent = root_id;
+        let mut created = 0u64;
+        for segment in &path {
+            let existing = self
+                .store
+                .page_children(parent)
+                .map_err(err)?
+                .into_iter()
+                .find(|(_, p)| p.target_id.is_empty() && p.parent_id == parent && p.title == *segment);
+            parent = match existing {
+                Some((k, _)) => k.id,
+                None => {
+                    let k = self
+                        .store
+                        .insert_doc_child(root.instance_id, parent, &url, segment, ts)
+                        .map_err(err)?;
+                    created += 1;
+                    k.id
+                }
+            };
+        }
+        Ok(json!({
+            "page_id": parent,
+            "root_id": root_id,
+            "created": created,
+            "path": path,
         }))
     }
 
@@ -2319,33 +2436,127 @@ impl Verbs {
         if url.is_empty() || url == "about:blank" {
             return Ok(json!({ "skipped": "no url yet" }));
         }
+        let base = doc_base_url(&url).to_string();
+        let doc = is_document_url(&base);
+        let mut prefer = req.get("page_id").and_then(Value::as_u64);
+        let opener_id = req
+            .get("opener_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let incoming_title = req
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        if doc {
+            // The document root is one row per document (ADR-0012): pinned, no browser target, and
+            // never a live view. Every open lands a view row under it (one per pane); opening the
+            // same document in a sidecar lands a second view row, while the root stays single.
+            let root = match self.store.doc_root_by_url(&base).map_err(err)? {
+                Some((k, p)) => (k, p),
+                None => {
+                    let title = if incoming_title.trim().is_empty() {
+                        doc_title(&base)
+                    } else {
+                        incoming_title.clone()
+                    };
+                    let k = self
+                        .store
+                        .insert_doc_root(inst, &base, &title, now_ms())
+                        .map_err(err)?;
+                    self.store.set_pinned(k.id, true, now_ms()).map_err(err)?;
+                    let p = self
+                        .store
+                        .pages
+                        .get_row(&k)
+                        .map_err(err)?
+                        .ok_or("document root vanished")?;
+                    (k, p)
+                }
+            };
+            let root_id = root.0.id;
+            // `prefer` only names a view row of this root; a click on the root row or a chapter row
+            // reopens the book as a new view rather than binding that row to a browser target.
+            if let Some(pid) = prefer {
+                let is_view = self
+                    .store
+                    .pages
+                    .get_row(&PageKey { id: pid })
+                    .map_err(err)?
+                    .is_some_and(|p| {
+                        p.deleted_at == 0 && !p.target_id.is_empty() && p.parent_id == root_id
+                    });
+                if !is_view {
+                    prefer = None;
+                }
+            }
+            let title = if incoming_title.trim().is_empty() {
+                root.1.title.clone()
+            } else {
+                incoming_title
+            };
+            let info = TargetInfo {
+                target_id,
+                url: base,
+                title,
+                opener_id: String::new(),
+            };
+            let (k, mode) = self
+                .store
+                .upsert_target(inst, &info, now_ms(), true, prefer)
+                .map_err(err)?;
+            if k.id != root_id {
+                let attached = self
+                    .store
+                    .pages
+                    .get_row(&k)
+                    .map_err(err)?
+                    .is_some_and(|p| p.parent_id == root_id);
+                if !attached {
+                    self.store.set_parent(k.id, root_id).map_err(err)?;
+                }
+            }
+            return Ok(json!({
+                "page_id": k.id,
+                "root_id": root_id,
+                "mode": format!("{mode:?}"),
+            }));
+        }
+
         // The page a window was *told* to open (`/reopen`): the arriving target belongs to that row, so
         // it revives rather than becoming a second row for the same url. `prefer` outranks a url match
         // inside the store, which is what makes the click's row the one that lights up.
-        let prefer = req.get("page_id").and_then(Value::as_u64);
         let info = TargetInfo {
             target_id,
             url,
-            title: req
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            opener_id: req
-                .get("opener_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            title: incoming_title,
+            opener_id: opener_id.clone(),
         };
         let (k, mode) = self
             .store
             .upsert_target(inst, &info, now_ms(), true, prefer)
             .map_err(err)?;
+        // A row that used to be a document view and has navigated to a normal page leaves the book
+        // subtree (the root stays; this tab is no longer showing the book).
+        if let Some(row) = self.store.pages.get_row(&k).map_err(err)?
+            && row.parent_id != 0
+            && let Some(parent) = self
+                .store
+                .pages
+                .get_row(&PageKey { id: row.parent_id })
+                .map_err(err)?
+            && parent.target_id.is_empty()
+            && is_document_url(&parent.url)
+        {
+            self.store.set_parent(k.id, 0).map_err(err)?;
+        }
         // Child page: the page whose tab opened this one is its parent (the page-index tree's
         // `parent_id`). Set only once, so a row's existing parent never moves. Mudra got this from
         // CDP's openerId; the browser process passes the opener target explicitly.
-        if !info.opener_id.is_empty() {
-            if let Some((parent, _)) = self.store.page_by_target(&info.opener_id).map_err(err)? {
+        if !opener_id.is_empty() {
+            if let Some((parent, _)) = self.store.page_by_target(&opener_id).map_err(err)? {
                 self.store.set_parent_once(&k, &parent).map_err(err)?;
             }
         }
@@ -2370,7 +2581,7 @@ impl Verbs {
         if title.is_empty() {
             return Ok(json!({ "page_id": page_id, "skipped": "empty title" }));
         }
-        let Some(_) = self
+        let Some(row) = self
             .store
             .pages
             .get_row(&PageKey { id: page_id })
@@ -2379,6 +2590,21 @@ impl Verbs {
             return Ok(json!({ "skipped": "no row", "page_id": page_id }));
         };
         self.store.set_page_title(page_id, title).map_err(err)?;
+        // A view row moving to the document's own title moves its root too: the root is the one
+        // index entry a book has, and the reader's title is the book title.
+        if row.parent_id != 0
+            && let Some(parent) = self
+                .store
+                .pages
+                .get_row(&PageKey { id: row.parent_id })
+                .map_err(err)?
+            && parent.target_id.is_empty()
+            && is_document_url(&parent.url)
+        {
+            self.store
+                .set_page_title(row.parent_id, title)
+                .map_err(err)?;
+        }
         Ok(json!({ "page_id": page_id }))
     }
 

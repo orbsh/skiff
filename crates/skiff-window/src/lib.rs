@@ -274,6 +274,7 @@ mod collect;
 pub mod host;
 mod ipc;
 mod panel;
+mod reader;
 
 /// Render one page off-screen and write a thumbnail. Prints a JSON line: title, dominant colour, path.
 ///
@@ -303,7 +304,23 @@ pub fn batch(
 }
 
 pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result<String, String> {
-    collect::run(cache_dir, url, out, scripts)
+    let url = reader::capture_url(url);
+    collect::run(cache_dir, &url, out, scripts)
+}
+
+/// Whether `url` is a document skiff has a reader for (`.pdf` / `.epub`).
+pub fn is_document_url(url: &str) -> bool {
+    reader::is_document_url(url)
+}
+
+/// The url a tab should load for `url`: `skiff://reader/?doc=<id>` for a document, else `url`.
+pub fn document_view_url(url: &str) -> String {
+    reader::open_url(url)
+}
+
+/// The document url a `skiff://reader/?doc=<id>` view names, when it is a reader view.
+pub fn document_url_of_view(url: &str) -> Option<String> {
+    reader::document_url_of_reader(url)
 }
 
 /// When this process started, for [`trace`].
