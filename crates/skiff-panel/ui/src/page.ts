@@ -213,7 +213,7 @@ export function mount(scope: Scope): View {
   sortGroup.appendChild(dirBtn);
   const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
   rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
-  const hdrRow = el("div", { class: "hdr-row filters" }, pageFilterCtl, typeSelect, filts, rankCtl);
+  const hdrRow = el("div", { class: "hdr-row filters" }, typeSelect, pageFilterCtl, filts, rankCtl);
   const header = el("header", { class: "hdr" }, hdrRow);
   const rememberScroll = () => {
     const top = tree.scrollTop;
