@@ -1810,6 +1810,8 @@ fn devtools(browser: Option<&mut Browser>) -> bool {
 
 /// The page's `/` find bar.
 const FIND_CALL: &str = "window.__skiff_find && window.__skiff_find()";
+/// On the index, `/` is the store search (the old header search box), not in-page text find.
+const CONSOLE_SEARCH_CALL: &str = "window.__skiff_console_search ? window.__skiff_console_search() : (window.__skiff_find && window.__skiff_find())";
 
 fn find(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else {
@@ -1818,7 +1820,9 @@ fn find(browser: Option<&mut Browser>) -> bool {
     let Some(frame) = browser.main_frame() else {
         return false;
     };
-    frame.execute_java_script(Some(&CefString::from(FIND_CALL)), None, 0);
+    let console = strip_of(browser).is_some_and(|strip| strip.on_console());
+    let code = if console { CONSOLE_SEARCH_CALL } else { FIND_CALL };
+    frame.execute_java_script(Some(&CefString::from(code)), None, 0);
     true
 }
 

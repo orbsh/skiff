@@ -88,23 +88,46 @@ export function mount(scope) {
         }
         catch { /* cache */ }
     };
-    // ---- header ----
+    // ---- header / index search ----
+    // The search box is not permanently in the header: `/` on the index opens this compact overlay
+    // (the console search, not the page find bar) and keeps the old box's logic — typing filters the
+    // loaded rows, Enter recalls on the store (`/ctx_pages { q }`), Escape clears both.
+    const searchBar = el("div", { class: "index-search", hidden: true });
     const qInput = el("input", {
         class: "q", type: "text", placeholder: "filter — Enter searches the store",
         onInput: (e) => { qtext = e.target.value; renderTree(); },
         onKeydown: (e) => {
             if (e.key === "Enter") {
+                e.preventDefault();
                 qrun = qInput.value;
                 void loadPages();
             }
             else if (e.key === "Escape") {
-                qtext = "";
-                qrun = "";
-                qInput.value = "";
-                void loadPages();
+                e.preventDefault();
+                e.stopPropagation();
+                cancelSearch();
             }
         },
     });
+    const searchClose = el("button", {
+        class: "b", type: "button", title: "close search (Esc)", "aria-label": "close search",
+        onClick: () => cancelSearch(),
+    }, "×");
+    searchBar.append(qInput, searchClose);
+    const openSearch = () => {
+        searchBar.hidden = false;
+        qInput.focus();
+        qInput.select();
+        return true;
+    };
+    function cancelSearch() {
+        qtext = "";
+        qrun = "";
+        qInput.value = "";
+        searchBar.hidden = true;
+        qInput.blur();
+        void loadPages();
+    }
     const filterIcon = (kind) => {
         if (kind === "all") {
             // The logical every symbol (∀), drawn as strokes: no font glyph, no glyph fallback.
@@ -190,7 +213,7 @@ export function mount(scope) {
     sortGroup.appendChild(dirBtn);
     const countEl = el("span", { class: "count", title: "live pages the daemon listed" });
     rankCtl.append(thrImpW, thrUrgW, rowpadBtn, sortGroup, countEl);
-    const hdrRow = el("div", { class: "hdr-row filters" }, qInput, pageFilterCtl, typeSelect, filts, rankCtl);
+    const hdrRow = el("div", { class: "hdr-row filters" }, pageFilterCtl, typeSelect, filts, rankCtl);
     const header = el("header", { class: "hdr" }, hdrRow);
     const rememberScroll = () => {
         const top = tree.scrollTop;
@@ -223,7 +246,7 @@ export function mount(scope) {
     for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) {
         tree.addEventListener(ev, () => { userScrollAt = Date.now(); }, { passive: true });
     }
-    const col = el("div", { class: "col" }, header, tree);
+    const col = el("div", { class: "col" }, header, tree, searchBar);
     col.style.setProperty("--indent", `${indent}em`);
     col.style.setProperty("--rowpad", `${rowPad}px`);
     tree.style.setProperty("--rowpad", `${rowPad}px`);
@@ -1035,6 +1058,12 @@ export function mount(scope) {
     void loadPages();
     void loadWindows();
     updateHeader();
+    window.__skiff_console_search = openSearch;
+    disposals.push(() => {
+        if (window.__skiff_console_search === openSearch) {
+            delete window.__skiff_console_search;
+        }
+    });
     return {
         el: col,
         full: true,

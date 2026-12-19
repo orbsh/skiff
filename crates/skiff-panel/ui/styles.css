@@ -62,11 +62,19 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    and the log sat at 31 (measured), which is the drift this bar is meant to
    stop. */
 .hdr .b { height: var(--cap-h); padding: 0 8px; display: inline-flex; align-items: center; }
-/* the box is the whole filter the operator types into: Enter widens it from
-   the loaded rows to the store's recall, Escape clears both */
-.hdr .q { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
-          padding: 4px 8px; font-size: 12px; width: 22em; min-width: 10em; flex: 0 1 22em; }
-.hdr .q:focus { outline: none; border-color: var(--sel); }
+/* The index search overlay: `/` opens it; typing filters the loaded rows, Enter recalls on the
+   store, Escape clears and closes. It is not the page find bar (that stays on ordinary pages). */
+.index-search { position: fixed; top: 8px; right: 8px; z-index: 2147483647;
+                display: flex; align-items: center; gap: 6px; padding: 4px 6px;
+                border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+                box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25); }
+.index-search[hidden] { display: none; }
+.index-search .q { background: var(--chip); color: var(--fg); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 22em;
+                   min-width: 10em; flex: 0 1 22em; }
+.index-search .q:focus { outline: none; border-color: var(--sel); }
+.index-search .b { height: var(--cap-h); padding: 0 6px; display: inline-flex; align-items: center;
+                   cursor: pointer; }
 /* The page filter: a sliding capsule with All / unread / pin, each carrying its own drawn mark.
    The knob is the show; each cell is a button. Height matches every other header pill. */
 .hdr-seg {
