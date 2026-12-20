@@ -690,7 +690,7 @@ export function mount(scope) {
                 return sortDesc ? -c : c;
             });
         };
-        const build = (pid, depth, guides) => {
+        const build = (pid, depth) => {
             const rows = byParent.get(pid) || [];
             sortRows(rows);
             return rows.map((p) => {
@@ -700,13 +700,13 @@ export function mount(scope) {
                 const open = !!qrun || !collapsed.has(p.id);
                 const hasKids = (byParent.get(p.id) || []).length > 0;
                 if (open)
-                    kids = build(p.id, depth + 1, hasKids ? [...guides, depth] : guides);
+                    kids = build(p.id, depth + 1);
                 if (isBrief(p.url))
                     kids.sort((a, b) => (a.p.position || 0) - (b.p.position || 0));
-                return { p, kids, open, depth, hasKids, guides };
+                return { p, kids, open, depth, hasKids };
             });
         };
-        return build(0, 0, []);
+        return build(0, 0);
     };
     const flatten = (nodes, lim = Infinity) => {
         const out = [];
@@ -910,13 +910,6 @@ export function mount(scope) {
             style: `--depth: ${nd.depth}`,
             "data-page-id": String(p.id),
         });
-        // Vertical tree guides: one full-height line per expanded ancestor at that ancestor's toggle
-        // centre, plus the current node's own stem continuing from its box down to the row's edge
-        // (the child rows below carry the rest of the line until the next sibling).
-        for (const depth of nd.guides)
-            node.appendChild(el("span", { class: "guide", style: `--gd: ${depth}` }));
-        if (nd.open && nd.hasKids)
-            node.appendChild(el("span", { class: "guide own", style: `--gd: ${nd.depth}` }));
         const ncard = el("div", { class: "ncard" });
         const row1 = el("div", { class: "row1" });
         // twisty

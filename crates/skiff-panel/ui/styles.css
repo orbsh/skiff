@@ -291,12 +291,6 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 /* The list is flat — every row a sibling — so a row's level is a padding, not a nesting: one
    `--indent` per depth, the step still coming from config.kdl `ui.indent`. */
 .node { position: relative; display: flex; flex-direction: column; padding-left: calc(var(--indent) * var(--depth, 0)); }
-/* Tree guide lines sit in the node's left gutter: one per expanded ancestor (at its toggle's x),
-   plus `own` continuing the current expanded node's stem through the rest of its row; the child
-   rows below repeat the ancestor guide, so it runs unbroken until the next sibling. */
-.guide { position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none;
-  left: calc(var(--indent) * var(--gd, 0) + 6.5px); background: var(--line); }
-.guide.own { top: calc(var(--rowpad, 2px) + 11.5px); }
 /* Row height is the row's own padding, and the padding is a view setting (three steps, the
    `--rowpad` written on the tree by the header's ≡ button). */
 .ncard { padding: var(--rowpad, 2px) 0; cursor: pointer; }

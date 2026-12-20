@@ -540,7 +540,7 @@ export function mount(scope: Scope): View {
     : sortBy === "urgency" ? (p.urgency || 0)
     : sortBy === "aversion" ? (p.aversion || 0)
     : shownAt(p);
-  interface Node { p: Page; kids: Node[]; open: boolean; depth: number; hasKids: boolean; guides: number[]; }
+  interface Node { p: Page; kids: Node[]; open: boolean; depth: number; hasKids: boolean; }
   const buildTree = (): Node[] => {
     const visible = new Set(pages.filter(hit).map((p) => p.id));
     const byParent = new Map<number, Page[]>();
@@ -558,7 +558,7 @@ export function mount(scope: Scope): View {
         return sortDesc ? -c : c;
       });
     };
-    const build = (pid: number, depth: number, guides: number[]): Node[] => {
+    const build = (pid: number, depth: number): Node[] => {
       const rows = byParent.get(pid) || [];
       sortRows(rows);
       return rows.map((p) => {
@@ -567,12 +567,12 @@ export function mount(scope: Scope): View {
         // collapsed before the search began.
         const open = !!qrun || !collapsed.has(p.id);
         const hasKids = (byParent.get(p.id) || []).length > 0;
-        if (open) kids = build(p.id, depth + 1, hasKids ? [...guides, depth] : guides);
+        if (open) kids = build(p.id, depth + 1);
         if (isBrief(p.url)) kids.sort((a, b) => (a.p.position || 0) - (b.p.position || 0));
-        return { p, kids, open, depth, hasKids, guides };
+        return { p, kids, open, depth, hasKids };
       });
     };
-    return build(0, 0, []);
+    return build(0, 0);
   };
   const flatten = (nodes: Node[], lim = Infinity): Node[] => {
     const out: Node[] = [];
@@ -716,7 +716,7 @@ export function mount(scope: Scope): View {
   // Tree node toggle: DevTools DOM-tree style — a small filled triangle in the same 13×13 box as
   // the pin/read mark, 8×4 pointing down when open and 4×8 pointing right when closed, centred at
   // (6.5, 6.5). Its box is 13px wide (not 16) so the left-hand icons match and the toggle sits
-  // closer to the mark; the open apex sits on x=6.5, the guide line's x.
+  // closer to the mark; the open apex sits on x=6.5, the row's first control centre.
   const twGlyph = (open: boolean) => svg("svg", {
     width: "13", height: "13", viewBox: "0 0 13 13", "aria-hidden": "true", fill: "currentColor",
   }, [
@@ -751,11 +751,6 @@ export function mount(scope: Scope): View {
       style: `--depth: ${nd.depth}`,
       "data-page-id": String(p.id),
     });
-    // Vertical tree guides: one full-height line per expanded ancestor at that ancestor's toggle
-    // centre, plus the current node's own stem continuing from its box down to the row's edge
-    // (the child rows below carry the rest of the line until the next sibling).
-    for (const depth of nd.guides) node.appendChild(el("span", { class: "guide", style: `--gd: ${depth}` }));
-    if (nd.open && nd.hasKids) node.appendChild(el("span", { class: "guide own", style: `--gd: ${nd.depth}` }));
     const ncard = el("div", { class: "ncard" });
     const row1 = el("div", { class: "row1" });
     // twisty
