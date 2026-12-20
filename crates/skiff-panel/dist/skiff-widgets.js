@@ -310,6 +310,19 @@
       setOpen(false);
       setHover(null);
     };
+    const removeHost = () => {
+      cancel();
+      if (watchRaf) {
+        window.cancelAnimationFrame(watchRaf);
+        watchRaf = 0;
+      }
+      host.style.display = "none";
+      host.remove();
+    };
+    try {
+      onCleanup(removeHost);
+    } catch {
+    }
     const scheduleClose = () => {
       cancel();
       closeT = window.setTimeout(shut, 160);
@@ -326,10 +339,10 @@
       class: "fuse" + (props.axisClass ? " " + props.axisClass : ""),
       style: "--tint:" + (props.tint || "currentColor")
     }, chipHold);
-    root.addEventListener("mouseenter", () => {
+    root.addEventListener("mousemove", () => {
       cancel();
-      setOpen(true);
-    });
+      if (!open()) setOpen(true);
+    }, { passive: true });
     root.addEventListener("mouseleave", scheduleClose);
     host.addEventListener("mouseenter", cancel);
     host.addEventListener("mouseleave", scheduleClose);
@@ -339,6 +352,8 @@
       const r = chipHold.getBoundingClientRect();
       if (!root.isConnected || Math.abs(r.left - anchorAt.x) > 1 || Math.abs(r.top - anchorAt.y) > 1) {
         shut();
+        host.style.display = "none";
+        host.remove();
         return;
       }
       watchRaf = window.requestAnimationFrame(watch);

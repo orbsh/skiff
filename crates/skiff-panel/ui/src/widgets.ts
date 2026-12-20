@@ -2,7 +2,7 @@
 // and the page-injected status bar (crates/skiff-window/src/statusui.js) bind these
 // same functions. Toolchain-free DOM construction + Solid signals: no JSX, no innerHTML.
 
-import { el, svg, clear, createSignal, createEffect, render } from "./dom.js";
+import { el, svg, clear, createSignal, createEffect, render, onCleanup } from "./dom.js";
 
 export interface PickerRow { id: number; name: string; path: string; pick: boolean; }
 
@@ -209,6 +209,16 @@ export function RankFuse(props: RankFuseProps): HTMLElement {
   let watchRaf = 0;
   const cancel = () => { if (closeT) { clearTimeout(closeT); closeT = 0; } };
   const shut = () => { cancel(); setOpen(false); setHover(null); };
+  const removeHost = () => {
+    cancel();
+    if (watchRaf) { window.cancelAnimationFrame(watchRaf); watchRaf = 0; }
+    host.style.display = "none";
+    host.remove();
+  };
+  // A row rebuild disposes this widget's Solid root while the concrete card host still lives under
+  // documentElement: the open effect is gone, so without this the card would stay on screen after
+  // the row is replaced (or after scrolling rebuilt the batch). Remove the host with the root.
+  try { onCleanup(removeHost); } catch { /* widget built outside a reactive root */ }
   const scheduleClose = () => {
     cancel();
     closeT = window.setTimeout(shut, 160);
@@ -225,7 +235,10 @@ export function RankFuse(props: RankFuseProps): HTMLElement {
     class: "fuse" + (props.axisClass ? " " + props.axisClass : ""),
     style: "--tint:" + (props.tint || "currentColor"),
   }, chipHold);
-  root.addEventListener("mouseenter", () => { cancel(); setOpen(true); });
+  // Open on real pointer movement inside the chip, not on mouseenter alone: when the tree scrolls
+  // under a stationary pointer Chromium fires mouseenter for whatever chip lands underneath, which
+  // would pop a fresh card right after the old one closed (the "sometimes a rank card stays" report).
+  root.addEventListener("mousemove", () => { cancel(); if (!open()) setOpen(true); }, { passive: true });
   root.addEventListener("mouseleave", scheduleClose);
   host.addEventListener("mouseenter", cancel);
   host.addEventListener("mouseleave", scheduleClose);
@@ -239,6 +252,9 @@ export function RankFuse(props: RankFuseProps): HTMLElement {
     const r = chipHold.getBoundingClientRect();
     if (!root.isConnected || Math.abs(r.left - anchorAt.x) > 1 || Math.abs(r.top - anchorAt.y) > 1) {
       shut();
+      // If the root was disposed under us the effect that normally removes the host is gone.
+      host.style.display = "none";
+      host.remove();
       return;
     }
     watchRaf = window.requestAnimationFrame(watch);
