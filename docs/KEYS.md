@@ -55,7 +55,10 @@ instance.
 On a page that must not be navigated away from — the console (ADR-0006) or a pinned page — an
 in-place hint or omnibar session is moved beside it: `s` and `S` both open a tab, and a digit-prefixed
 hint to another instance opens there. A top-level link clicked in a pinned page also opens a new tab
-instead of replacing the page; reload and `#fragment` jumps stay in place.
+instead of replacing the page; reload and `#fragment` jumps stay in place. An error page is an
+exception to the pinned rule: while the error document is showing, `o` is the ordinary `open ` and
+in-place navigation works; leaving it for a different address closes the pinned row (keeping its pin
+and URL) and opens the new address as a row of its own.
 
 ## Default keys (all can be overridden by `keys { }`)
 
@@ -79,11 +82,11 @@ instead of replacing the page; reload and `#fragment` jumps stay in place.
 | `h` / `l` | `columnLeft` / `columnRight` | scroll one column left / right |
 | `g` / `G` | `top` / `bottom` | top / bottom of the page |
 | `w` / `r` | `historyBack` / `historyForward` | back / forward in the page's own history |
-| `f` | `reload` | reload (an error page with a remembered failed url retries that url) |
+| `f` | `reload` | reload (an error page retries the failed address — the remembered failed url, the address printed in the error document, or the pane's last tried address — including a pinned page's own error page) |
 | `m` | `exportMd` | export the page as markdown (ADR-0008) |
 | `M` | `openSource` | on a markdown document open in the reader (`file://*.md`), open the page its frontmatter's `url` names; a document without one flashes that it names no source |
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
-| `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position. On the index (`skiff://panel/`) `/` opens the index title filter instead: typing asks the daemon (`/ctx_pages { q }`, debounced) and the tree shows only pages whose title contains every query token (the address is not searched); query tokens are highlighted in the title. Tab or ↓ leaves the field for the results walk: `search.next` / `search.prev` (default `n`/`p`, configured in `search { }`) move the selected hit, Enter opens or focuses it in this window like `s` on an index row (a live row is raised to its page, a closed row is opened and focused), and `/` or Esc returns to the field; Esc from typing clears and closes. While the field is edited, `n`/`p` are ordinary characters. Not in-page text find |
+| `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position. On the index (`skiff://panel/`) `/` opens the index title filter instead: typing asks the daemon (`/ctx_pages { q }`, debounced) and the tree shows only pages whose title contains every query token (the address is not searched); query tokens are highlighted in the title. Tab or ↓ leaves the field for the results walk: `search.next` / `search.prev` (default `n`/`p`, configured in `search { }`) move the selected hit, Enter opens or focuses it in this window like `s` on an index row via `/open_in { url, page_id }` (instance omitted = this window; a live row is raised to its page, a closed row is opened and focused), and `/` or Esc returns to the field; Esc from typing clears and closes. While the field is edited, `n`/`p` are ordinary characters. Not in-page text find |
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |

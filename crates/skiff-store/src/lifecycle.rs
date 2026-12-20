@@ -990,6 +990,22 @@ impl SkiffStore {
         self.close_page_with_mark(page, ts, true, false)
     }
 
+    /// Drop the browser target from a row. A pane that leaves the error page of a pinned row
+    /// becomes a different page row; clearing the old target keeps the next `/page_open` from
+    /// matching that row by (instance, target) and overwriting the pinned URL.
+    pub fn clear_target_id(&mut self, page: &PageKey) -> StoreResult<bool> {
+        let Some(mut p) = self.pages.get_row(page)? else {
+            return Ok(false);
+        };
+        if p.target_id.is_empty() {
+            return Ok(false);
+        }
+        p.target_id.clear();
+        self.pages.put(page, &p)?;
+        self.touch_page(page.id);
+        Ok(true)
+    }
+
     /// Close a page without touching its read mark (`on_before_close` / window or process close).
     pub fn close_page_unread(&mut self, page: &PageKey, ts: u64) -> StoreResult<Option<String>> {
         self.close_page_with_mark(page, ts, false, false)

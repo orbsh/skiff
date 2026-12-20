@@ -81,6 +81,8 @@ export function mount(scope: Scope): View {
   let selectedHitId = 0;
   let searchTimer = 0;
   let loadSeq = 0;
+  let pendingSearchNav = false;
+  let renderedQuery = "";
   let searchNextSpec = "n";
   let searchPrevSpec = "p";
   let limit = PAGE_BATCH;
@@ -136,6 +138,7 @@ export function mount(scope: Scope): View {
     class: "q", type: "text", placeholder: "filter titles — Tab/↓ selects, Enter opens",
     onInput: (e: Event) => {
       qtext = (e.target as HTMLInputElement).value;
+      pendingSearchNav = false;
       if (searchNav) { searchNav = false; searchBar.classList.remove("nav"); }
       scheduleSearch();
     },
@@ -165,7 +168,20 @@ export function mount(scope: Scope): View {
       }
       if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); openSearchHit(); return; }
       if (e.key === "Tab" || e.key === "ArrowDown") {
-        e.preventDefault(); e.stopPropagation(); enterSearchNav(); return;
+        e.preventDefault(); e.stopPropagation();
+        // The query may still be waiting for its debounce or for the daemon: commit it now and
+        // enter the walk as soon as the hits for it are rendered, so the first Tab is never lost.
+        if (searchTimer) { window.clearTimeout(searchTimer); searchTimer = 0; }
+        const next = qtext.trim();
+        if (!next) return;
+        if (next !== qrun) {
+          qrun = next;
+          searchSel = 0;
+          void loadPages();
+        }
+        if (renderedQuery === qrun && searchHits.length) enterSearchNav();
+        else pendingSearchNav = true;
+        return;
       }
     },
   });
@@ -209,9 +225,9 @@ export function mount(scope: Scope): View {
   const openSearchHit = () => {
     const p = searchHits[searchSel];
     if (!p) return;
-    // The same row activation `s` uses: omitting background raises a live row or opens a closed
-    // row in the foreground of this window.
-    void scope.request("/tab_open", { url: p.url || "", page_id: p.id }).catch(console.warn);
+    // The same row activation `s` uses: `/open_in` focuses a live row (raising its window) or opens
+    // a closed row foreground in the current window instance (`instance` omitted = this window).
+    void scope.request("/open_in", { url: p.url || "", page_id: p.id, explicit: false }).catch(console.warn);
     cancelSearch();
   };
   const scrollSelectedHit = () => {
@@ -234,6 +250,7 @@ export function mount(scope: Scope): View {
   const openSearch = () => {
     searchBar.hidden = false;
     searchNav = false;
+    pendingSearchNav = false;
     searchBar.classList.remove("nav");
     (qInput as HTMLInputElement).focus();
     (qInput as HTMLInputElement).select();
@@ -244,6 +261,7 @@ export function mount(scope: Scope): View {
     qtext = "";
     qrun = "";
     searchNav = false;
+    pendingSearchNav = false;
     searchSel = 0;
     searchHits = [];
     selectedHitId = 0;
@@ -429,6 +447,10 @@ export function mount(scope: Scope): View {
       pages = Array.isArray(r?.pages) ? r.pages : [];
       hidden = r?.hidden ?? null;
       updateHeader(); renderTree();
+      if (pendingSearchNav) {
+        pendingSearchNav = false;
+        if (renderedQuery === qrun && searchHits.length) enterSearchNav();
+      }
       if (!initialScrollDone) {
         initialScrollDone = true;
         window.setTimeout(() => { restoreScroll(rememberedScroll || 0); ensureActiveVisible(); }, 0);
@@ -873,6 +895,7 @@ export function mount(scope: Scope): View {
   const renderTree = () => {
     const keepScroll = tree.scrollTop || rememberedScroll || 0;
     lastTree = buildTree();
+    renderedQuery = qrun;
     if (qrun) {
       const all = flatten(lastTree, Infinity);
       searchHits = all.map((n) => n.p);

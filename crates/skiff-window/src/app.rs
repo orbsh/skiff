@@ -457,6 +457,10 @@ struct Pane {
     /// to this instead of reloading the `data:` error document, and a successful other navigation
     /// clears it.
     failed_url: RefCell<Option<String>>,
+    /// The last non-error main-frame address this pane began loading; `reload` falls back to it.
+    last_url: RefCell<String>,
+    /// This pane is showing our `data:text/html` error document, not the pinned page it replaced.
+    error_page: Cell<bool>,
     /// The store row this browser is showing, learned from the `/page_open` this window reported (0
     /// until the report lands). It is what the daemon names a page by, so the window must know it in
     /// order to say what it holds — and when the daemon says "focus page 12", it is a lookup by this.
@@ -485,6 +489,8 @@ impl Pane {
             opener_id,
             title: RefCell::new(String::new()),
             failed_url: RefCell::new(None),
+            last_url: RefCell::new(String::new()),
+            error_page: Cell::new(false),
             page_id: Cell::new(page_id),
             close_unread: Cell::new(false),
             id,
@@ -772,6 +778,11 @@ impl Strip {
             .borrow()
             .get(self.active.get())
             .is_some_and(|tab| !closable(tab.url()))
+    }
+
+    /// This window's instance number (`0` = main, `N` = sidecar N).
+    pub(crate) fn instance_number(&self) -> u32 {
+        self.instance.get()
     }
 
     // ---- the window's half of the inventory ----
@@ -1081,11 +1092,113 @@ fn page_is_pinned(browser: &Browser) -> bool {
         .unwrap_or(false)
 }
 
+/// The address currently in the main frame, or the empty string before there is one.
+fn frame_url_of(browser: &Browser) -> String {
+    browser
+        .main_frame()
+        .map(|frame| crate::ipc::userfree_to_string(&frame.url()))
+        .unwrap_or_default()
+}
+
+/// Whether the main frame is showing our `data:text/html` error document. That document is a
+/// transient notice, not the pinned page row it replaced: navigation and the omnibar treat it as
+/// an ordinary unanchored tab.
+fn showing_error_page(browser: &Browser) -> bool {
+    frame_url_of(browser).starts_with("data:text/html")
+}
+
+/// Write the store row this pane names (0 before `/page_open` answers or after detaching).
+fn set_pane_page_id(browser: &Browser, value: u64) {
+    let Some(strip) = strip_of(browser) else {
+        return;
+    };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    if let Some(pane) = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id)) {
+        pane.page_id.set(value);
+    }
+}
+
+fn remember_last_url(browser: &Browser, url: &str) {
+    if url.is_empty() {
+        return;
+    }
+    let Some(strip) = strip_of(browser) else {
+        return;
+    };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    if let Some(pane) = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id)) {
+        *pane.last_url.borrow_mut() = url.to_string();
+    }
+}
+
+fn last_url_of(browser: &Browser) -> Option<String> {
+    let strip = strip_of(browser)?;
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    let pane = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id))?;
+    let url = pane.last_url.borrow().clone();
+    (!url.is_empty()).then_some(url)
+}
+
+fn mark_error_page(browser: &Browser, value: bool) {
+    let Some(strip) = strip_of(browser) else {
+        return;
+    };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    if let Some(pane) = tabs.iter().map(|tab| &tab.pane).find(|pane| pane.has(id)) {
+        pane.error_page.set(value);
+    }
+}
+
+fn take_error_page(browser: &Browser) -> bool {
+    let Some(strip) = strip_of(browser) else {
+        return false;
+    };
+    let id = browser.identifier();
+    let tabs = strip.tabs.borrow();
+    tabs.iter()
+        .map(|tab| &tab.pane)
+        .find(|pane| pane.has(id))
+        .is_some_and(|pane| pane.error_page.replace(false))
+}
+
+/// A pane leaving the error page of a pinned row: close the pinned row with its pin and URL intact
+/// and drop its browser target so the new navigation makes a row of its own.
+fn detach_pinned_error_row(browser: &Browser, next_url: &str) {
+    let id = pane_page_id(browser);
+    if id == 0 {
+        return;
+    }
+    let answer = crate::ipc::daemon(&json!({ "verb": "/page_get", "page_id": id }).to_string());
+    let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+        return;
+    };
+    let Some(page) = value.get("page") else {
+        return;
+    };
+    let pinned = page.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+    let old_url = page.get("url").and_then(Value::as_str).unwrap_or("");
+    if !pinned || without_fragment(old_url) == without_fragment(next_url) {
+        return;
+    }
+    report(browser, "/page_close", |body| {
+        body.insert("page_id".into(), json!(id));
+        body.insert("detach".into(), json!(true));
+    });
+    set_pane_page_id(browser, 0);
+}
+
 /// A page that must not be navigated away from: the console (ADR-0006) and a pinned page. An
 /// in-place destination becomes a tab beside it, and a top-level link clicked inside it opens a new
-/// tab instead of replacing it.
+/// tab instead of replacing it. An error document is not the pinned page: it can be navigated away.
 fn cannot_navigate(browser: &Browser) -> bool {
-    strip_of(browser).is_some_and(|strip| strip.on_console()) || page_is_pinned(browser)
+    if strip_of(browser).is_some_and(|strip| strip.on_console()) {
+        return true;
+    }
+    !showing_error_page(browser) && page_is_pinned(browser)
 }
 
 /// The pinned page at `url`, if the store already keeps one. Opening a link that is pinned goes to
@@ -1871,7 +1984,7 @@ fn session(browser: Option<&mut Browser>, kind: session::Session) -> bool {
     };
     let strip = strip_of(browser);
     let console = strip.as_ref().is_some_and(|strip| strip.on_console());
-    let anchored = console || page_is_pinned(browser);
+    let anchored = console || (!showing_error_page(browser) && page_is_pinned(browser));
     let code = match kind {
         session::Session::Hint => {
             let instance = strip
@@ -2186,7 +2299,8 @@ pub fn open_in(
     if let Some(strip) = browser.and_then(strip_of)
         && strip.instance.get() == instance
     {
-        let anchored = strip.on_console() || browser.is_some_and(page_is_pinned);
+        let anchored = strip.on_console()
+            || browser.is_some_and(|b| !showing_error_page(b) && page_is_pinned(b));
         if anchored {
             let made = strip.open_with_opener(url, true, 0, &opener).is_some();
             if made {
@@ -2519,23 +2633,26 @@ fn history(browser: Option<&mut Browser>, by: i32) -> bool {
 /// reload goes back to the address whose load failed instead of re-displaying the error.
 fn reload(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    if let Some(url) = take_failed_url(browser) {
+    let current = frame_url_of(browser);
+    let on_error = current.starts_with("data:text/html");
+    let saved = take_failed_url(browser).filter(|url| !url.trim().is_empty());
+    // An error page restored from an old stored `data:` row has no failed_url; recover the address
+    // printed in the error document, or the last main-frame address this pane attempted, so `f`
+    // retries the page instead of reloading the error document.
+    let target = if on_error {
+        saved
+            .or_else(|| error_page_failed_url(&current))
+            .or_else(|| last_url_of(browser))
+    } else {
+        saved
+    };
+    if let Some(url) = target {
         let Some(frame) = browser.main_frame() else {
             return false;
         };
         let target = CefString::from(url.as_str());
         frame.load_url(Some(&target));
         return true;
-    }
-    // An error page restored from an old stored `data:` row has no failed_url; recover the address
-    // printed in the error document so `f` still retries the page instead of reloading the error.
-    if let Some(frame) = browser.main_frame() {
-        let current = crate::ipc::userfree_to_string(&frame.url());
-        if let Some(url) = error_page_failed_url(&current) {
-            let target = CefString::from(url.as_str());
-            frame.load_url(Some(&target));
-            return true;
-        }
     }
     browser.reload();
     true
@@ -2866,20 +2983,31 @@ wrap_load_handler! {
             let doc_url = crate::reader::document_url_of_reader(&frame_url)
                 .or_else(|| feed_url_of_view(&frame_url));
             let url = doc_url.clone().unwrap_or_else(|| frame_url.clone());
+            let is_error_doc = frame_url.starts_with("data:text/html");
+            let leaving_error = if is_error_doc {
+                mark_error_page(&browser, true);
+                false
+            } else {
+                take_error_page(&browser)
+            };
             // A real navigation means the pane is no longer showing an error page; keep no stale
             // retry target. The error document is itself loaded as a `data:` page and must not clear it.
-            if !frame_url.starts_with("data:text/html") {
+            if !is_error_doc {
                 clear_failed_url(&browser);
+                if !(frame_url.starts_with("skiff://") && doc_url.is_none()) {
+                    remember_last_url(&browser, &url);
+                }
             }
             // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
             // went to, and writing them into the store would put our own chrome in the archive. Our
             // `data:text/html` error document is the same kind of transient: reporting it as
             // `/page_open` minted a fake "ERR_…" page row and moved the pane's page_id onto it, so a
             // later `f` had no failed URL to retry and only reloaded the error document itself.
-            if (frame_url.starts_with("skiff://") && doc_url.is_none())
-                || frame_url.starts_with("data:text/html")
-            {
+            if (frame_url.starts_with("skiff://") && doc_url.is_none()) || is_error_doc {
                 return;
+            }
+            if leaving_error {
+                detach_pinned_error_row(&browser, &url);
             }
             // A load this process was told to make for a row (`/reopen`, restore, or a navigation of a
             // pane that already has a row): name the row by id so the store updates that row rather
@@ -2996,6 +3124,7 @@ wrap_load_handler! {
             println!("load error {error_code:?} {text} — {failed}");
             if let Some(browser) = browser {
                 remember_failed_url(browser, &failed);
+                mark_error_page(browser, true);
             }
             let page = CefString::from(error_page(&failed, &text, error_code).as_str());
             frame.load_url(Some(&page));
@@ -3377,13 +3506,21 @@ wrap_request_handler! {
             if external && !same_document(&current, &url) {
                 if let Some(browser) = browser.as_ref().map(|b| &**b) {
                     if let Some(pid) = pinned_page_for_url(&url) {
-                        if focus_live_page(pid) {
-                            return 1;
-                        }
-                        if let Some(strip) = strip_of(browser) {
-                            crate::trace(&format!("pinned target: {url} -> page {pid}"));
-                            strip.open_with_opener(&url, true, pid, "");
-                            return 1;
+                        // The same tab showing an error page for this pinned URL must be allowed to
+                        // retry it; focusing it would cancel `f` and keep the error page forever.
+                        let same_error_tab = showing_error_page(browser)
+                            && live_page(pid).is_some_and(|(_, _, live)| {
+                                live.identifier() == browser.identifier()
+                            });
+                        if !same_error_tab {
+                            if focus_live_page(pid) {
+                                return 1;
+                            }
+                            if let Some(strip) = strip_of(browser) {
+                                crate::trace(&format!("pinned target: {url} -> page {pid}"));
+                                strip.open_with_opener(&url, true, pid, "");
+                                return 1;
+                            }
                         }
                     }
                 }

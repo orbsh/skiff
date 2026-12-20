@@ -3002,6 +3002,10 @@ impl Verbs {
             .get("mark_unread")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let detach = req
+            .get("detach")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let closed = if mark_read {
             self.store
                 .close_page(&PageKey { id: page_id }, now_ms())
@@ -3018,6 +3022,11 @@ impl Verbs {
                 .map_err(err)?
                 .is_some()
         };
+        if detach {
+            self.store
+                .clear_target_id(&PageKey { id: page_id })
+                .map_err(err)?;
+        }
         Ok(json!({ "page_id": page_id, "closed": closed }))
     }
 }

@@ -478,6 +478,43 @@ fn ctx_pages_title_filter_matches_titles_only() {
 }
 
 #[test]
+fn closing_with_detach_clears_target_and_leaves_the_pinned_row_alone() {
+    let daemon = Daemon::start();
+    let opened = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w7",
+        "url": "https://pinned.example/fails",
+    }));
+    assert_eq!(opened["ok"], json!(true), "{opened}");
+    let page = opened["page_id"].as_u64().expect("page id");
+    let pinned = daemon.call(json!({ "verb": "/set_pin", "page_id": page, "pinned": true }));
+    assert_eq!(pinned["ok"], json!(true), "{pinned}");
+
+    let closed = daemon.call(json!({
+        "verb": "/page_close",
+        "page_id": page,
+        "detach": true,
+    }));
+    assert_eq!(closed["ok"], json!(true), "{closed}");
+    let got = daemon.call(json!({ "verb": "/page_get", "page_id": page }));
+    assert_eq!(got["page"]["closed"], json!(true), "{got}");
+    assert_eq!(got["page"]["pinned"], json!(true), "{got}");
+    assert_eq!(got["page"]["target_id"], json!(""), "{got}");
+    assert_eq!(got["page"]["url"], json!("https://pinned.example/fails"), "{got}");
+
+    // The same browser target opening another URL makes a new row, not an overwrite of the pinned one.
+    let next = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w7",
+        "url": "https://next.example/",
+    }));
+    assert_eq!(next["ok"], json!(true), "{next}");
+    assert_ne!(next["page_id"].as_u64(), Some(page), "{next}");
+    let got = daemon.call(json!({ "verb": "/page_get", "page_id": page }));
+    assert_eq!(got["page"]["url"], json!("https://pinned.example/fails"), "{got}");
+}
+
+#[test]
 fn set_progress_travels_in_page_reads() {
     let daemon = Daemon::start();
     let opened = daemon

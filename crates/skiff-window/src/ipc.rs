@@ -216,10 +216,14 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
             let url = crate::app::resolve_url_if_local(url);
-            let instance = value
-                .get("instance")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as u32;
+            let instance = match value.get("instance").and_then(serde_json::Value::as_u64) {
+                Some(n) => n as u32,
+                // Omitted means the caller's own window: an index search row behaves like `s` there.
+                None => browser
+                    .and_then(crate::app::strip_of)
+                    .map(|strip| strip.instance_number())
+                    .unwrap_or(0),
+            };
             let page_id = value.get("page_id").and_then(serde_json::Value::as_u64);
             let explicit = value
                 .get("explicit")
