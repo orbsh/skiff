@@ -1,0 +1,568 @@
+// Markdown backend for the reader page (ADR-0012).
+//
+// A markdown document is served like EPUB/PDF: the page row's url is the file address, the tab loads
+// `skiff://reader/?doc=<id>`, and `/doc/<id>/file` serves the text. Rendering happens in this shell
+// (not in the document page), so the reader keys, status bar, progress, bookmarks, find and hints are
+// the same as an ebook's. The parser is the exporter's own shapes, so an export round-trips into what
+// the page looked like. Headings become the outline: `t` lists them, `[`/`]` step between them, a
+// bookmark is nested by heading level, and the reading position is `md:<heading>:<fraction>`.
+
+export async function bootMd(ctx) {
+  const { docId, meta, pageId, progressPageId, saved, root, setStatus, ask, config } = ctx
+
+  let bookTitle = meta.title || ''
+  const baseFontSize = Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
+  let zoom = Math.min(4, Math.max(0.25, Number(config && config.zoom) || 1))
+  let outline = []
+  let mdSource = ''
+  let mdBody = ''
+  let saveTimer = 0
+  let scrollScheduled = false
+  let lastSaved = ''
+  const docBase = String(meta.url || location.href).split('#')[0]
+
+  const safeDecode = (text) => {
+    try {
+      return decodeURIComponent(text)
+    } catch (_) {
+      return text
+    }
+  }
+
+  const resolveUrl = (raw, base) => {
+    const s = String(raw || '').trim()
+    if (!s) return ''
+    if (/^(?:javascript|vbscript):/i.test(s)) return ''
+    if (/^(?:data|blob):|^#/i.test(s)) return s
+    try {
+      return new URL(s, base).href
+    } catch (_) {
+      return s
+    }
+  }
+
+  const mdHtmlEsc = (s) =>
+    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+  // Inline. Code spans are lifted out first: whatever they hold is text, not markup.
+  function mdInlineHtml(text) {
+    const codes = []
+    let s = String(text).replace(/`([^`]+)`/g, (_m, code) => {
+      codes.push(`<code>${mdHtmlEsc(code)}</code>`)
+      return `\u0000${codes.length - 1}\u0000`
+    })
+    s = mdHtmlEsc(s)
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, src) => `<img alt="${alt}" src="${src}">`)
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, href) => `<a href="${href}">${label}</a>`)
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    s = s.replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    s = s.replace(/~~([^~]+)~~/g, '<s>$1</s>')
+    s = s.replace(/&lt;(https?:[^&\s]+)&gt;/g, '<a href="$1">$1</a>')
+    return s.replace(/\u0000(\d+)\u0000/g, (_m, i) => codes[Number(i)])
+  }
+
+  // Blocks. The shapes are the ones the exporter writes, so a file round-trips into what the page
+  // looked like: headings, fences, quotes, lists, GFM tables, rules, paragraphs.
+  function mdBodyHtml(text) {
+    const lines = String(text).replace(/\r\n?/g, '\n').split('\n')
+    const html = []
+    let para = []
+    // A list is a stack of open shapes, one per indent: an item that goes deeper opens a child list
+    // inside the item above it, and an item that comes back out closes them level by level. Flat was
+    // not enough — the exporter writes nested lists, and a reader that flattens them changes what
+    // the page said.
+    let stack = [] // [{ indent, tag, items: [{ html, kids: [list] }] }]
+    let fence = null // { lang, body }
+    const closePara = () => {
+      if (para.length) {
+        html.push(`<p>${mdInlineHtml(para.join(' '))}</p>`)
+        para = []
+      }
+    }
+    const listHtml = (l) =>
+      `<${l.tag}>${l.items.map((it) => `<li>${it.html}${it.kids.map(listHtml).join('')}</li>`).join('')}</${l.tag}>`
+    const closeList = () => {
+      while (stack.length) {
+        const done = stack.pop()
+        if (stack.length) {
+          const parent = stack[stack.length - 1]
+          parent.items[parent.items.length - 1].kids.push(done)
+        } else {
+          html.push(listHtml(done))
+        }
+      }
+    }
+    const closeTo = (indent) => {
+      while (stack.length && stack[stack.length - 1].indent > indent) {
+        const done = stack.pop()
+        const parent = stack[stack.length - 1]
+        parent.items[parent.items.length - 1].kids.push(done)
+      }
+    }
+    const cells = (row) =>
+      row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (fence) {
+        if (/^```\s*$/.test(line)) {
+          const lang = fence.lang.replace(/[^A-Za-z0-9_+.#-]/g, '')
+          const cls = lang ? ` class="language-${lang}"` : ''
+          html.push(`<pre><code${cls}>${mdHtmlEsc(fence.body.join('\n'))}</code></pre>`)
+          fence = null
+        } else {
+          fence.body.push(line)
+        }
+        continue
+      }
+      const open = line.match(/^```(\S*)\s*$/)
+      if (open) {
+        closePara()
+        closeList()
+        fence = { lang: open[1], body: [] }
+        continue
+      }
+      if (!line.trim()) {
+        closePara()
+        closeList()
+        continue
+      }
+      const head = line.match(/^(#{1,6})\s+(.*)$/)
+      if (head) {
+        closePara()
+        closeList()
+        const l = head[1].length
+        html.push(`<h${l}>${mdInlineHtml(head[2])}</h${l}>`)
+        continue
+      }
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        closePara()
+        closeList()
+        html.push('<hr>')
+        continue
+      }
+      const item = line.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/)
+      if (item) {
+        closePara()
+        const indent = item[1].length
+        const tag = /\d/.test(item[2]) ? 'ol' : 'ul'
+        closeTo(indent)
+        const top = stack[stack.length - 1]
+        // Same level and same shape: one more item. A different shape at the same level, or a
+        // level that is not open yet, starts a list — the child of the item above when there is
+        // one, so `  - a rung` lands inside the rung it belongs to.
+        if (top && top.indent === indent && top.tag === tag) {
+          top.items.push({ html: mdInlineHtml(item[3]), kids: [] })
+        } else {
+          if (top && top.indent === indent) {
+            const done = stack.pop()
+            if (stack.length) {
+              const parent = stack[stack.length - 1]
+              parent.items[parent.items.length - 1].kids.push(done)
+            } else {
+              html.push(listHtml(done))
+            }
+          }
+          stack.push({ indent, tag, items: [{ html: mdInlineHtml(item[3]), kids: [] }] })
+        }
+        continue
+      }
+      const quote = line.match(/^>\s?(.*)$/)
+      if (quote) {
+        closePara()
+        closeList()
+        const body = [quote[1]]
+        while (i + 1 < lines.length && /^>/.test(lines[i + 1])) body.push(lines[++i].replace(/^>\s?/, ''))
+        html.push(`<blockquote>${mdBodyHtml(body.join('\n'))}</blockquote>`)
+        continue
+      }
+      if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+        closePara()
+        closeList()
+        const th = cells(line).map((c) => `<th>${mdInlineHtml(c)}</th>`).join('')
+        i += 1
+        const rows = []
+        while (i + 1 < lines.length && /^\s*\|/.test(lines[i + 1])) {
+          rows.push(cells(lines[++i]).map((c) => `<td>${mdInlineHtml(c)}</td>`).join(''))
+        }
+        html.push(`<table><thead><tr>${th}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join('')}</tbody></table>`)
+        continue
+      }
+      para.push(line.trim())
+    }
+    if (fence) html.push(`<pre><code>${mdHtmlEsc(fence.body.join('\n'))}</code></pre>`)
+    closePara()
+    closeList()
+    return html.join('\n')
+  }
+
+  // The head the exporter writes: `---`, `key: value`, `---`. `title` names the page and `url` is
+  // where `M` goes back to; the body never repeats the link.
+  function mdFrontmatter(text) {
+    const m = String(text).match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
+    if (!m) return { meta: {}, body: text }
+    const fm = {}
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/)
+      if (!kv) continue
+      fm[kv[1].toLowerCase()] = kv[2].trim().replace(/^"(.*)"$/, '$1')
+    }
+    return { meta: fm, body: String(text).slice(m[0].length) }
+  }
+
+  // ------------------------------ load ------------------------------
+
+  setStatus('opening…')
+  let raw = ''
+  try {
+    const res = await fetch(`/doc/${docId}/file`)
+    if (!res.ok) throw new Error(`document request answered HTTP ${res.status}`)
+    raw = await res.text()
+  } catch (e) {
+    setStatus('cannot read document: ' + (e && e.message ? e.message : e), true)
+    return
+  }
+  const { meta: fm, body } = mdFrontmatter(raw)
+  mdBody = body
+  if (fm.title) {
+    bookTitle = fm.title
+    document.title = fm.title
+  }
+  mdSource = fm.url ? resolveUrl(fm.url, docBase) : ''
+
+  // ------------------------------ render ------------------------------
+
+  const article = document.createElement('article')
+  article.className = 'md-doc'
+  article.innerHTML = mdBodyHtml(body)
+  root.appendChild(article)
+
+  // Links and images in a document are relative to the document, not to the reader shell's
+  // `skiff://reader/` address; rewrite them so the browser resolves them against the real source.
+  for (const a of article.querySelectorAll('a[href]')) {
+    const rawHref = a.getAttribute('href') || ''
+    if (/^(?:javascript|vbscript):/i.test(rawHref)) {
+      a.removeAttribute('href')
+      continue
+    }
+    if (rawHref.startsWith('#')) {
+      a.addEventListener('click', (e) => {
+        e.preventDefault()
+        scrollToAnchor(rawHref.slice(1))
+      })
+      continue
+    }
+    const abs = resolveUrl(rawHref, docBase)
+    if (abs) a.setAttribute('href', abs)
+  }
+  for (const img of article.querySelectorAll('img[src]')) {
+    const rawSrc = (img.getAttribute('src') || '').trim()
+    if (!rawSrc || /^(?:data|blob):/i.test(rawSrc)) continue
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawSrc) || rawSrc.startsWith('//')) {
+      const abs = resolveUrl(rawSrc, docBase)
+      if (abs) img.setAttribute('src', abs)
+      continue
+    }
+    // A relative image in a local document goes through the reader shell: Chromium refuses
+    // `file:` subresources from a custom scheme, and the shell's asset route keeps the read inside
+    // the document's directory.
+    if (/^file:/i.test(docBase) && !rawSrc.startsWith('/')) {
+      const pathPart = rawSrc.split(/[?#]/)[0]
+      const encoded = pathPart.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+      img.setAttribute('src', `/doc/${docId}/asset/${encoded}`)
+      continue
+    }
+    const abs = resolveUrl(rawSrc, docBase)
+    if (abs) img.setAttribute('src', abs)
+  }
+
+  const absTop = (el) => el.getBoundingClientRect().top + window.scrollY
+
+  const slugify = (text) => {
+    const base =
+      String(text || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]/gu, '')
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '') || 'section'
+    let slug = base
+    let n = 1
+    while (document.getElementById(slug)) slug = `${base}-${++n}`
+    return slug
+  }
+
+  // Headings are the outline: `t` lists them, `[`/`]` step between them, a bookmark nests by level.
+  const stack = [] // open heading levels [{ level, title }]
+  for (const el of article.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+    const level = Number(el.tagName.slice(1)) || 1
+    const title = (el.textContent || '').trim() || `Section ${outline.length + 1}`
+    if (!el.id) el.id = slugify(title)
+    while (stack.length && stack[stack.length - 1].level >= level) stack.pop()
+    const path = stack.map((s) => s.title).concat(title)
+    stack.push({ level, title })
+    outline.push({ title, level, path, index: outline.length, el })
+  }
+
+  function scrollToAnchor(fragment) {
+    const id = safeDecode(fragment)
+    const el = document.getElementById(id)
+    if (el) window.scrollTo({ top: Math.max(0, absTop(el) - 8), behavior: 'auto' })
+  }
+
+  function jumpToHeading(index) {
+    const entry = outline[Math.min(outline.length - 1, Math.max(0, index))]
+    if (!entry) return
+    window.scrollTo({ top: Math.max(0, absTop(entry.el) - 8), behavior: 'auto' })
+  }
+
+  function headingIndexFromScroll() {
+    const y = window.scrollY + 4
+    let idx = -1
+    for (let i = 0; i < outline.length; i++) {
+      if (absTop(outline[i].el) <= y) idx = i
+      else break
+    }
+    return idx
+  }
+
+  // ------------------------------ progress ------------------------------
+
+  function computeLocator() {
+    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+    const percent = Math.min(100, Math.max(0, Math.round((window.scrollY / max) * 100)))
+    const idx = headingIndexFromScroll()
+    if (idx >= 0) {
+      const top = absTop(outline[idx].el)
+      const next = outline[idx + 1] ? absTop(outline[idx + 1].el) : document.documentElement.scrollHeight
+      const span = Math.max(1, next - top)
+      const frac = Math.min(1, Math.max(0, (window.scrollY - top) / span))
+      return { locator: `md:${idx + 1}:${frac.toFixed(4)}`, percent, page: idx + 1 }
+    }
+    const frac = Math.min(1, Math.max(0, window.scrollY / max))
+    return { locator: `md:0:${frac.toFixed(4)}`, percent, page: 1 }
+  }
+
+  function parseLocator(locator) {
+    if (!locator || !locator.startsWith('md:')) return null
+    const parts = locator.split(':')
+    const ordinal = Number(parts[1])
+    const frac = Math.min(1, Math.max(0, Number(parts[2]) || 0))
+    if (!Number.isFinite(ordinal)) return null
+    return { ordinal, fraction: frac }
+  }
+
+  function jumpToLocator(locator) {
+    const parsed = parseLocator(locator)
+    if (!parsed) return false
+    if (parsed.ordinal >= 1 && parsed.ordinal <= outline.length) {
+      const top = absTop(outline[parsed.ordinal - 1].el)
+      const next = outline[parsed.ordinal]
+        ? absTop(outline[parsed.ordinal].el)
+        : document.documentElement.scrollHeight
+      const span = Math.max(1, next - top)
+      window.scrollTo({ top: Math.max(0, top + parsed.fraction * span), behavior: 'auto' })
+      return true
+    }
+    // Ordinal 0 (top of the file, or a document without headings): a share of the scroll range.
+    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+    window.scrollTo({ top: Math.min(max, parsed.fraction * max), behavior: 'auto' })
+    return true
+  }
+
+  function scheduleSave() {
+    if (!progressPageId && !pageId) return
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = 0
+      const pos = computeLocator()
+      if (!pos) return
+      const key = `${pos.locator}|${pos.percent}`
+      if (key === lastSaved) return
+      lastSaved = key
+      ask('/set_progress', {
+        page_id: progressPageId || pageId,
+        locator: pos.locator,
+        percent: pos.percent,
+      })
+    }, 350)
+  }
+
+  function onScroll() {
+    if (scrollScheduled) return
+    scrollScheduled = true
+    requestAnimationFrame(() => {
+      scrollScheduled = false
+      scheduleSave()
+    })
+  }
+
+  function readHashLocator() {
+    const pick = (text) => {
+      const m = String(text || '').match(/#skiff=([^&]+)/)
+      if (!m) return ''
+      return safeDecode(m[1])
+    }
+    return pick(location.hash) || pick(meta.url)
+  }
+
+  function restorePosition() {
+    window.requestAnimationFrame(() => {
+      const target = readHashLocator()
+      if (target && jumpToLocator(target)) return
+      if (saved && saved.progress && saved.progress.startsWith('md:')) {
+        if (jumpToLocator(saved.progress)) return
+      }
+      if (saved && saved.percent > 0) {
+        const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+        window.scrollTo({ top: (max * saved.percent) / 100, behavior: 'auto' })
+      }
+    })
+  }
+
+  // ------------------------------ chapters / toc ------------------------------
+
+  function currentChapterPath() {
+    const idx = headingIndexFromScroll()
+    if (idx >= 0) return { title: outline[idx].title, path: outline[idx].path }
+    const label = bookTitle || 'Top'
+    return { title: label, path: [label] }
+  }
+
+  function stepChapter(dir) {
+    if (!outline.length) {
+      window.scrollBy(0, dir * Math.round(window.innerHeight * 0.9))
+      return
+    }
+    const cur = headingIndexFromScroll()
+    const start = cur < 0 ? (dir > 0 ? -1 : 0) : cur
+    jumpToHeading(Math.min(outline.length - 1, Math.max(0, start + dir)))
+  }
+
+  function defineTocCommand() {
+    if (!window.__skiff_commands) return
+    const rowsFor = (arg) => {
+      const q = String(arg || '').trim().toLowerCase()
+      const out = []
+      for (const entry of outline) {
+        if (out.length >= 300) break
+        if (q && !`${entry.title} ${entry.index + 1}`.toLowerCase().includes(q)) continue
+        out.push({
+          label: '　'.repeat(Math.max(0, entry.level - 1)) + entry.title,
+          desc: '',
+          value: String(entry.index),
+          kind: 'chapter',
+        })
+      }
+      return out
+    }
+    window.__skiff_commands.define({
+      name: 'toc',
+      desc: 'jump to a heading',
+      placeholder: () => 'heading title',
+      preview: (arg) => rowsFor(arg),
+      complete: async (arg) => rowsFor(arg),
+      delay: 0,
+      run: (arg, item) => {
+        if (item && item.kind === 'chapter') {
+          jumpToHeading(Number(item.value))
+          return
+        }
+        const text = String(arg || '').trim()
+        if (!text || !outline.length) return
+        if (/^\d+$/.test(text)) {
+          jumpToHeading(Number(text) - 1)
+          return
+        }
+        const lower = text.toLowerCase()
+        const match = outline.find((entry) => entry.title.toLowerCase().includes(lower))
+        if (match) jumpToHeading(match.index)
+      },
+    })
+  }
+
+  // ------------------------------ zoom / keys / export ------------------------------
+
+  function applyFont() {
+    const px = Math.round(baseFontSize * zoom * 100) / 100
+    document.documentElement.style.setProperty('--md-font-size', px + 'px')
+  }
+
+  function setZoom(next) {
+    const clamped = Math.min(4, Math.max(0.25, next))
+    if (clamped === zoom) return
+    const pos = computeLocator()
+    zoom = clamped
+    applyFont()
+    if (pos) jumpToLocator(pos.locator)
+  }
+
+  window.__skiff_reader = (op, arg) => {
+    try {
+      if (op === 'toc') {
+        if (window.__skiff_omnibar) window.__skiff_omnibar('toc')
+        return
+      }
+      if (op === 'next') return stepChapter(1)
+      if (op === 'prev') return stepChapter(-1)
+      if (op === 'zoomin') return setZoom(zoom * 1.15)
+      if (op === 'zoomout') return setZoom(zoom / 1.15)
+      if (op === 'zoomreset') return setZoom(1)
+      if (op === 'bookmark') return bookmarkCurrent()
+      if (op === 'goto') {
+        setTimeout(() => jumpToLocator(arg), 60)
+        return
+      }
+    } catch (e) {
+      if (window.__skiff_message) window.__skiff_message('reader: ' + (e && e.message ? e.message : e))
+    }
+  }
+
+  async function bookmarkCurrent() {
+    if (!pageId) return
+    const pos = computeLocator()
+    if (!pos) return
+    const chapter = currentChapterPath()
+    const answer = await ask('/bookmark', {
+      page_id: pageId,
+      title: chapter.title,
+      path: chapter.path,
+      locator: pos.locator,
+      percent: pos.percent,
+    })
+    if (window.__skiff_message) {
+      if (answer && answer.ok) window.__skiff_message('bookmarked ' + chapter.title)
+      else window.__skiff_message('bookmark failed: ' + ((answer && answer.err) || 'no answer'))
+    }
+  }
+
+  // `M`: back to the page this markdown came from (frontmatter's url).
+  window.__skiff_md_source = () => {
+    if (!mdSource) {
+      if (window.__skiff_message) window.__skiff_message('this document names no source')
+      return
+    }
+    location.href = mdSource
+  }
+
+  // `m` on a markdown document exports the source body itself (the reader adds the frontmatter).
+  window.__skiff_book_markdown = async () => {
+    const title = bookTitle || meta.title || 'document'
+    const markdown = String(mdBody || '').trimEnd() + '\n'
+    if (!markdown.trim()) return { ok: false, err: 'nothing to export' }
+    return { ok: true, markdown, url: docBase, title, filename: '{title}' }
+  }
+
+  window.__skiff_reader_info = () => ({
+    page: Math.max(0, headingIndexFromScroll()) + 1,
+    total: Math.max(1, outline.length),
+  })
+
+  // ------------------------------ boot ------------------------------
+
+  applyFont()
+  defineTocCommand()
+  window.addEventListener('scroll', onScroll, { passive: true })
+  setStatus('')
+  restorePosition()
+}

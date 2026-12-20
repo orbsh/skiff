@@ -566,6 +566,33 @@ fn a_document_gets_one_pinned_root_and_view_rows_under_it() {
 }
 
 #[test]
+fn a_markdown_document_is_an_ebook_like_the_other_readers() {
+    let daemon = Daemon::start();
+    let url = "file:///home/reader/brief.md";
+    let first = daemon.call(json!({"verb": "/page_open", "target_id": "w1", "url": url}));
+    assert_eq!(first["ok"], json!(true), "{first}");
+    let view = first["page_id"].as_u64().expect("view id");
+    let root = first["root_id"].as_u64().expect("root id");
+    assert_ne!(view, root, "{first}");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["pinned"], json!(true), "{got_root}");
+    assert_eq!(got_root["page"]["url"], json!(url), "{got_root}");
+    assert_eq!(got_root["page"]["title"], json!("brief.md"), "{got_root}");
+
+    let book = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view,
+        "path": ["Intro", "Why"],
+        "locator": "md:2:0.2500",
+    }));
+    assert_eq!(book["ok"], json!(true), "{book}");
+    assert_eq!(book["created"], json!(2), "{book}");
+    let section = book["page_id"].as_u64().expect("bookmark id");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": section}));
+    assert_eq!(got["page"]["url"], json!(format!("{url}#skiff=md:2:0.2500")), "{got}");
+}
+
+#[test]
 fn a_chapter_row_focuses_a_live_view_and_jumps_to_its_locator() {
     let daemon = Daemon::start();
     let mut window = Window::register(&daemon, 1);

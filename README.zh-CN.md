@@ -11,7 +11,7 @@ skiff 是 mudra 的继任者。mudra 驱动的不是自己的浏览器：它启�
 传统浏览把 PDF、EPUB 和 RSS 当成外来格式：先下载文件，再用另一个阅读器打开，或者把订阅地址粘进别的应用。skiff 把这种立场称为**无缝模式**：文档与订阅就是普通页面——同一个窗口、同一套键表、同一张存储行、同一棵标签森林和同一个索引。
 
 - **PDF 与 EPUB** 在窗口内的 `skiff://reader/` 打开（PDF 用 pdf.js；EPUB 的章节由 zip 提供，放在禁用脚本的 iframe 中堆叠）。进度、目录、页内查找、提示、链接、书签和 markdown 导出都沿用普通键表；书签是一个索引行，一本书只有一个根行，侧窗视图是它子树里的副本。本地文件与远程 PDF 分块读取（远程 PDF 走 HTTP Range）；阅读设置（字号、行宽、主题、缩放、远程资源）在 `reader { }` 配置组。`read --raw <pdf>` 把表单/脚本 PDF 交给 Chromium 自带的查看器。
-- **Markdown** 文件（`file://*.md`，例如导出文件和 agent 简报）由注入的 markdown 脚本在页面内渲染：标题、行内标记与链接、嵌套列表、引用、围栏代码、GFM 表格和分隔线；frontmatter 里的 title 成为页面标题，`M` 回到它 `url` 指向的页面。
+- **Markdown** 文件（`file://*.md`，例如导出文件和 agent 简报）走同一个阅读器（`skiff://reader/`）：浏览器提供文本，壳内渲染标题、行内标记与链接、嵌套列表、引用、围栏代码、GFM 表格和分隔线；标题就是目录和章节跳转，阅读位置与书签像 ebook 一样工作，frontmatter 里的 title 成为页面标题，`M` 回到它 `url` 指向的页面。索引的类型筛选把 Markdown 计为 ebook。
 - **RSS 与 Atom** 用 omnibar 命令 `feed <url>`（或 `/feed_add`）订阅。一个订阅就是一个 page 行；打开它是两栏的订阅页（左条目标题列表，右内容预览）。条目是订阅内容，不是 page 行——只有在把条目用新 page 打开时才生成子行。daemon 每 30 分钟做一次条件 GET 刷新，`/feed_refresh` 可强制刷新。索引的类型筛选区分 全部 / web / rss / ebook；源页照常有标签、rank、comment、pin 和删除。
 
 设计记录见 `docs/ADR-0012-reading-documents.md` 与 `docs/ADR-0013-feeds.md`。

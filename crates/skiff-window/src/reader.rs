@@ -1,7 +1,7 @@
 //! `skiff://reader/` — the document reading surface (ADR-0012).
 //!
 //! A book is still an ordinary page row whose url is the document address (`file:///…/a.pdf`,
-//! `https://…/paper.pdf`). Opening that address does not load the raw document into the tab; the
+//! `https://…/paper.pdf`, `file:///…/note.md`). Opening that address does not load the raw document into the tab; the
 //! browser process registers it in a small document registry and loads `skiff://reader/?doc=<id>`,
 //! a page skiff itself serves (shell assets embedded beside the console dist, document bytes under
 //! `/doc/<id>/…`). Keeping the shell and the document bytes on one host is what makes the reader
@@ -32,6 +32,7 @@ const MAX_REMOTE_BYTES: usize = 256 * 1024 * 1024;
 pub enum Kind {
     Pdf,
     Epub,
+    Md,
 }
 
 impl Kind {
@@ -42,6 +43,8 @@ impl Kind {
             Some(Kind::Pdf)
         } else if lower.ends_with(".epub") {
             Some(Kind::Epub)
+        } else if lower.ends_with(".md") {
+            Some(Kind::Md)
         } else {
             None
         }
@@ -51,6 +54,7 @@ impl Kind {
         match self {
             Kind::Pdf => "pdf",
             Kind::Epub => "epub",
+            Kind::Md => "md",
         }
     }
 
@@ -58,6 +62,7 @@ impl Kind {
         match self {
             Kind::Pdf => "application/pdf",
             Kind::Epub => "application/epub+zip",
+            Kind::Md => "text/markdown",
         }
     }
 }
@@ -71,7 +76,7 @@ pub fn is_raw_marker(url: &str) -> bool {
     fragment.split('&').any(|part| part == "skiff-raw")
 }
 
-/// A document address: `.pdf` / `.epub` path suffix, query and fragment ignored.
+/// A document address: `.pdf` / `.epub` / `.md` path suffix, query and fragment ignored.
 pub fn is_document_url(url: &str) -> bool {
     if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) {
         return false;
@@ -88,6 +93,8 @@ fn strip_query(url: &str) -> &str {
 
 /// Percent-decode a `file://` URL path into a filesystem path.
 fn file_url_to_path(url: &str) -> Option<std::path::PathBuf> {
+    // A fragment names a reading position (`#skiff=…`), not part of the file name.
+    let url = url.split('#').next().unwrap_or(url);
     let rest = url.strip_prefix("file://")?;
     // `file:///path` → `/path`; `file://localhost/path` → `/path`; `file://host/path` unsupported.
     let path = if rest.starts_with('/') {
@@ -452,10 +459,18 @@ pub fn create(url: &str) -> ResourceHandler {
         ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
     ];
     if asset == "index.html" {
-        headers.push((
-            "Content-Security-Policy".to_string(),
-            "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self'".to_string(),
-        ));
+        // Markdown documents render in this shell: their relative local images come through the
+        // same-origin `/doc/<id>/asset/` route, while remote images follow `reader { remoteAssets }`
+        // like EPUB's remote-asset switch.
+        let remote = if crate::app::reader_remote_assets() {
+            " https: http:"
+        } else {
+            ""
+        };
+        let policy = format!(
+            "default-src 'self' data: blob:; img-src 'self' data: blob:{remote}; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self'"
+        );
+        headers.push(("Content-Security-Policy".to_string(), policy));
     }
     resource(200, mime, text, data.into_owned(), headers, None)
 }
@@ -547,6 +562,11 @@ fn doc_resource(doc: Arc<Doc>, entry: &str, range: Option<(u64, u64)>) -> Resour
     if doc.kind == Kind::Epub {
         return epub_resource(&doc, entry);
     }
+    if doc.kind == Kind::Md
+        && let Some(rel) = entry.strip_prefix("asset/")
+    {
+        return md_asset_resource(&doc, rel);
+    }
     if entry != "file" && !entry.is_empty() {
         return error(404, "no such document entry");
     }
@@ -631,6 +651,58 @@ fn doc_resource(doc: Arc<Doc>, entry: &str, range: Option<(u64, u64)>) -> Resour
         Source::RemoteStreaming => stream_resource(doc, range),
         Source::Unsupported(url) => error(400, &format!("unsupported document source {url}")),
     }
+}
+
+/// A relative image in a local markdown document: served from the document's own directory.
+///
+/// Chromium will not load `file:` subresources from a custom-scheme page, so the reader shell asks
+/// for them here. Image types only, and the canonical path must stay under the document's directory
+/// (a `..#other/x.png` is refused) — the same confinement EPUB gets from its zip.
+fn md_asset_resource(doc: &Doc, rel: &str) -> ResourceHandler {
+    let Source::Local(path) = &doc.source else {
+        return error(404, "no local markdown asset");
+    };
+    let Some(norm) = normalize_zip_path(rel) else {
+        return error(404, "no such document entry");
+    };
+    let (mime, _, _) = epub_entry_mime(&norm);
+    if !mime.starts_with("image/") {
+        return error(404, "unsupported markdown asset");
+    }
+    let Some(dir) = path.parent() else {
+        return error(404, "document has no directory");
+    };
+    let Ok(base) = std::fs::canonicalize(dir) else {
+        return error(404, "cannot read document directory");
+    };
+    let Ok(target) = std::fs::canonicalize(dir.join(&norm)) else {
+        return error(404, "no such document asset");
+    };
+    if !target.starts_with(&base) {
+        return error(403, "asset outside document directory");
+    }
+    let Ok(meta) = std::fs::metadata(&target) else {
+        return error(404, "no such document asset");
+    };
+    if !meta.is_file() {
+        return error(404, "no such document asset");
+    }
+    if meta.len() > MAX_EPUB_ENTRY_BYTES {
+        return error(413, "document asset too large");
+    }
+    let Ok(bytes) = std::fs::read(&target) else {
+        return error(500, "cannot read document asset");
+    };
+    resource_lifetime(
+        200,
+        mime,
+        bytes,
+        vec![
+            ("Cache-Control".into(), "no-store".into()),
+            ("Access-Control-Allow-Origin".into(), "*".into()),
+            ("X-Content-Type-Options".into(), "nosniff".into()),
+        ],
+    )
 }
 
 fn error(status: i32, message: &str) -> ResourceHandler {

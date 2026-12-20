@@ -139,3 +139,79 @@ html, body {
   background-color: rgb(180 0 170 / 0.25);
   border-radius: 4px;
 }
+/* Markdown: one card holding the rendered document, following the reader theme. */
+:root {
+  --reader-md-bg: #ffffff;
+  --reader-md-fg: #1b1d21;
+  --reader-md-muted: rgba(27, 29, 33, 0.72);
+  --reader-md-rule: rgba(27, 29, 33, 0.18);
+  --reader-md-code: rgba(27, 29, 33, 0.07);
+}
+html[data-theme="dark"] {
+  --reader-md-bg: #1e2024;
+  --reader-md-fg: #d7dae0;
+  --reader-md-muted: rgba(215, 218, 224, 0.72);
+  --reader-md-rule: rgba(215, 218, 224, 0.18);
+  --reader-md-code: rgba(215, 218, 224, 0.09);
+}
+.md-doc {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: min(100%, var(--reader-line-width, 760px));
+  padding: 2.5em clamp(1.25em, 4vw, 3em) 5em;
+  background: var(--reader-md-bg);
+  color: var(--reader-md-fg);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  font: var(--md-font-size, var(--reader-font-size, 16px))/1.66 system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+  overflow-wrap: anywhere;
+}
+.md-doc > :first-child {
+  margin-top: 0;
+}
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 {
+  line-height: 1.28;
+  margin: 1.7em 0 0.55em;
+}
+.md-doc h1 { font-size: 1.62em; }
+.md-doc h2 { font-size: 1.3em; }
+.md-doc h3 { font-size: 1.1em; }
+.md-doc p { margin: 0 0 1em; }
+.md-doc img { max-width: 100%; height: auto; border-radius: 3px; }
+.md-doc pre {
+  overflow-x: auto;
+  padding: 0.8em 1em;
+  border-radius: 6px;
+  background: var(--reader-md-code);
+}
+.md-doc code {
+  font: 0.9em/1.45 ui-monospace, "JetBrains Mono", monospace;
+}
+.md-doc :not(pre) > code {
+  padding: 0.12em 0.38em;
+  border-radius: 4px;
+  background: var(--reader-md-code);
+}
+.md-doc blockquote {
+  margin: 0 0 1em;
+  padding-left: 1em;
+  border-left: 3px solid var(--reader-md-rule);
+  color: var(--reader-md-muted);
+}
+.md-doc table {
+  border-collapse: collapse;
+  margin: 0 0 1em;
+}
+.md-doc th, .md-doc td {
+  padding: 0.35em 0.6em;
+  border: 1px solid var(--reader-md-rule);
+}
+.md-doc a {
+  color: inherit;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+}
+.md-doc hr {
+  border: 0;
+  border-top: 1px solid var(--reader-md-rule);
+  margin: 2em 0;
+}

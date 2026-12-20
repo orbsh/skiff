@@ -700,13 +700,13 @@ fn doc_base_url(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
-/// Whether `url` names a document skiff reads (`.pdf` / `.epub`, query and fragment ignored).
+/// Whether `url` names a document skiff reads (`.pdf` / `.epub` / `.md`, query and fragment ignored).
 fn is_document_url(url: &str) -> bool {
     let base = doc_base_url(url);
     let path = base.split('?').next().unwrap_or(base);
     let lower = path.to_ascii_lowercase();
     (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://"))
-        && (lower.ends_with(".pdf") || lower.ends_with(".epub"))
+        && (lower.ends_with(".pdf") || lower.ends_with(".epub") || lower.ends_with(".md"))
 }
 
 /// The best title a document url offers before the reader reports one: its file name.

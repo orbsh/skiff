@@ -94,7 +94,7 @@ async function boot() {
     setStatus('cannot read document metadata: ' + (e && e.message ? e.message : e), true)
     return
   }
-  if (meta.kind !== 'pdf' && meta.kind !== 'epub') {
+  if (meta.kind !== 'pdf' && meta.kind !== 'epub' && meta.kind !== 'md') {
     setStatus(`unsupported document type ${meta.kind || '?'}`, true)
     document.title = meta.title || meta.url || 'reader'
     return
@@ -143,6 +143,27 @@ async function boot() {
     if (answer && answer.config) readerConfig = answer.config
   } catch (_) {}
   const readerSettings = applyReaderConfig(readerConfig)
+
+  if (meta.kind === 'md') {
+    try {
+      const { bootMd } = await import('/md.js')
+      await bootMd({
+        docId,
+        meta,
+        pageId,
+        progressPageId,
+        saved,
+        root,
+        setStatus,
+        ask,
+        sleep,
+        config: readerSettings,
+      })
+    } catch (e) {
+      setStatus('markdown reader failed: ' + (e && e.message ? e.message : e), true)
+    }
+    return
+  }
 
   if (meta.kind === 'epub') {
     try {

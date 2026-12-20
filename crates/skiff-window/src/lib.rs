@@ -309,7 +309,7 @@ pub fn collect(cache_dir: &Path, url: &str, out: &Path, scripts: bool) -> Result
     collect::run(cache_dir, &url, out, scripts)
 }
 
-/// Whether `url` is a document skiff has a reader for (`.pdf` / `.epub`).
+/// Whether `url` is a document skiff has a reader for (`.pdf` / `.epub` / `.md`).
 pub fn is_document_url(url: &str) -> bool {
     reader::is_document_url(url)
 }

@@ -410,11 +410,11 @@ export function mount(scope) {
         return p.last_open || 0;
     };
     const isActive = (id) => id === activeId || activeIds.has(id);
-    // A page's type for the header filter: documents are `.pdf`/`.epub` by url suffix (the same rule
-    // the reader route uses); a future feed row carries `kind: "rss"`; everything else is a web page.
+    // A page's type for the header filter: documents are `.pdf`/`.epub`/`.md` by url suffix (the same
+    // rule the reader route uses); a future feed row carries `kind: "rss"`; everything else is a web page.
     const pageType = (p) => {
         const path = String(p.url || "").split(/[?#]/)[0].toLowerCase();
-        if (path.endsWith(".pdf") || path.endsWith(".epub"))
+        if (path.endsWith(".pdf") || path.endsWith(".epub") || path.endsWith(".md"))
             return "ebook";
         if (p.kind === "rss")
             return "rss";
@@ -702,7 +702,7 @@ export function mount(scope) {
         const instance = !p.closed ? pageInstances.get(p.id) : undefined;
         const sidecar = instance != null && instance > 0;
         const docPath = String(p.url || "").split(/[?#]/)[0].toLowerCase();
-        const docKind = p.kind === "rss" ? "rss" : docPath.endsWith(".pdf") ? "pdf" : docPath.endsWith(".epub") ? "epub" : "";
+        const docKind = p.kind === "rss" ? "rss" : docPath.endsWith(".pdf") ? "pdf" : docPath.endsWith(".epub") ? "epub" : docPath.endsWith(".md") ? "md" : "";
         const stateHint = p.pinned ? "pinned — unpin to delete"
             : p.closed ? "Delete from the list"
                 : sidecar ? `Close sidecar ${instance} window` : "Close window";
@@ -718,8 +718,8 @@ export function mount(scope) {
         }
         else if (sidecar) {
             // Role container is the four corners with the sidecar digit; the format is the stroke weight:
-            // web stroke 1, EPUB thicker hollow, PDF solid-looking thicker, RSS rounded corners.
-            const cornerStroke = docKind === "pdf" ? "2.2" : docKind === "epub" ? "1.8" : "1";
+            // web stroke 1, ebook (EPUB/MD) thicker hollow, PDF solid-looking thicker, RSS rounded corners.
+            const cornerStroke = docKind === "pdf" ? "2.2" : docKind === "epub" || docKind === "md" ? "1.8" : "1";
             const cornerPath = docKind === "rss"
                 ? "M3.7 6.8V4.5Q3.7 3.7 4.5 3.7h2.3M9.2 3.7h2.3q.8 0 .8.8v2.3M12.3 9.2v2.3q0 .8-.8.8H9.2M6.8 12.3H4.5q-.8 0-.8-.8V9.2"
                 : "M3.7 6.3V3.7h2.6M9.7 3.7h2.6v2.6M12.3 9.7v2.6h-2.6M6.3 12.3H3.7V9.7";
@@ -729,8 +729,8 @@ export function mount(scope) {
             ]));
         }
         else {
-            // Main window square: web thin hollow; EPUB thick hollow; PDF filled (pinned shows a hole dot);
-            // RSS hollow with rounded corners.
+            // Main window square: web thin hollow; ebook (EPUB/MD) thick hollow; PDF filled (pinned shows a
+            // hole dot); RSS hollow with rounded corners.
             if (docKind === "pdf") {
                 stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true" }, [
                     svg("rect", { x: "3", y: "3", width: "10", height: "10", fill: "currentColor", stroke: "none" }),
@@ -744,7 +744,7 @@ export function mount(scope) {
                 ]));
             }
             else {
-                const stroke = docKind === "epub" ? "2" : "1";
+                const stroke = docKind === "epub" || docKind === "md" ? "2" : "1";
                 stateBtn.appendChild(svgIcon("svg", { width: "16", height: "16", viewBox: "0 0 16 16", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": stroke, "stroke-linejoin": "round" }, [
                     svg("path", { d: "M3 3h10v10H3z" }),
                     ...(p.pinned ? [svg("rect", { x: "6.5", y: "6.5", width: "3", height: "3", fill: "currentColor", stroke: "none" })] : []),

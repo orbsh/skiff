@@ -81,7 +81,7 @@ instead of replacing the page; reload and `#fragment` jumps stay in place.
 | `w` / `r` | `historyBack` / `historyForward` | back / forward in the page's own history |
 | `f` | `reload` | reload (an error page with a remembered failed url retries that url) |
 | `m` | `exportMd` | export the page as markdown (ADR-0008) |
-| `M` | `openSource` | on a rendered local markdown document (`file://*.md`), open the page its frontmatter's `url` names; a document without one flashes that it names no source |
+| `M` | `openSource` | on a markdown document open in the reader (`file://*.md`), open the page its frontmatter's `url` names; a document without one flashes that it names no source |
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
 | `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position. On the index (`skiff://panel/`) `/` opens the index search overlay instead — same logic as the old header search box (typing filters loaded rows, Enter recalls on the store, Esc/× clears and closes), not in-page text find |
 | `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
