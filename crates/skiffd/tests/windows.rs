@@ -429,6 +429,55 @@ fn set_comment_travels_in_page_reads() {
 }
 
 #[test]
+fn ctx_pages_title_filter_matches_titles_only() {
+    let daemon = Daemon::start();
+    let mut ids = Vec::new();
+    for (i, (url, title)) in [
+        ("https://example.com/logs/ago", "Monthly Notes"),
+        ("https://example.com/one", "Chicago Trip"),
+        ("https://example.com/two", "Santiago Guide"),
+        ("https://example.com/three", "Django Notes"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let opened = daemon.call(json!({
+            "verb": "/page_open",
+            "target_id": format!("w{}", i + 1),
+            "url": url,
+        }));
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        let page = opened["page_id"].as_u64().expect("page id");
+        let set = daemon.call(json!({
+            "verb": "/page_title",
+            "page_id": page,
+            "title": title,
+        }));
+        assert_eq!(set["ok"], json!(true), "{set}");
+        ids.push((page, title));
+    }
+    let hit_ids = |q: &str| -> Vec<u64> {
+        let answer = daemon.call(json!({ "verb": "/ctx_pages", "q": q }));
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        let mut got: Vec<u64> = answer["pages"]
+            .as_array()
+            .map(|rows| rows.iter().filter_map(|r| r["id"].as_u64()).collect())
+            .unwrap_or_default();
+        got.sort_unstable();
+        got
+    };
+    let id_of = |title: &str| ids.iter().find(|(_, t)| *t == title).unwrap().0;
+    let mut want = vec![id_of("Chicago Trip"), id_of("Santiago Guide")];
+    want.sort_unstable();
+    // The address contains "ago" (and "logs"), but only title matches count.
+    assert_eq!(hit_ids("ago"), want);
+    assert!(hit_ids("logs").is_empty());
+    assert_eq!(hit_ids("chicago"), vec![id_of("Chicago Trip")]);
+    assert_eq!(hit_ids("CHICAGO trip"), vec![id_of("Chicago Trip")]);
+    assert!(hit_ids("zzzz").is_empty());
+}
+
+#[test]
 fn set_progress_travels_in_page_reads() {
     let daemon = Daemon::start();
     let opened = daemon

@@ -158,6 +158,11 @@ default {
         opacity 0.62                 // panel alpha; lower = more frost, higher = more colour
     }
 
+    search {
+        next "n" // index search: next hit key while walking results (Tab or Down enters selection)
+        prev "p" // index search: previous hit key while walking results
+    }
+
     progress {
         height 2                   // page-load bar thickness px; 0 = no bar
         colors "oklch(0.832 0.159 83), oklch(0.765 0.158 110.8)" // stops, comma separated: one flat colour at a time, walks yellow -> green

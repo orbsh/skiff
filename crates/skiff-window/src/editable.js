@@ -122,8 +122,9 @@
       if (event.key !== 'Escape' || event.defaultPrevented) return
       const target = activeTextElement()
       if (!target) return
-      // The omnibar's field and the status bar's comment editor own Esc: they close their own panel.
-      if (target.closest && (target.closest('#__skiff_omnibar') || target.closest('.comment-card'))) return
+      // The omnibar's field, the comment editor and the index search bar own Esc: they close
+      // their own panel or leave their results walk; the page must not blur them first.
+      if (target.closest && (target.closest('#__skiff_omnibar') || target.closest('.comment-card') || target.closest('.index-search'))) return
       event.preventDefault()
       event.stopPropagation()
       try {

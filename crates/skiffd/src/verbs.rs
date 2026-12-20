@@ -539,7 +539,8 @@ impl Verbs {
     }
 
     /// Every undeleted page of every instance, closed ones included (the console strikes them through
-    /// and offers ↻/🗑). A non-empty `q` is the Enter path: the store's page recall shapes the list.
+    /// and offers ↻/🗑). A non-empty `q` filters by title (`pages_by_title`): the server returns only
+    /// rows whose title contains the query's tokens.
     /// An absent `ctx` means every instance — the list is history, and closing the last window must not
     /// blank it.
     fn ctx_pages(&self, req: &Value) -> Result<Value, String> {
@@ -559,7 +560,7 @@ impl Verbs {
         } else {
             Some(
                 self.store
-                    .pages_by_fragment(&q)
+                    .pages_by_title(&q)
                     .map_err(err)?
                     .into_iter()
                     .map(|(k, _)| k.id)
@@ -1146,6 +1147,9 @@ impl Verbs {
                 "setting: {key} must be one of {}",
                 choices.join(", ")
             ));
+        }
+        if matches!(key, "searchNext" | "searchPrev") && skiff_keys::parse_key(&text).is_none() {
+            return Err(format!("setting: {key} must be a key such as n or Alt+n"));
         }
         let (id, created) = self.store.setting_put(key, &text, now_ms()).map_err(err)?;
         if self.reload_config() {

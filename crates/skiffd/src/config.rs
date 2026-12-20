@@ -140,6 +140,13 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        // The index search's results-walk keys. The console's page reads them,
+        // not the global pre-key table: they are live only while results are
+        // being walked, so n and p do not steal keys from ordinary pages.
+        "search",
+        &[("next", "searchNext"), ("prev", "searchPrev")],
+    ),
+    (
         "progress",
         &[("height", "progressHeight"), ("colors", "progressColors")],
     ),
@@ -372,6 +379,11 @@ const GROUP_META: &[(&str, &str, &str)] = &[
         "Appearance of the in-page search bar opened with /.",
     ),
     (
+        "search",
+        "Index search",
+        "Keys used while walking index search results (Tab or Down from the search box enters the walk).",
+    ),
+    (
         "progress",
         "Loading bar",
         "The thin progress bar shown while a page loads.",
@@ -479,6 +491,9 @@ const LABELS: &[(&str, &str)] = &[
     ("findBg", "Bar background"),
     ("findFg", "Bar text colour"),
     ("findOpacity", "Bar opacity"),
+    // Index search
+    ("searchNext", "Next hit key"),
+    ("searchPrev", "Previous hit key"),
     // Loading bar
     ("progressHeight", "Bar thickness"),
     ("progressColors", "Progress colours"),
@@ -686,6 +701,15 @@ const HELP: &[(&str, &str)] = &[
     (
         "findOpacity",
         "Opacity of the find bar background, from 0 (transparent) to 1 (solid).",
+    ),
+    // Index search
+    (
+        "searchNext",
+        "Key that moves to the next title match while walking index search results (for example n or Alt+n).",
+    ),
+    (
+        "searchPrev",
+        "Key that moves to the previous title match while walking index search results (for example p or Alt+p).",
     ),
     // Loading bar
     (
@@ -1720,6 +1744,8 @@ scroll { stepLines 4 }
         assert_eq!(cfg["scrollStepLines"], json!(1));
         assert_eq!(cfg["cmdBg"], json!("oklch(0.956 0.055 96.2)"));
         assert_eq!(cfg["cmdFg"], json!("oklch(0.344 0.007 48.5)"));
+        assert_eq!(cfg["searchNext"], json!("n"));
+        assert_eq!(cfg["searchPrev"], json!("p"));
         assert_eq!(cfg["cmdScrollbar"], json!(2));
         assert_eq!(cfg["progressHeight"], json!(2));
         assert_eq!(

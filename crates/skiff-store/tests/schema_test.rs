@@ -246,14 +246,14 @@ fn page_children_subtree() {
     assert_eq!(kids[0].1.url, "https://c.test");
 }
 
-// ================= Page: ranked recall over the addressing text =================
+// ================= Page: title-only filter =================
 
 #[test]
-fn pages_by_fragment_recalls_and_ranks_the_addressing_text() {
-    // Contract: the addressing text (url + title, scheme stripped) is
-    // recalled by substring containment — the query's tokens, floor-free —
-    // and ranked by BM25, in one home. Soft-deleted rows are filtered and
-    // contribute to no statistic.
+fn pages_by_title_filters_on_the_title_alone() {
+    // Contract: the index search filter matches titles only — every
+    // whitespace-separated query token is contained in the title
+    // case-insensitively. The address is not searched, and soft-deleted rows
+    // are absent.
     let (_d, s) = open_tmp();
     s.pages
         .put(
@@ -297,17 +297,15 @@ fn pages_by_fragment_recalls_and_ranks_the_addressing_text() {
         )
         .unwrap();
 
-    // a fragment of the address, anywhere in it, drags in nothing else —
-    // the soft-deleted row 3 (same addressing text as row 1) stays out
-    let hits = s.pages_by_fragment("ycombinat").unwrap();
-    let got: Vec<u64> = hits.iter().map(|(k, _)| k.id).collect();
-    assert_eq!(got, vec![1], "{got:?}");
-    assert_eq!(hits[0].1.url, "https://news.ycombinator.com/item?id=1");
-    assert!(s.pages_by_fragment("zzzz").unwrap().is_empty());
+    // a fragment of the address is not a title match
+    assert!(s.pages_by_title("ycombinat").unwrap().is_empty());
+    assert!(s.pages_by_title("rust-lang").unwrap().is_empty());
+    assert!(s.pages_by_title("https").unwrap().is_empty());
+    assert!(s.pages_by_title("zzzz").unwrap().is_empty());
 
-    // the title is part of the addressing text, case-insensitively
+    // case-insensitive title containment; the soft-deleted row stays out
     let ids: Vec<u64> = s
-        .pages_by_fragment("HACKER")
+        .pages_by_title("HACKER")
         .unwrap()
         .iter()
         .map(|(k, _)| k.id)
@@ -315,24 +313,27 @@ fn pages_by_fragment_recalls_and_ranks_the_addressing_text() {
     assert!(ids.contains(&1) && ids.contains(&4), "{ids:?}");
     assert!(!ids.contains(&3), "the soft-deleted row stays out");
 
-    // ranking: the row containing both tokens leads the one containing one
-    let hits = s.pages_by_fragment("hacker news").unwrap();
-    assert_eq!(hits[0].0.id, 1, "1 matches both words, 4 only the first");
+    // every token must be present in the title
+    let hits = s.pages_by_title("hacker news").unwrap();
+    let ids: Vec<u64> = hits.iter().map(|(k, _)| k.id).collect();
+    assert_eq!(ids, vec![1], "{ids:?}");
+    assert_eq!(hits[0].1.url, "https://news.ycombinator.com/item?id=1");
 
-    // no floor: a two-letter fragment is a token like any other. The old
-    // sub-three-gram query was an honest empty — a page the caller cannot
-    // reach however it types it.
+    // substring two-letter token works too; row 2's title does not contain it
     let ids: Vec<u64> = s
-        .pages_by_fragment("ne")
+        .pages_by_title("ne")
         .unwrap()
         .iter()
         .map(|(k, _)| k.id)
         .collect();
-    assert_eq!(ids, vec![1], "only row 1's address/title contains \"ne\"");
-
-    // the scheme is not part of the addressing text: it is the one part of
-    // a URL that says nothing about which page it is
-    assert!(s.pages_by_fragment("https").unwrap().is_empty());
+    assert_eq!(ids, vec![1], "{ids:?}");
+    let ids: Vec<u64> = s
+        .pages_by_title("rust")
+        .unwrap()
+        .iter()
+        .map(|(k, _)| k.id)
+        .collect();
+    assert_eq!(ids, vec![2], "{ids:?}");
 }
 
 #[test]

@@ -63,8 +63,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
    and the log sat at 31 (measured), which is the drift this bar is meant to
    stop. */
 .hdr .b { height: var(--cap-h); padding: 0 8px; display: inline-flex; align-items: center; }
-/* The index search overlay: `/` opens it; typing filters the loaded rows, Enter recalls on the
-   store, Escape clears and closes. It is not the page find bar (that stays on ordinary pages). */
+/* The index search overlay: `/` opens it; typing asks the daemon for title matches and the tree
+   shows only those rows. Tab/↓ enters the results walk (n/p move the selection), Enter opens the
+   selected row in a background tab, Escape clears and closes. It is not the page find bar. */
 .index-search { position: fixed; top: 8px; right: 8px; z-index: 2147483647;
                 display: flex; align-items: center; gap: 6px; padding: 4px 6px;
                 border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
@@ -74,6 +75,9 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
                    border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 22em;
                    min-width: 10em; flex: 0 1 22em; }
 .index-search .q:focus { outline: none; border-color: var(--sel); }
+.index-search.nav .q { border-color: var(--on); background: var(--panel); }
+.index-search .search-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.index-search .search-count:empty { display: none; }
 .index-search .b { height: var(--cap-h); padding: 0 6px; display: inline-flex; align-items: center;
                    cursor: pointer; }
 /* The page filter: a sliding capsule with All / unread / pin, each carrying its own drawn mark.
@@ -336,6 +340,14 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
   border-radius: 1px; background: var(--on); pointer-events: none;
 }
 .node.on:not(.closed) > .ncard .link { color: var(--sel); }
+/* The index search's current hit: a brighter row than hover, with a cyan rule on the left, so
+   Tab/↓ can hand the keyboard to the list and n/p has a visible place to move. */
+.node.sel > .ncard { background: var(--hover); border-radius: 6px; position: relative;
+  box-shadow: inset 2px 0 0 var(--sel); }
+.node.sel > .ncard .link { color: var(--fg); }
+.node.sel > .ncard:hover { background: var(--hover); }
+/* The query tokens in a title while the title filter is active. */
+.link mark.hit { background: var(--on); color: var(--on-sel); border-radius: 2px; padding: 0 1px; }
 /* tags stay on the link's line; more capsules than fit scroll sideways */
 /* ONE pill for the whole row, not a pill per tag: this strip is a single control
    (read, remove, add), so it reads as one box and the ＋ closes it on the right. */

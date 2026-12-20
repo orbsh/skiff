@@ -33,6 +33,27 @@ function isBrief(url: string): boolean {
   return typeof url === "string" && url.startsWith("skiff://") && url.includes("brief");
 }
 
+/// Does a keydown event carry the `spec` shortcut? Mirrors skiff-keys::parse_key: optional
+/// Alt+/Shift+ prefixes, one ASCII char (or Space); a Shift on a letter becomes the uppercase glyph.
+function matchesKeySpec(ev: KeyboardEvent, spec: string): boolean {
+  if (ev.ctrlKey || ev.metaKey) return false;
+  let rest = String(spec || "").trim();
+  if (!rest) return false;
+  let alt = false;
+  let shift = false;
+  for (;;) {
+    if (rest.startsWith("Alt+")) { alt = true; rest = rest.slice(4); }
+    else if (rest.startsWith("Shift+")) { shift = true; rest = rest.slice(6); }
+    else break;
+  }
+  let ch = rest === "Space" || rest === "space" || rest === "SPC" || rest === " " ? " " : rest;
+  if (Array.from(ch).length !== 1) return false;
+  if (shift && /^[a-z]$/.test(ch)) ch = ch.toUpperCase();
+  if (ev.altKey !== alt) return false;
+  const key = ev.key === " " ? " " : ev.key;
+  return key === ch;
+}
+
 export function mount(scope: Scope): View {
   const saved: any = (() => {
     try { return JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); } catch { return {}; }
@@ -54,6 +75,14 @@ export function mount(scope: Scope): View {
   let rowPad = Number(saved.rowPad) || 2;
   let qtext = "";
   let qrun = "";
+  let searchNav = false;
+  let searchSel = 0;
+  let searchHits: Page[] = [];
+  let selectedHitId = 0;
+  let searchTimer = 0;
+  let loadSeq = 0;
+  let searchNextSpec = "n";
+  let searchPrevSpec = "p";
   let limit = PAGE_BATCH;
   let activeId: number | null = activePage[0]();
   let prevActiveId: number | null = activeId;
@@ -94,39 +123,131 @@ export function mount(scope: Scope): View {
   };
 
   // ---- header / index search ----
-  // The search box is not permanently in the header: `/` on the index opens this compact overlay
-  // (the console search, not the page find bar) and keeps the old box's logic — typing filters the
-  // loaded rows, Enter recalls on the store (`/ctx_pages { q }`), Escape clears both.
+  // `/` opens this compact filter over the index. Typing asks the daemon (`/ctx_pages { q }`,
+  // debounced) for rows whose *title* contains every query token, and the list shows only those
+  // hits. Enter opens/focuses the selected hit like `s` on an index row: `/tab_open { url, page_id }`
+  // raises a live row or opens a closed one in the foreground. Tab/↓ leaves the input for the
+  // results walk: n/p (config `search.next` / `search.prev`) move the selection, Enter opens it,
+  // `/` or Esc returns to the input; Esc from typing clears and closes. While the input is being
+  // edited n and p are ordinary characters.
   const searchBar = el("div", { class: "index-search", hidden: true });
+  const searchCount = el("span", { class: "search-count" });
   const qInput = el("input", {
-    class: "q", type: "text", placeholder: "filter — Enter searches the store",
-    onInput: (e: Event) => { qtext = (e.target as HTMLInputElement).value; renderTree(); },
+    class: "q", type: "text", placeholder: "filter titles — Tab/↓ selects, Enter opens",
+    onInput: (e: Event) => {
+      qtext = (e.target as HTMLInputElement).value;
+      if (searchNav) { searchNav = false; searchBar.classList.remove("nav"); }
+      scheduleSearch();
+    },
     onKeydown: (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        qrun = (qInput as HTMLInputElement).value;
-        void loadPages();
-      } else if (e.key === "Escape") {
+      if (e.isComposing) return;
+      if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        cancelSearch();
+        if (searchNav) leaveSearchNav(true);
+        else cancelSearch();
+        return;
+      }
+      if (searchNav) {
+        if (matchesKeySpec(e, searchNextSpec)) { e.preventDefault(); e.stopPropagation(); moveSearch(1); return; }
+        if (matchesKeySpec(e, searchPrevSpec)) { e.preventDefault(); e.stopPropagation(); moveSearch(-1); return; }
+        if (e.key === "Tab") { e.preventDefault(); e.stopPropagation(); moveSearch(e.shiftKey ? -1 : 1); return; }
+        if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); moveSearch(1); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); moveSearch(-1); return; }
+        if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); openSearchHit(); return; }
+        if (e.key === "/") { e.preventDefault(); e.stopPropagation(); leaveSearchNav(true); return; }
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          // A printable key that is not a walk key goes back to editing the query.
+          leaveSearchNav(false);
+          return;
+        }
+        return;
+      }
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); openSearchHit(); return; }
+      if (e.key === "Tab" || e.key === "ArrowDown") {
+        e.preventDefault(); e.stopPropagation(); enterSearchNav(); return;
       }
     },
   });
+  const applyCommittedSearch = () => {
+    const next = qtext.trim();
+    if (next === qrun) return;
+    qrun = next;
+    searchSel = 0;
+    void loadPages();
+  };
+  const scheduleSearch = () => {
+    if (searchTimer) { window.clearTimeout(searchTimer); searchTimer = 0; }
+    if (!qtext.trim()) { applyCommittedSearch(); return; }
+    searchTimer = window.setTimeout(() => { searchTimer = 0; applyCommittedSearch(); }, 120);
+  };
+  const enterSearchNav = () => {
+    if (!qrun || !searchHits.length) return;
+    searchNav = true;
+    searchBar.classList.add("nav");
+    renderTree();
+    scrollSelectedHit();
+  };
+  const leaveSearchNav = (selectInput: boolean) => {
+    if (!searchNav) return;
+    searchNav = false;
+    searchBar.classList.remove("nav");
+    renderTree();
+    const input = qInput as HTMLInputElement;
+    input.focus();
+    if (selectInput) input.select();
+  };
+  const moveSearch = (delta: number) => {
+    if (!searchHits.length) return;
+    searchNav = true;
+    searchBar.classList.add("nav");
+    searchSel = (searchSel + delta + searchHits.length) % searchHits.length;
+    if (searchSel >= limit) limit = Math.min(flattenCount(), searchSel + PAGE_BATCH);
+    renderTree();
+    scrollSelectedHit();
+  };
+  const openSearchHit = () => {
+    const p = searchHits[searchSel];
+    if (!p) return;
+    // The same row activation `s` uses: omitting background raises a live row or opens a closed
+    // row in the foreground of this window.
+    void scope.request("/tab_open", { url: p.url || "", page_id: p.id }).catch(console.warn);
+    cancelSearch();
+  };
+  const scrollSelectedHit = () => {
+    const row = tree.querySelector(".node.sel") as HTMLElement | null;
+    if (!row) return;
+    const tr = tree.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const pad = 8;
+    if (rr.top < tr.top + pad || rr.bottom > tr.bottom - pad) {
+      const delta = rr.top < tr.top + pad ? rr.top - (tr.top + pad) : rr.bottom - (tr.bottom - pad);
+      tree.scrollTop = Math.max(0, tree.scrollTop + delta);
+      rememberedScroll = tree.scrollTop;
+    }
+  };
   const searchClose = el("button", {
     class: "b", type: "button", title: "close search (Esc)", "aria-label": "close search",
     onClick: () => cancelSearch(),
   }, "×");
-  searchBar.append(qInput, searchClose);
+  searchBar.append(qInput, searchCount, searchClose);
   const openSearch = () => {
     searchBar.hidden = false;
+    searchNav = false;
+    searchBar.classList.remove("nav");
     (qInput as HTMLInputElement).focus();
     (qInput as HTMLInputElement).select();
     return true;
   };
   function cancelSearch() {
+    if (searchTimer) { window.clearTimeout(searchTimer); searchTimer = 0; }
     qtext = "";
     qrun = "";
+    searchNav = false;
+    searchSel = 0;
+    searchHits = [];
+    selectedHitId = 0;
+    searchBar.classList.remove("nav");
     (qInput as HTMLInputElement).value = "";
     searchBar.hidden = true;
     (qInput as HTMLInputElement).blur();
@@ -300,8 +421,11 @@ export function mount(scope: Scope): View {
     } catch (e) { console.warn(e); }
   };
   const loadPages = async () => {
+    const seq = ++loadSeq;
+    const q = qrun;
     try {
-      const r = await scope.request("/ctx_pages", { q: qrun });
+      const r = await scope.request("/ctx_pages", { q });
+      if (seq !== loadSeq || q !== qrun) return;
       pages = Array.isArray(r?.pages) ? r.pages : [];
       hidden = r?.hidden ?? null;
       updateHeader(); renderTree();
@@ -388,8 +512,6 @@ export function mount(scope: Scope): View {
     if (typeFilter !== "all" && pageType(p) !== typeFilter) return false;
     if (filters.size && ![...filters].every((id) => (p.tag_ids || []).includes(id))) return false;
     if ((p.importance || 0) < thrImp || (p.urgency || 0) < thrUrg) return false;
-    const text = qtext.trim().toLowerCase();
-    if (text && !`${p.title || ""} ${p.url || ""} ${p.ctx || ""}`.toLowerCase().includes(text)) return false;
     return true;
   };
   const orderValue = (p: Page) => sortBy === "importance" ? (p.importance || 0)
@@ -419,7 +541,9 @@ export function mount(scope: Scope): View {
       sortRows(rows);
       return rows.map((p) => {
         let kids: Node[] = [];
-        const open = !collapsed.has(p.id);
+        // A title filter is a flat result list: every hit stays visible even if its parent was
+        // collapsed before the search began.
+        const open = !!qrun || !collapsed.has(p.id);
         const hasKids = (byParent.get(p.id) || []).length > 0;
         if (open) kids = build(p.id, depth + 1, hasKids ? [...guides, depth] : guides);
         if (isBrief(p.url)) kids.sort((a, b) => (a.p.position || 0) - (b.p.position || 0));
@@ -577,10 +701,31 @@ export function mount(scope: Scope): View {
     svg("path", { d: open ? "M2.5 4.5h8L6.5 8.5z" : "M4.5 2.5v8l4-4z" }),
   ]);
 
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const titleWithHits = (p: Page): (string | HTMLElement)[] => {
+    const title = readableTitle(p);
+    const tokens = qrun.trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
+    if (!tokens.length) return [title];
+    const re = new RegExp(tokens.map(escapeRe).join("|"), "gi");
+    const out: (string | HTMLElement)[] = [];
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(title))) {
+      if (!m[0].length) { re.lastIndex++; continue; }
+      if (m.index > last) out.push(title.slice(last, m.index));
+      out.push(el("mark", { class: "hit" }, m[0]));
+      last = m.index + m[0].length;
+    }
+    if (!out.length) return [title];
+    if (last < title.length) out.push(title.slice(last));
+    return out;
+  };
+
   const renderRow = (nd: Node): HTMLElement => {
     const p = nd.p;
     const node = el("div", {
-      class: "node" + (p.closed ? " closed" : "") + (isActive(p.id) && !p.closed ? " on" : ""),
+      class: "node" + (p.closed ? " closed" : "") + (isActive(p.id) && !p.closed ? " on" : "")
+        + (p.id === selectedHitId ? " sel" : ""),
       style: `--depth: ${nd.depth}`,
       "data-page-id": String(p.id),
     });
@@ -674,7 +819,7 @@ export function mount(scope: Scope): View {
       onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); void openPage(p); },
       onMousemove: (e: MouseEvent) => hoverShot(p, e),
       onMouseleave: () => hideShot(),
-    }, readableTitle(p));
+    }, titleWithHits(p));
     row1.appendChild(link);
     // meta time + hover log
     const when = shownAt(p);
@@ -728,6 +873,17 @@ export function mount(scope: Scope): View {
   const renderTree = () => {
     const keepScroll = tree.scrollTop || rememberedScroll || 0;
     lastTree = buildTree();
+    if (qrun) {
+      const all = flatten(lastTree, Infinity);
+      searchHits = all.map((n) => n.p);
+      if (searchSel < 0) searchSel = 0;
+      if (searchSel >= searchHits.length) searchSel = Math.max(0, searchHits.length - 1);
+      selectedHitId = searchHits[searchSel]?.id || 0;
+    } else {
+      searchHits = [];
+      searchSel = 0;
+      selectedHitId = 0;
+    }
     const rows = flatten(lastTree, limit);
     for (const d of disposals) d();
     disposals = [];
@@ -737,9 +893,10 @@ export function mount(scope: Scope): View {
       disposals.push(dispose);
     }
     tree.scrollTop = keepScroll;
+    searchCount.textContent = qrun ? `${searchHits.length ? searchSel + 1 : 0}/${searchHits.length}` : "";
     updateHeader();
     // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
-    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${typeFilter}|${[...filters].join(",")}|${qtext.trim().toLowerCase()}`;
+    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${typeFilter}|${[...filters].join(",")}|${qrun}`;
     if (shape !== lastListShape) { lastListShape = shape; limit = PAGE_BATCH; }
     if (tree.clientHeight > 0 && tree.scrollHeight <= tree.clientHeight + 240) {
       const total = flattenCount();
@@ -768,10 +925,7 @@ export function mount(scope: Scope): View {
     if (id == null || tree.clientHeight === 0) return;
     let p = pages.find((x) => x.id === id);
     if (!p) {
-      if (qrun) {
-        qrun = ""; qtext = ""; (qInput as HTMLInputElement).value = "";
-        void loadPages().then(() => { if (activeId === id) ensureActiveVisible(); });
-      }
+      // A title filter lists only its hits; the active row staying out is the filter working.
       return;
     }
     let expanded = false;
@@ -898,6 +1052,8 @@ export function mount(scope: Scope): View {
     if (cfg.indent != null) indent = Number(cfg.indent) || 1.4;
     if ("consoleTagPath" in cfg) chipLeaf = !fullPath(cfg.consoleTagPath);
     if ("consoleRowTagPath" in cfg) rowLeaf = !fullPath(cfg.consoleRowTagPath);
+    if (typeof cfg.searchNext === "string" && cfg.searchNext.trim()) searchNextSpec = cfg.searchNext.trim();
+    if (typeof cfg.searchPrev === "string" && cfg.searchPrev.trim()) searchPrevSpec = cfg.searchPrev.trim();
     updateHeader(); renderTree();
   };
   const fullPath = (v: any) => v === true || (typeof v === "string" && v.toLowerCase() === "full");
@@ -932,16 +1088,14 @@ export function mount(scope: Scope): View {
   void loadWindows();
   updateHeader();
   (window as any).__skiff_console_search = openSearch;
-  disposals.push(() => {
-    if ((window as any).__skiff_console_search === openSearch) {
-      delete (window as any).__skiff_console_search;
-    }
-  });
 
   return {
     el: col,
     full: true,
     destroy() {
+      if ((window as any).__skiff_console_search === openSearch) {
+        delete (window as any).__skiff_console_search;
+      }
       hideLog(); hideShot(); hideComment(); hideCtxMenu();
       if (treeLimitTimer) clearTimeout(treeLimitTimer);
       if (activeEnsureTimer) clearTimeout(activeEnsureTimer);

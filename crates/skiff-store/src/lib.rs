@@ -2051,63 +2051,28 @@ impl SkiffStore {
             .max_by_key(|(_, p)| p.opened_at))
     }
 
-    /// Ranked page recall by a fragment of the addressing text (url or
-    /// title) — the rerank `url_search` used to leave to the caller, done
-    /// here so the law has one home (the `token_bm25` it shares with the
-    /// address bar).
+    /// Pages whose title contains every whitespace-separated token of `query`, case-insensitively.
     ///
-    /// Recall is substring containment and has no floor: a fragment
-    /// shorter than any gram window is still a token, and the page a
-    /// caller is about to look for is not less real for having been typed
-    /// with two letters. Soft-deleted rows are filtered and are not part
-    /// of the corpus statistics; liveness and context filters belong to
-    /// the caller, which applies them in ranked order.
-    ///
-    /// No `limit`, deliberately: the ranking must not be cut before the
-    /// caller's filters run — the row a context is looking for can sit
-    /// below any fixed depth — so the caller's own walk bounds the work.
-    pub fn pages_by_fragment(&self, query: &str) -> StoreResult<Vec<(PageKey, Page)>> {
+    /// The title is the only text searched: the index search filters rows by what they are
+    /// called, not by where they point (a fragment of the address is not a title match). Soft-deleted
+    /// rows are absent; ordering is the console's own sort, so this method only decides membership.
+    pub fn pages_by_title(&self, query: &str) -> StoreResult<Vec<(PageKey, Page)>> {
         let tokens = query_tokens(query);
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
         let mut rows: Vec<(PageKey, Page)> = Vec::new();
         for k in all_keys(&self.pages)? {
-            // a row that vanished mid-walk is absence, not a shorter corpus
             if let Some(p) = self.pages.get_row(&k)?
                 && p.deleted_at == 0
             {
-                rows.push((k, p));
+                let title = p.title.to_lowercase();
+                if tokens.iter().all(|token| title.contains(token)) {
+                    rows.push((k, p));
+                }
             }
         }
-        let texts: Vec<(u64, String, String)> = rows
-            .iter()
-            .map(|(k, p)| {
-                let (addr, title) = addressing_parts(&p.url, &p.title);
-                (k.id, addr, title)
-            })
-            .collect();
-        let view: Vec<(u64, &str, &str, f64, CharMask)> = texts
-            .iter()
-            .map(|(id, addr, title)| {
-                (
-                    *id,
-                    addr.as_str(),
-                    title.as_str(),
-                    (addr.chars().count() + title.chars().count()) as f64,
-                    mask_of(addr) | mask_of(title),
-                )
-            })
-            .collect();
-        let at: std::collections::HashMap<u64, usize> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, (k, _))| (k.id, i))
-            .collect();
-        Ok(token_bm25(&view, &tokens)
-            .into_iter()
-            .map(|(id, _)| rows[at[&id]].clone())
-            .collect())
+        Ok(rows)
     }
 
     /// Instance rows for a situation leaf name.

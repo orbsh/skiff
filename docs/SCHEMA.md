@@ -44,11 +44,10 @@ Namespaces are assigned in declaration order.
   - `by_parent { fields(parent_id) }` — subtree sorting query.
   - `by_target` func index on `target_id` — reverse lookup for `focus_page` / `reopen` and a
     window's path from its browser id; the URL fallback stays a fallback.
-  - addressing-text lookup (`pages_by_fragment`): substring containment of the query's tokens in the
-    scheme-stripped lowercased address plus the lowercase title, scored by BM25 over the corpus's
-    own statistics. No text index is declared (`by_text` was dropped; recall is containment, so
-    posting lists had nothing to prune). Slots are declaration order (okm ADR-0005); the retired
-    slot's entries stay as dead bytes, and re-seeding the store reclaims them.
+  - title lookup (`pages_by_title`): every whitespace-separated query token must be contained in the
+    lowercased title; the address is not searched. No text index is declared (`by_text` was dropped;
+    recall is containment, so posting lists had nothing to prune). Slots are declaration order (okm
+    ADR-0005); the retired slot's entries stay as dead bytes, and re-seeding the store reclaims them.
 - `upsert_target`'s identity order keeps (instance, target) unique without a DB constraint: one
   writer, and a row is never inserted for a target that already has one.
 - `last_open` is the newest instant in the page state's `opens` list (ns 12), not a Page column.
