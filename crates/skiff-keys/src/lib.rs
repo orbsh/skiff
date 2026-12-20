@@ -45,6 +45,7 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "historyForward", group: "Page", label: "forward", help: "go forward in page history", keys: &["r"] },
     Binding { action: "reload", group: "Page", label: "reload", help: "reload the page", keys: &["f"] },
     Binding { action: "exportMd", group: "Page", label: "export markdown", help: "save the page as markdown", keys: &["m"] },
+    Binding { action: "openSource", group: "Page", label: "markdown source", help: "on a rendered markdown document, open the page it came from", keys: &["M"] },
     Binding { action: "fillPassword", group: "Page", label: "fill password", help: "ask the extension host for this site's credentials and fill the login form", keys: &["b"] },
     Binding { action: "find", group: "Page", label: "find in page", help: "find text in the page (skips skiff's status bar)", keys: &["/"] },
     Binding { action: "yank", group: "Page", label: "copy url / title", help: "yy copies the url, yt copies the title", keys: &["y"] },

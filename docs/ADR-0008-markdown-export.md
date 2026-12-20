@@ -98,6 +98,20 @@ writing a file. The browser, profile and rules are the same as the batch's hidde
 is the verb's answer: `/export_md { inline: true }` returns the markdown in its answer instead of writing
 `<data>/md`, the batch keeps it in `results`, and the CLI prints it. Nothing lands on disk.
 
+## The other direction: a markdown file becomes a page
+
+A local `file://…​.md` page is a document skiff (or mudra before it) wrote, and Chromium shows it as one
+`<pre>`. The reader is ported from mudra's `content.js` into the same `markdown.js` that owns the export:
+a page whose path ends in `.md` has its body rendered at `DOMContentLoaded` into an `<article class="skiff-md">`
+with headings, paragraphs, inline marks, links and images, nested ordered and unordered lists, blockquotes,
+fenced code, GFM tables and rules — the shapes the exporter writes, so a file round-trips into what the page
+looked like. The style is a scoped block over system `Canvas`/`CanvasText` colours; the body is replaced, not
+appended, and the chrome scripts live on `documentElement`, so the status bar and rail survive the swap.
+
+The frontmatter at the top stays the source of identity: `title` becomes the page title, `url` is kept for
+`M` (`openSource`) which navigates back to the page this document came from, and a document without a `url`
+flashes that it names no source instead of guessing. A document without a title falls back to the file name.
+
 ## Not this path
 
 AI processing. The export writes a file (or prints the markdown when asked for `--stdout`); whatever reads

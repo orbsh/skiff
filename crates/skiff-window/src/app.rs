@@ -1302,6 +1302,7 @@ wrap_keyboard_handler! {
                 Action::Reload => reload(browser),
                 Action::Focus => call(browser, FOCUS_FIELD),
                 Action::Export => call(browser, session::EXPORT_MD),
+                Action::OpenSource => call(browser, MD_SOURCE_CALL),
                 Action::FillPassword => call(browser, FILL_PASSWORD_CALL),
                 Action::Find => find(browser),
                 Action::Yank => {
@@ -1336,6 +1337,8 @@ pub enum Action {
     Focus,
     /// Write the page out as markdown (`m`).
     Export,
+    /// On a rendered markdown page, open the page its frontmatter names (`M`).
+    OpenSource,
     /// Ask the extension host for this site's credentials and fill the login form (`b`).
     FillPassword,
     /// Find text in the page (`/`): opens the page find bar.
@@ -1403,11 +1406,11 @@ impl Move {
 /// - `x`/`c` walk the strip in MRU order (most recently viewed first) — mudra walked its open-page
 ///   list, and in skiff that list *is* this window's tabs, so `x`/`c` and `Alt+j`/`Alt+k` are aliases
 ///   on one walk;
-/// - `?` shows the keymap (reads `/keymap`), `m` exports the page as markdown, `yy`/`yt` copy its address
-///   or title.
+/// - `?` shows the keymap (reads `/keymap`), `m` exports the page as markdown, `M` on a rendered markdown
+///   document goes back to the page its frontmatter names, `yy`/`yt` copy its address or title.
 ///
 /// What is deliberately not here: `t` (mudra's tag prompt — tags are the console's, and `a` is the way
-/// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), `M` (back to a markdown document's source — `markdown.js` does not keep it), and the digit
+/// there), `P` (its old page list — lowercase `p` now lists the open pages through the omnibar), and the digit
 /// prefix (`30g`), which needs a count that outlives one keypress. `t` is unbound (it used to name sidecars; ADR-0011).
 pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
     Some(match (key, alt) {
@@ -1455,6 +1458,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'f', false) => Action::Reload,
         (b'i', false) => Action::Focus,
         (b'm', false) => Action::Export,
+        (b'M', false) => Action::OpenSource,
         (b'b', false) => Action::FillPassword,
         (b'/', false) => Action::Find,
         (b'y', false) => Action::Yank,
@@ -1584,6 +1588,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "historyForward" => Action::History(1),
         "reload" => Action::Reload,
         "exportMd" => Action::Export,
+        "openSource" => Action::OpenSource,
         "fillPassword" => Action::FillPassword,
         "find" => Action::Find,
         "yank" => Action::Yank,
@@ -1718,6 +1723,10 @@ fn reader(browser: Option<&mut Browser>, op: &'static str) -> bool {
 /// `i`: the caret in the page's first field. Installed with `editable.js`, which owns the judgement of
 /// what a field is, so `i` cannot focus something `take()` would not yield to.
 const FOCUS_FIELD: &str = "window.__skiff_focus_field && window.__skiff_focus_field()";
+
+/// `M`: back to the source page a rendered markdown document's frontmatter names. Only a markdown
+/// page carries the hook; on every other page it is a no-op (the page says so instead of guessing).
+const MD_SOURCE_CALL: &str = "window.__skiff_md_source && window.__skiff_md_source()";
 
 /// `b`: the page asks `/fill_password` and fills the login form; the browser process runs the ask
 /// on a worker thread so the UI stays responsive while a password manager unlocks.
