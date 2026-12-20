@@ -29,7 +29,7 @@
         inherit (prebuilt.skiffd) url hash;
       };
       cefSrc = pkgs.fetchurl { inherit (prebuilt.cef) url hash; };
-      skiffVersion = "0.3.5";
+      skiffVersion = "0.3.6";
       skiff = pkgs.callPackage ./nix/package.nix {
         inherit skiffdSrc cefSrc;
         version = skiffVersion;
