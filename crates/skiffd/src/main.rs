@@ -129,16 +129,6 @@ enum Cmd {
         #[arg(long)]
         stdout: bool,
     },
-    /// Export the history table as NDJSON (default `<data>/history.ndjson`)
-    Export {
-        /// Output file; relative paths resolve against $HOME
-        path: Option<String>,
-    },
-    /// Fold an NDJSON history file into the history table
-    Import {
-        /// Input file; relative paths resolve against $HOME
-        path: Option<String>,
-    },
     /// File a link without opening it: a row now, title and picture in the background
     Save {
         /// The page to file
@@ -232,8 +222,6 @@ fn main() -> std::process::ExitCode {
         Cmd::Ctx { ctx, socket } => ctx_verb(ctx.as_deref(), socket.as_deref()),
         Cmd::Tag { cmd, socket } => tag_cmd(cmd, socket.as_deref()),
         Cmd::Adblock { cmd, socket } => adblock_cmd(cmd, socket.as_deref()),
-        Cmd::Export { path } => history_export(path.as_deref()),
-        Cmd::Import { path } => history_import(path.as_deref()),
         Cmd::Save { url, title, no_thumb, ctx } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
         Cmd::Run { socket } => run(socket.as_deref()),
         #[cfg(feature = "window")]
@@ -643,41 +631,6 @@ fn browser_log() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     state.join("skiff/browser.log")
-}
-
-fn history_export(path: Option<&str>) -> Result<(), String> {
-    let request = json!({ "verb": "/export", "path": path.unwrap_or("") }).to_string();
-    let socket = load_config().ok().and_then(|cfg| client::socket_path(&cfg, None).ok());
-    if let Some(socket) = socket
-        && client::probe(&socket).is_ok()
-    {
-        println!("{}", client::call(&socket, &request)?);
-        return Ok(());
-    }
-    let store = open_store()?;
-    let p = skiffd::interchange::resolve_path(path.unwrap_or(""), &data_dir()?)?;
-    let rows = skiffd::interchange::export(&store, &p)?;
-    println!("{}", json!({ "path": skiffd::interchange::display_path(&p), "rows": rows }));
-    Ok(())
-}
-
-fn history_import(path: Option<&str>) -> Result<(), String> {
-    let request = json!({ "verb": "/import", "path": path.unwrap_or("") }).to_string();
-    let socket = load_config().ok().and_then(|cfg| client::socket_path(&cfg, None).ok());
-    if let Some(socket) = socket
-        && client::probe(&socket).is_ok()
-    {
-        println!("{}", client::call(&socket, &request)?);
-        return Ok(());
-    }
-    let mut store = open_store()?;
-    let p = skiffd::interchange::resolve_path(path.unwrap_or(""), &data_dir()?)?;
-    let r = skiffd::interchange::import(&mut store, &p)?;
-    println!(
-        "{}",
-        json!({ "path": skiffd::interchange::display_path(&p), "rows": r.rows, "created": r.created, "updated": r.updated, "invalid": r.invalid })
-    );
-    Ok(())
 }
 
 fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Result<(), String> {

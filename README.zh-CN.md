@@ -43,7 +43,7 @@ console 不是第三个东西。它是众多标签中的一个（`skiff://panel/
 
 **打开窗口是一个 verb，而不是第二次启动。** `skiffd window <url>` 向已经在运行的浏览器进程（`$XDG_RUNTIME_DIR/skiffd-window.sock`，就在 daemon socket 旁边）发 `/window_open`，只有没人应答时才启动一个。带 url 时，若已有窗口就在当前窗口（聚焦的窗口，否则主窗口，否则第一个）新开标签，只有完全没有窗口时才建窗口；`Alt+o` / 数字前缀提示则要求它们自己的侧窗。不带 url 时，它就是离开时的浏览器：这次调用启动进程时恢复上次会话的窗口实例，而进程已经运行时显示索引页，因为满屏都是已经在显示的页面只会是重复。反方向是同一套协议，只是连接保持：窗口注册，daemon 沿这条 lease 推普通 verbs（`/focus_page`、`/tab_open`）。在索引里点击一行标题用的也是这个 verb：已持有的行被聚焦（抬起其窗口），关闭的或未持有的行在 console 所在窗口作为标签打开，绝不新开窗口。
 
-`skiffd check`、`save`、`md`、`collect`、`export` 和 `import` 从不创建窗口；`export`/`import` 是 NDJSON 历史互换（`<data>/history.ndjson`，RFC 3339，幂等 max-fold），对应 daemon verbs `/export` 和 `/import`。CLI verbs `open`、`ui`、`ctx`、`tag` 和 `adblock` 同样是 daemon unix socket 的薄客户端：`open <url>` 请求 `/open`，`ui <view>` 把 `/console_view` 路由给 console 窗口，`ctx [name]` 读 `/forest` 或经 `/ctx_set` 切换，`tag` 编辑森林，`adblock` 编辑 store 里的规则。浏览器进程运行时，`collect`/`md` 和后台缩略图都在该进程内经其控制 socket（`/osr_capture`、`/osr_batch`）在同一 profile 上捕获，所以保存或导出的页面看到的就是窗口已经拥有的会话；否则它们使用与全新 CEF 进程相同的 profile 根目录。为何窗口住在自己的独立进程里、以及为何每窗口一个进程被做出来又被放弃，见 `docs/ADR-0002-one-process.md`；离屏采集那一半见 `docs/ADR-0007-offscreen-collect.md`。
+`skiffd check`、`save`、`md`、`collect` 从不创建窗口。CLI verbs `open`、`ui`、`ctx`、`tag` 和 `adblock` 同样是 daemon unix socket 的薄客户端：`open <url>` 请求 `/open`，`ui <view>` 把 `/console_view` 路由给 console 窗口，`ctx [name]` 读 `/forest` 或经 `/ctx_set` 切换，`tag` 编辑森林，`adblock` 编辑 store 里的规则。浏览器进程运行时，`collect`/`md` 和后台缩略图都在该进程内经其控制 socket（`/osr_capture`、`/osr_batch`）在同一 profile 上捕获，所以保存或导出的页面看到的就是窗口已经拥有的会话；否则它们使用与全新 CEF 进程相同的 profile 根目录。为何窗口住在自己的独立进程里、以及为何每窗口一个进程被做出来又被放弃，见 `docs/ADR-0002-one-process.md`；离屏采集那一半见 `docs/ADR-0007-offscreen-collect.md`。
 
 ## 文档
 
@@ -62,7 +62,7 @@ console 不是第三个东西。它是众多标签中的一个（`skiff://panel/
 - `docs/ADR-0012-reading-documents.md` —— 阅读 PDF 与 EPUB：skiff 自己的阅读器视图、`skiff://reader/`、pdf.js 与 zip 提供的 EPUB、阅读位置、阅读器键位。
 - `docs/ADR-0013-feeds.md` —— RSS/Atom 订阅作为 page 行：源行与条目行、推导出的 `kind`、条件刷新、抓取周期。
 - `docs/MIGRATION.md` —— 从 mudra 原样复制了什么、按什么顺序。
-- `docs/SCHEMA.md` —— okm/fjall 存储布局（命名空间、索引、状态槽、历史排序），改编自 mudra 的 schema 契约。
+- `docs/SCHEMA.md` —— okm/fjall 存储布局（命名空间、索引、状态槽），改编自 mudra 的 schema 契约。
 - `docs/KEYS.md` —— 键位表与配置参考：落点、默认键、键序列、omnibar、配置层与分组。
 - `docs/EXTENSIONS.md` —— 扩展载体（stdio 决策、HTTP 通知、store 承载常驻策略）、hooks 与广告规则；状态表标出哪些 P4b 部分仍开放。
 - `docs/WINDOWS.md` —— Windows 交接：给 Windows agent 的范围限制、平台接缝（`skiff-ipc`、`os/windows.rs`）与调试清单。

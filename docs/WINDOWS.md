@@ -19,7 +19,7 @@ Allowed only as **additions tagged `#[cfg(windows)]` / `[target.'cfg(windows)'.d
 
 Forbidden, because a change there breaks or changes the Linux build and is the Linux side's job:
 
-- `crates/skiff-store/**`, `crates/skiff-keys/**`, `crates/tag-forest/**`, `crates/skiffd/src/{verbs,delta,save,export,extract,interchange,config,windows,wm,main,client}.rs`, `crates/skiffd/src/os.rs` and `os/linux.rs`, `crates/skiff-ipc/src/{lib,unix}.rs`, `crates/skiff-window/src/{host,ipc,panel,collect,batch}.rs`, `crates/skiff-panel/ui/**` (TypeScript/Solid console and all injected JS), `crates/skiffd/build.rs` (the Linux shim path).
+- `crates/skiff-store/**`, `crates/skiff-keys/**`, `crates/tag-forest/**`, `crates/skiffd/src/{verbs,delta,save,export,extract,config,windows,wm,main,client}.rs`, `crates/skiffd/src/os.rs` and `os/linux.rs`, `crates/skiff-ipc/src/{lib,unix}.rs`, `crates/skiff-window/src/{host,ipc,panel,collect,batch}.rs`, `crates/skiff-panel/ui/**` (TypeScript/Solid console and all injected JS), `crates/skiffd/build.rs` (the Linux shim path).
 - `PLAN.md`, `README.md`, `docs/ADR-*.md` — the ledger and decisions are swept on the Linux side. Put prose findings in this file.
 - Any portable behaviour change. If a shared file genuinely needs a change, stop and record it under **Portable changes requested** at the bottom of this file instead of making it.
 

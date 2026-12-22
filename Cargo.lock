@@ -1382,14 +1382,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "okm-ngram"
-version = "0.6.2"
-source = "git+https://github.com/orbsh/okm?branch=main#9c96de9fd195549f566b7dc607428567cd46c8fb"
-dependencies = [
- "okm-core",
-]
-
-[[package]]
 name = "okm-value"
 version = "0.6.2"
 source = "git+https://github.com/orbsh/okm?branch=main#9c96de9fd195549f566b7dc607428567cd46c8fb"
@@ -1888,7 +1880,6 @@ version = "0.3.6"
 dependencies = [
  "fjall",
  "okm-core",
- "okm-ngram",
  "serde_json",
  "tempfile",
 ]

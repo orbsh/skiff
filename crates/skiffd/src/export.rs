@@ -133,6 +133,51 @@ fn now_secs() -> u64 {
 
 /// Write a standalone markdown document (a brief: `title`, body) into the export directory, or to an
 /// explicit `path`. The document is the file itself; the store row is added by the caller.
+fn home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set: no home to expand ~ against".to_string())
+}
+
+/// A command's path argument → an absolute path.
+///
+/// Empty means the data dir, `~`/`~/…` mean the user's home, and a relative
+/// path is relative to home — not to the daemon's cwd, which is nobody's idea of
+/// "here" (an agent's brief is written from inside a page).
+pub fn resolve_path(arg: &str, data_dir: &Path) -> Result<PathBuf, String> {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return Ok(data_dir.to_path_buf());
+    }
+    if arg == "~" {
+        return home();
+    }
+    if let Some(rest) = arg.strip_prefix("~/") {
+        return Ok(home()?.join(rest));
+    }
+    let p = PathBuf::from(arg);
+    if p.is_absolute() {
+        return Ok(p);
+    }
+    Ok(home()?.join(p))
+}
+
+/// Render an absolute path for the answer: `~` instead of the home prefix, so a
+/// completed argument reads the way the user would type it.
+pub fn display_path(p: &Path) -> String {
+    if let Ok(h) = home()
+        && let Ok(rest) = p.strip_prefix(&h)
+    {
+        let rest = rest.to_string_lossy();
+        return if rest.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{rest}")
+        };
+    }
+    p.to_string_lossy().into_owned()
+}
+
 pub fn write_document(
     data_dir: &Path,
     title: &str,
@@ -151,7 +196,7 @@ pub fn write_document(
         let tmp = p.with_file_name(format!(".{name}.tmp"));
         std::fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))?;
-        return Ok((p.to_path_buf(), crate::interchange::display_path(p)));
+        return Ok((p.to_path_buf(), display_path(p)));
     }
     let dir = data_dir.join(SUBDIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

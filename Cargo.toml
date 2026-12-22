@@ -13,7 +13,6 @@ version = "0.3.6"
 okm-core = { git = "https://github.com/orbsh/okm", branch = "main" }
 okm-wire = { git = "https://github.com/orbsh/okm", branch = "main" }
 okm-derive = { git = "https://github.com/orbsh/okm", branch = "main" }
-okm-ngram = { git = "https://github.com/orbsh/okm", branch = "main" }
 # induction: the extension wire protocol + its host half. A pushed library is fetched by cargo; the
 # branch is pinned by Cargo.lock, as in mudra.
 induction-protocol = { git = "https://github.com/orbsh/induction", branch = "main" }

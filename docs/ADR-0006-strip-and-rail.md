@@ -218,7 +218,7 @@ Every way in is the same line with a different prefill: `o`/`q` → `open `, `O`
 `Alt+o` → `new ` (new window), `p` → `pages ` (every open page across all windows), `Alt+a` →
 `console `, `:` → blank command line. `:q` closes the
 page that asked (the same act as `z`, refused on the console). `open ` and `new `
-share the address completer (typed address/search row, live pages, ranked history), with placeholder
+share the address completer (typed address/search row, then pages matched by title through `/ctx_pages`), with placeholder
 and destination derived from the command and invocation; `console ` lists the console's published
 surfaces in their fixed order, never ranked. Enter on a command-name row fills `name ` rather than
 closing the panel. `Alt+digit` takes the first ten rows directly (`0` is the tenth), in every mode.

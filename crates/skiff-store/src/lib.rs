@@ -76,12 +76,6 @@ pub struct SiteWidthKey {
     pub id: u32,
 }
 
-/// History identity: surrogate id (`url` is indexed, never key materialized).
-#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
-pub struct HistoryKey {
-    pub id: u64,
-}
-
 /// Event identity: surrogate id, monotone — the replay cursor domain
 /// (ADR-extension-protocol §4: consumers own their cursor, the log never
 /// reorders what the single writer assigned).
@@ -138,29 +132,7 @@ pub struct Tag {
     pub note: String,
 }
 
-// ============ addressing text (shared by Page and History) ============
-
-/// The address as a human types it: the scheme and a leading `www.` come
-/// off; host, path and query stay ("github.com/orbsh", never
-/// "https://www.github.com/orbsh"). This is the url half of every row's
-/// addressing text. The scheme is the one part of a URL that says nothing
-/// about *which* page it is — it is the same on every row, so as text it
-/// can only add noise — and it is not something anyone types in the bar.
-pub fn typing_surface(url: &str) -> String {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    rest.strip_prefix("www.").unwrap_or(rest).to_lowercase()
-}
-
-/// One row's addressing text as the two halves the laws consume: the
-/// typing surface and the lowercased title. Containment and BM25 treat
-/// the pair as one text (the counts are all that matters); the
-/// subsequence leg keeps them apart, because a title match must keep the
-/// head-anchor bonus it would lose behind a long url prefix.
-fn addressing_parts(url: &str, title: &str) -> (String, String) {
-    (typing_surface(url), title.to_lowercase())
-}
-
-/// The query side of both ranked lookups: lowercased, whitespace-split.
+/// The query side of the title lookup: lowercased, whitespace-split.
 /// A token is whatever was typed, one character included — that is what
 /// keeps recall free of a length floor.
 fn query_tokens(query: &str) -> Vec<String> {
@@ -169,86 +141,6 @@ fn query_tokens(query: &str) -> Vec<String> {
         .split_whitespace()
         .map(str::to_string)
         .collect()
-}
-
-/// BM25 over the query's tokens, matched by substring containment in each
-/// row's addressing text (`addr` + `title`). One home for the law both
-/// ranked lookups call.
-///
-/// The statistics are EXACT, not an index's approximation of them: the
-/// caller's scan IS the corpus census, so `N`, `df` (rows containing the
-/// token) and `avgdl` (mean addressing-text length) come from the rows in
-/// hand — no counter stand-in, no average over the recalled set. Recall
-/// is exact and floor-free as well: a row qualifies iff it contains a
-/// token, so a query of any length is answerable, and the ranking is the
-/// usual BM25 shape — how rare the token is (idf), how often it occurs
-/// (tf), how long the text is.
-///
-/// `rows` is `(id, addr, title, addressing length)` — the length rides in the
-/// row because both callers already have it (the history corpus stores it, the
-/// page path measures it once) and the law needs it twice; the result is
-/// `(id, score)` ordered by score desc, id asc (an explicit tiebreak — a caller
-/// walking the ranking must not have its first hit depend on scan order), and
-/// rows containing no token are absent: a candidate no leg recalled
-/// contributes nothing to the fusion.
-fn token_bm25(rows: &[(u64, &str, &str, f64, CharMask)], tokens: &[String]) -> Vec<(u64, f64)> {
-    let n = rows.len() as f64;
-    // each row carries its addressing-text length: the corpus stores it, and
-    // the page path measures it once per call — measuring it twice inside the
-    // score pass walked every character of the corpus twice per query
-    let avgdl = if rows.is_empty() {
-        1.0
-    } else {
-        rows.iter().map(|(_, _, _, dl, _)| *dl).sum::<f64>() / n
-    };
-    // one pass per token: tf is this row's occurrence count, df the corpus
-    //
-    // The mask prune is exact for this law as well: a row missing one of the
-    // token's characters cannot contain the token, so the row's tf is zero and
-    // it stays out of the candidate set — while `n` and `avgdl` still count it,
-    // because the corpus statistics are the corpus's, not the candidates'.
-    let qmask = tokens.iter().fold(0 as CharMask, |m, t| m | mask_of(t));
-    let mut by_token: Vec<(f64, Vec<f64>)> = Vec::with_capacity(tokens.len());
-    for tok in tokens {
-        let needle = tok.as_bytes();
-        let mut counts = Vec::with_capacity(rows.len());
-        let mut df = 0.0;
-        for (_, addr, title, _, mask) in rows {
-            let tf = if mask & qmask != qmask {
-                0.0
-            } else {
-                (count_occurrences(addr.as_bytes(), needle)
-                    + count_occurrences(title.as_bytes(), needle)) as f64
-            };
-            if tf > 0.0 {
-                df += 1.0;
-            }
-            counts.push(tf);
-        }
-        by_token.push((df, counts));
-    }
-    let mut scored: Vec<(u64, f64)> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (id, _, _, dl, _))| {
-            let mut score = 0.0;
-            for (df, counts) in &by_token {
-                if counts[i] > 0.0 {
-                    score += okm_ngram::bm25_score(counts[i], *dl, avgdl, *df, n);
-                }
-            }
-            (score > 0.0).then_some((*id, score))
-        })
-        .collect();
-    // bounded depth: the caller only asks whether a row is recalled, and a
-    // one-letter query recalls the corpus — the rest is ordered away in one
-    // pass instead of being sorted (sorting it per keystroke was the cost)
-    if scored.len() > LEG_DEPTH {
-        scored.select_nth_unstable_by(LEG_DEPTH - 1, by_score);
-        scored.truncate(LEG_DEPTH);
-    }
-    scored.sort_by(by_score);
-    scored
 }
 
 // ================= Page (ns 2) =================
@@ -366,6 +258,8 @@ pub mod state {
     pub const INSTANCE_ID: u8 = 9;
     pub const SITE_WIDTH_ID: u8 = 10;
     pub const PANEL_PID: u8 = 11;
+    /// Retired 2026-12-22: the History table is gone (address-bar search reads Page titles).
+    /// The slot stays reserved — slot ids are append-only.
     pub const HISTORY_ID: u8 = 12;
     pub const EVENT_ID: u8 = 13;
     pub const HOOK_ID: u8 = 14;
@@ -390,543 +284,6 @@ pub struct State {
     pub value: Bytes,
 }
 
-// ================= History (ns 7) =================
-
-fn history_url(h: &History) -> [String; 1] {
-    [h.url.clone()]
-}
-
-/// One open-history entry: an address-bar visit accumulator. `visits`
-/// counts open-verb calls; `title` carries the last-known title for
-/// candidate labels. One access method: `by_url` (keyed, variable length,
-/// never key materialized) lets the write path find the row to bump by
-/// exact url without a scan. The ranked read (`history_search`) has no
-/// index on either half of its addressing text and cannot have one — see
-/// [`HistoryIndex`], which is how that scan is paid for without touching
-/// the engine per query.
-#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
-#[ok_ref(HistoryKey)]
-#[ok_ns(7)]
-#[ok_index(by_url { func(history_url) })]
-pub struct History {
-    pub url: String,
-    pub title: String,
-    pub visits: u64,
-    pub last_at: u64,
-}
-
-// ================= History read model =================
-
-/// One bit per ASCII byte value (0..=127): what an addressing text contains.
-///
-/// Both recall legs need every character of the query to be present — a
-/// contained token has all of its characters in the row, and a found subsequence
-/// is made of them — so a row whose mask lacks a query bit is not a cheaper
-/// match, it is no match at all. The test is one AND, and it runs before any
-/// string of the row is touched. Non-ASCII characters have no bit (they are
-/// multi-byte UTF-8); a query carrying one is pruned on its ASCII side only,
-/// which stays sound.
-type CharMask = u128;
-
-fn mask_of(s: &str) -> CharMask {
-    let mut m: CharMask = 0;
-    for b in s.bytes() {
-        if b < 128 {
-            m |= 1u128 << b;
-        }
-    }
-    m
-}
-
-/// How many rows one recall leg may hand to the fusion.
-///
-/// The bar shows `limit` (≤50) rows, and the fusion only re-orders what the legs
-/// recalled. A depth this far past the display is not a cutoff anyone can see;
-/// it is what keeps a one-letter query — which recalls the whole corpus — from
-/// sorting the whole corpus to pick thirty rows.
-const LEG_DEPTH: usize = 1024;
-
-/// Best score first, then id — one definition for every ranked leg, so no leg's
-/// tiebreak can drift from another's.
-fn by_score(a: &(u64, f64), b: &(u64, f64)) -> std::cmp::Ordering {
-    b.1.partial_cmp(&a.1)
-        .unwrap_or(std::cmp::Ordering::Equal)
-        .then(a.0.cmp(&b.0))
-}
-
-/// Non-overlapping occurrences of `needle` in `hay`, counted as bytes.
-///
-/// For valid UTF-8 this counts exactly what `str::matches(needle).count()`
-/// counts (a multi-byte needle is still one contiguous byte run, and a match
-/// never starts inside a character), while skipping the char-boundary
-/// machinery: the token pass over the corpus is one byte scan per token.
-fn count_occurrences(hay: &[u8], needle: &[u8]) -> u32 {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return 0;
-    }
-    // A one-byte needle is the common case (a short query) and it is a plain
-    // count: LLVM vectorizes this loop, where the general scan pays a compare
-    // per occurrence.
-    if needle.len() == 1 {
-        let c = needle[0];
-        return hay.iter().filter(|&&b| b == c).count() as u32;
-    }
-    let first = needle[0];
-    let second = needle[1];
-    let last = hay.len() - needle.len();
-    let mut n = 0u32;
-    let mut i = 0usize;
-    while i <= last {
-        // the second byte costs one compare and rejects almost every candidate
-        // the first byte lets through, which is what keeps the slice compare
-        // (a memcmp call) rare on a long token
-        if hay[i] == first && hay[i + 1] == second && &hay[i..i + needle.len()] == needle {
-            n += 1;
-            i += needle.len();
-        } else {
-            i += 1;
-        }
-    }
-    n
-}
-
-/// [`sim_chars`] over bytes, for a row whose addressing text is ASCII: there a
-/// byte index is a char index, so the arithmetic is identical and the loop skips
-/// the UTF-8 decode that dominated the pass.
-fn sim_bytes(q: &[u8], target: &[u8]) -> f64 {
-    if q.is_empty() || target.is_empty() {
-        return 0.0;
-    }
-    let mut qi = 0usize;
-    let mut score = 0.0f64;
-    let mut prev_match: Option<usize> = None;
-    for (ti, &tc) in target.iter().enumerate() {
-        if qi < q.len() && tc == q[qi] {
-            let mut s = 1.0;
-            if ti > 0 && prev_match == Some(ti - 1) {
-                s += 1.0;
-            }
-            if ti == qi {
-                s += 1.0;
-            }
-            score += s;
-            prev_match = Some(ti);
-            qi += 1;
-            // every query character is placed: the rest of the text can only
-            // fail to add anything, and a short query usually matches in the
-            // first few bytes of a URL — stopping here is most of the pass
-            if qi == q.len() {
-                break;
-            }
-        }
-    }
-    if qi < q.len() {
-        return 0.0;
-    }
-    let max = 3.0 * q.len() as f64;
-    let span = prev_match.map_or(1, |last| last + 1).max(q.len()) as f64;
-    (score / max).min(1.0) * (q.len() as f64 / span).sqrt()
-}
-
-/// One history row with its addressing text precomputed.
-///
-/// The precomputation is the point: `addressing_parts` folds and allocates,
-/// and the bar asks once per typing pause — doing it per query meant two
-/// `String`s per row per keystroke. `dl` is the BM25 length kept beside them
-/// because the law reads that number twice (corpus average, then the row).
-struct HistoryText {
-    id: u64,
-    url: String,
-    title: String,
-    /// `typing_surface(url)`: scheme and `www.` stripped, lowercased.
-    addr: String,
-    /// The lowercased title, kept apart from `addr` on purpose: the
-    /// subsequence leg must not hand a title match the address's head anchor.
-    title_lc: String,
-    /// `addr` + `title_lc` character count — the BM25 document length.
-    dl: f64,
-    /// ASCII bytes present in `addr` + `title_lc` — see [`CharMask`].
-    mask: CharMask,
-    /// Both halves are ASCII, so the subsequence leg may run over bytes (where a
-    /// byte index IS a char index) instead of decoding every character.
-    ascii: bool,
-    /// The site this row belongs to — the label left of the TLD
-    /// (`mattermost.xinminghui.com` → `xinminghui`). Site popularity is keyed
-    /// on it.
-    site: String,
-    /// The host's labels without `www.` and without the TLD
-    /// (`mattermost.xinminghui.com` → `mattermost.xinminghui`): what a person
-    /// could have typed to name this host, label by label. Precomputed for the
-    /// same reason as `addr` — the law asks it once per row per keystroke.
-    host: String,
-    /// Host labels with a leading `www.` not counted: the root of a site is
-    /// the shallowest address (`www.x.` and `x.` tie, `m.x.` is deeper).
-    labels: u16,
-    /// Path segments of `addr` — the root of a site has none.
-    segs: u16,
-    visits: u64,
-    last_at: u64,
-}
-
-/// `(site, host labels, path segments)` from the folded address.
-///
-/// The TLD is what makes "the site" a thing: it is the label in front of it,
-/// so every `*.xinminghui.com` row shares the site `xinminghui` and a bare
-/// host (an IP, `localhost`, a single-label lan name) is its own site. A
-/// one-letter last label counts as a TLD — this machine's services live on
-/// `.d` and `.s`.
-fn site_parts(addr: &str) -> (String, String, u16, u16) {
-    // The middle labels of a COMPOUND suffix (`.com.cn`, `.co.uk`, `.gov.cn`).
-    // This is not a list of endings — those are open-ended (`.s`, `.d` on a
-    // house LAN, `.top`, `.shop`, and every new gTLD) and a list of them is
-    // always one entry short. These few words are the closed vocabulary that
-    // makes a suffix take two labels; anything else simply isn't compound.
-    const COMPOUND: &[&str] = &[
-        "com", "co", "net", "org", "gov", "edu", "ac", "or", "ne", "go",
-    ];
-    let (host, rest) = match addr.find('/') {
-        Some(i) => (&addr[..i], &addr[i..]),
-        None => (addr, ""),
-    };
-    // Path SEGMENTS, not slashes: `/` is the root and `/ai` is one segment
-    // below it, so the root sorts first for its own site name.
-    let segs = rest.split('/').filter(|s| !s.is_empty()).count() as u16;
-    // A port is not part of the name: `localhost:9001` is the host `localhost`.
-    let name = match host.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h,
-        _ => host,
-    };
-    let mut labels: Vec<&str> = name.split('.').filter(|l| !l.is_empty()).collect();
-    if labels.first() == Some(&"www") {
-        labels.remove(0);
-    }
-    let numeric = !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.');
-    // Which label carries the name: the one left of the public suffix. Split on
-    // dots and count: `gitea.s` → gitea, `sap.xinminghui.com` → xinminghui,
-    // `xinminghui.com.cn` → xinminghui.
-    let depth = if numeric || labels.len() < 2 {
-        0
-    } else if labels.len() >= 3
-        && labels[labels.len() - 1].chars().count() <= 2
-        && COMPOUND.contains(&labels[labels.len() - 2])
-    {
-        2
-    } else {
-        1
-    };
-    // `site` is the name — what site popularity is keyed on. `named` is what a
-    // person could have typed: every label the name does not sit under, so
-    // `news.ycombinator.com` answers to "news" as well as to "ycombinator".
-    let site = if depth == 0 {
-        host.to_string()
-    } else {
-        labels[labels.len() - 1 - depth].to_string()
-    };
-    let named = if depth == 0 {
-        host.to_string()
-    } else {
-        labels[..labels.len() - depth].join(".")
-    };
-    (site, named, labels.len().max(1) as u16, segs)
-}
-
-/// How well a label answers to the typed text: 0 the same word, 1 its prefix,
-/// 2 its letters in order, 3 not at all.
-///
-/// Letters-in-order is an ABBREVIATION model, so it only applies to short
-/// queries: `ghb` → github yes, but `notes` must not become
-/// `nappyonsetstiffness` just because those five letters appear in that order.
-/// Longer inputs get exact and prefix only.
-fn label_match(q: &str, qc: &[char], label: &str, abbrev: bool) -> u8 {
-    if label == q {
-        0
-    } else if label.starts_with(q) {
-        1
-    } else if abbrev && is_subsequence(qc, label) {
-        2
-    } else {
-        3
-    }
-}
-
-/// Every character of `q` appears in `s`, in order. The site label is short,
-/// so this is a per-row pass over a handful of bytes, not a corpus walk.
-fn is_subsequence(q: &[char], s: &str) -> bool {
-    let mut want = q.iter();
-    let mut cur = want.next();
-    for c in s.chars() {
-        if let Some(w) = cur {
-            if *w == c {
-                cur = want.next();
-            }
-        } else {
-            return true;
-        }
-    }
-    cur.is_none()
-}
-
-impl HistoryText {
-    fn of(id: u64, h: &History) -> Self {
-        let (addr, title_lc) = addressing_parts(&h.url, &h.title);
-        let dl = (addr.chars().count() + title_lc.chars().count()) as f64;
-        let mask = mask_of(&addr) | mask_of(&title_lc);
-        let (site, host, labels, segs) = site_parts(&addr);
-        Self {
-            id,
-            url: h.url.clone(),
-            title: h.title.clone(),
-            ascii: addr.is_ascii() && title_lc.is_ascii(),
-            addr,
-            title_lc,
-            dl,
-            mask,
-            site,
-            host,
-            labels,
-            segs,
-            visits: h.visits,
-            last_at: h.last_at,
-        }
-    }
-
-    fn history(&self) -> History {
-        History {
-            url: self.url.clone(),
-            title: self.title.clone(),
-            visits: self.visits,
-            last_at: self.last_at,
-        }
-    }
-}
-
-/// The address bar's corpus: every History row, resident, addressing text
-/// already folded (see [`HistoryText`]).
-///
-/// Why resident: the ranked read is a full-corpus pass by construction — the
-/// fuzzy leg is a subsequence test and no index answers "ghb" (SCHEMA.md,
-/// History). Paying that pass with a table read cost one point read and one
-/// payload decode per row on top of the per-row folding the law used to
-/// repeat; on a 60k-row store that measured 490ms per query, and the bar
-/// issues one per keystroke. Over resident rows the same law reads borrowed
-/// text: no engine access, no per-row allocation.
-///
-/// Coherence is structural, not conventional: the daemon is the store's only
-/// writer, so the two write paths (`history_bump`, `history_absorb`) update
-/// the row here in the same call, and History has no delete path (ids are
-/// never reused), so the corpus only grows. Built on the first read rather
-/// than in `open`: a store that never shows the bar pays nothing.
-#[derive(Default)]
-struct HistoryIndex {
-    rows: Vec<HistoryText>,
-    /// id -> position in `rows`: the write path's O(1) update.
-    at: std::collections::HashMap<u64, usize>,
-    /// site -> its busiest row. The layer law asks "which site do I use", and
-    /// one row's count cannot answer that: `gh` must reach github.com, whose
-    /// own root was opened once, over a site whose one page was opened once.
-    /// The PEAK, not the sum: a sum rewards a site for having been crawled
-    /// into a hundred one-visit rows (`nfnews` beat `news` that way).
-    site_peak: std::collections::HashMap<String, u64>,
-    /// host -> its busiest row. Same question, smaller unit: when the query
-    /// names a SUBDOMAIN (`sap` → `sap.xinminghui.com`), the host is what was
-    /// asked about, and the site's traffic (mattermost, on the same site)
-    /// must not answer for it.
-    host_peak: std::collections::HashMap<String, u64>,
-}
-
-impl HistoryIndex {
-    fn upsert(&mut self, id: u64, h: &History) {
-        let row = HistoryText::of(id, h);
-        match self.at.get(&id).copied() {
-            Some(i) => self.rows[i] = row,
-            None => {
-                self.at.insert(id, self.rows.len());
-                self.rows.push(row);
-            }
-        }
-        let row = &self.rows[self.at[&id]];
-        let peak = self.site_peak.entry(row.site.clone()).or_insert(0);
-        *peak = (*peak).max(row.visits);
-        let peak = self.host_peak.entry(row.host.clone()).or_insert(0);
-        *peak = (*peak).max(row.visits);
-    }
-
-    /// The empty query's answer: the most recently opened rows, newest first.
-    ///
-    /// No recall leg runs. The bar opens on an empty line, and that state asks
-    /// "where was I", not "what matches" — so recency alone answers it, and it
-    /// answers with a bounded heap: one pass, `limit` memory, no sort.
-    fn recent(&self, limit: usize) -> Vec<History> {
-        use std::cmp::Reverse;
-        if limit == 0 {
-            return Vec::new();
-        }
-        let mut top: std::collections::BinaryHeap<Reverse<(u64, u64, u64)>> =
-            std::collections::BinaryHeap::with_capacity(limit + 1);
-        for r in &self.rows {
-            top.push(Reverse((r.last_at, r.visits, r.id)));
-            if top.len() > limit {
-                top.pop();
-            }
-        }
-        // sorted ascending by `Reverse`, i.e. newest first
-        top.into_sorted_vec()
-            .into_iter()
-            .map(|Reverse((_, _, id))| self.rows[self.at[&id]].history())
-            .collect()
-    }
-
-    /// The layered ranking over the resident corpus — the law
-    /// [`SkiffStore::history_search`] documents.
-    ///
-    /// Two recall sets (tokens contained, query letters in order) say *which*
-    /// rows are candidates; the layers say in what order. A layer is a claim
-    /// about what the user meant, strongest first:
-    ///
-    ///   0. a host label IS the query (`sap` → `sap.xinminghui.com`, `news` →
-    ///      `news.ycombinator.com`, `xinminghui` → `xinminghui.com`). The most
-    ///      literal claim there is: it names that host and nothing else,
-    ///      whoever owns the domain;
-    ///   1. the SITE's name starts like the query — a prefix of the registrable
-    ///      label (`xinminghui` → `xinminghui.com`, whatever subdomain) or, for
-    ///      a two/three-letter query, its letters in order (`gh` → `github`).
-    ///      Both spellings are one claim, "the site I mean": splitting them by
-    ///      kind handed the top to whichever one happened to be a prefix. One
-    ///      letter is not a site name;
-    ///   2. a SUBDOMAIN's name starts like it (`news` → `news.ycombinator.com`,
-    ///      `rust` → `rustpython.github.io`) — weaker, which is what keeps a
-    ///      page hosted on github below `rust-lang.org`;
-    ///   3. the query's tokens are contained in the address or the title;
-    ///   4. the query's letters are in one of them, in order.
-    ///
-    /// Inside 0..=2 the unit you open most comes first — the host when the query
-    /// named a subdomain (the site's other traffic must not answer for it), the
-    /// site when it named the site — then that unit's root (fewest host labels,
-    /// fewest path segments), then this row's own opens: a site name means the
-    /// site, not the deepest page of it. Inside 3/4 it is opens, then recency,
-    /// then the shorter address.
-    fn search(&self, q: &str, limit: usize) -> Vec<History> {
-        // A trailing dot is how people finish a host name (`sap.` says "this
-        // host, its root"); it is part of the address, not of the name.
-        let ql = q.trim().to_lowercase();
-        let ql = ql.trim_end_matches('.').to_string();
-        if ql.is_empty() {
-            return self.recent(limit);
-        }
-        let rows = &self.rows;
-        let texts: Vec<(u64, &str, &str, f64, CharMask)> = rows
-            .iter()
-            .map(|r| (r.id, r.addr.as_str(), r.title_lc.as_str(), r.dl, r.mask))
-            .collect();
-        // ---- recall: which rows are candidates at all ----
-        // Sets, not ranks: nothing is fused any more, so the score only has to
-        // answer "is this row recalled", and `token_bm25` stays the one home of
-        // that law (it is also what the page fragment path uses).
-        let text: std::collections::HashSet<u64> = token_bm25(&texts, &query_tokens(&ql))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        let qmask = mask_of(&ql);
-        let q_ascii = ql.is_ascii();
-        let qb = ql.as_bytes();
-        let qc: Vec<char> = ql.chars().collect();
-        let fuzzy: std::collections::HashSet<u64> = rows
-            .iter()
-            .filter(|r| r.mask & qmask == qmask)
-            .filter_map(|r| {
-                let s = if q_ascii && r.ascii {
-                    sim_bytes(qb, r.addr.as_bytes()).max(sim_bytes(qb, r.title_lc.as_bytes()))
-                } else {
-                    sim_chars(&qc, &r.addr).max(sim_chars(&qc, &r.title_lc))
-                };
-                (s > 0.0).then_some(r.id)
-            })
-            .collect();
-        // ---- the layers ----
-        let qlen = ql.chars().count();
-        let site_query = qlen >= 2;
-        // two or three letters is how people abbreviate a site name
-        let abbrev = qlen <= 3;
-        let mut hits: Vec<(u8, u8, u64, &HistoryText)> = Vec::new();
-        for r in rows {
-            // One site layer for prefix and abbreviation: `gh` is a prefix of
-            // ghostty and a subsequence of github, both the same claim ("this is
-            // a site I might mean") — splitting them by kind handed the top to
-            // whichever spelling happened to be a prefix.
-            let site_q = if site_query {
-                label_match(&ql, &qc, &r.site, abbrev)
-            } else {
-                3
-            };
-            let label_q = if site_query {
-                r.host
-                    .split('.')
-                    .map(|l| label_match(&ql, &qc, l, abbrev))
-                    .min()
-                    .unwrap_or(3)
-            } else {
-                3
-            };
-            // Exactness outranks everything: a label that IS the query names
-            // that host and nothing else, whoever owns the domain
-            // (`sap` → `sap.xinminghui.com`, not `shawnxie.top`).
-            let layer = if label_q == 0 {
-                0
-            } else if site_q < 3 {
-                1 // the site's own name starts like the query
-            } else if label_q < 3 {
-                2 // a subdomain's name starts like it (`rustpython.github.io`)
-            } else if text.contains(&r.id) {
-                3
-            } else if fuzzy.contains(&r.id) {
-                4
-            } else {
-                continue; // no claim on this query at all
-            };
-            // Which traffic answers for this row: the host it named when the
-            // name was a subdomain, the site when it was the site's own name.
-            let peak = match layer {
-                0 if site_q != 0 => self.host_peak.get(&r.host),
-                _ => self.site_peak.get(&r.site),
-            }
-            .copied()
-            .unwrap_or(0);
-            hits.push((layer, site_q.min(label_q), peak, r));
-        }
-        hits.sort_by(|a, b| {
-            let (la, qa, pa, ra) = a;
-            let (lb, qb_, pb, rb) = b;
-            la.cmp(lb).then_with(|| match la {
-                // "I typed a site": the site (or host) you open most first,
-                // which is how `gh` reaches github.com whose own root was opened
-                // once, then that unit's root (fewest labels, fewest segments),
-                // then this row's own count — a site name means the site, not
-                // the deepest page of it.
-                0..=2 => pb
-                    .cmp(pa)
-                    // same popularity: the closer spelling first ("news" is
-                    // news.cn's own name, and only letters-in-order of nfnews)
-                    .then_with(|| qa.cmp(qb_))
-                    .then_with(|| ra.labels.cmp(&rb.labels))
-                    .then_with(|| ra.segs.cmp(&rb.segs))
-                    .then_with(|| rb.visits.cmp(&ra.visits))
-                    .then_with(|| rb.last_at.cmp(&ra.last_at))
-                    .then_with(|| ra.url.len().cmp(&rb.url.len()))
-                    .then_with(|| ra.id.cmp(&rb.id)),
-                // "something that mentions it": what you open most, newest first
-                _ => rb
-                    .visits
-                    .cmp(&ra.visits)
-                    .then_with(|| rb.last_at.cmp(&ra.last_at))
-                    .then_with(|| ra.url.len().cmp(&rb.url.len()))
-                    .then_with(|| ra.id.cmp(&rb.id)),
-            })
-        });
-        hits.truncate(limit);
-        hits.into_iter().map(|(_, _, _, r)| r.history()).collect()
-    }
-}
-
 // ================= Event (ns 8) =================
 
 /// One extension-protocol event: the append-only log half of the
@@ -934,7 +291,7 @@ impl HistoryIndex {
 /// self-describing JSON snapshot — consumers never call back into mudra
 /// to interpret an event. No indexes: the replay path is a primary-order
 /// cursor scan and nothing else reads this collection. Nothing re-scans a
-/// view because a log row landed (same discipline as History). Retention is deferred (compaction design awaits a measured
+/// view because a log row landed. Retention is deferred (compaction design awaits a measured
 /// need); ids never reused, the log is monotone by construction.
 #[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
 #[ok_ref(EventKey)]
@@ -959,7 +316,7 @@ fn hook_name(h: &Hook) -> [String; 1] {
 /// idempotent on it, the `create_tag` rule). `matches` is a comma-
 /// separated URL-substring list — empty matches every page. `enabled` is
 /// u8 (okm's derive has no bool). Writing does NOT bump the epoch
-/// (panel-invisible, same discipline as History and Event); the effect
+/// (panel-invisible, the Event discipline); the effect
 /// path is a best-effort re-inject into live pages, which is a runtime
 /// concern, not a store one.
 #[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
@@ -1386,85 +743,6 @@ impl RankAxis {
     }
 }
 
-/// Address-bar style similarity: subsequence match of `query` over
-/// `target` (case-insensitive), rewarding contiguous runs and early
-/// matches. Returns 0.0..=1.0; a query that is not a subsequence is 0.
-/// Pure function — the ranking lives here so mudrad, tests, and any
-/// future consumer share one definition.
-///
-/// This is the bar's fuzzy leg (`history_search`): it answers the query
-/// whose letters are in the address but not contiguous — no index can
-/// look that up (the letters are not a substring of anything), so this is
-/// the one leg that has to be paid for with a scan.
-pub fn sim_score(query: &str, target: &str) -> f64 {
-    let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    let t: String = target.chars().flat_map(char::to_lowercase).collect();
-    sim_chars(&q, &t)
-}
-
-/// The law behind [`sim_score`], over an already-folded target.
-///
-/// The ranked read needs it this way: the corpus halves are folded once
-/// when the row enters the corpus (`addressing_parts`), so a query must
-/// not fold them again — the per-row `Vec<char>` was the read's dominant
-/// allocation (2 halves x 2 allocs x N rows per keystroke). Folding an
-/// already-folded string is the identity, so the two entry points agree
-/// on every input.
-fn sim_chars(q: &[char], target: &str) -> f64 {
-    if q.is_empty() {
-        return 0.0;
-    }
-    if target.is_empty() {
-        return 0.0;
-    }
-    // greedy scan with run/position accounting: find q[] in t[] left-to-
-    // right; every matched char scores 1, an extension of the previous
-    // contiguous run scores +1 extra, matching at the very start scores
-    // +1 extra (prefix bias).
-    let mut qi = 0usize;
-    let mut score = 0.0f64;
-    let mut prev_match: Option<usize> = None;
-    for (ti, tc) in target.chars().enumerate() {
-        if qi < q.len() && tc == q[qi] {
-            let mut s = 1.0;
-            if ti > 0 && prev_match == Some(ti - 1) {
-                s += 1.0; // contiguous run bonus
-            }
-            if ti == qi {
-                s += 1.0; // prefix alignment bonus (matched at the head)
-            }
-            score += s;
-            prev_match = Some(ti);
-            qi += 1;
-            if qi == q.len() {
-                break; // all placed: the tail cannot change the score (see sim_bytes)
-            }
-        }
-    }
-    if qi < q.len() {
-        return 0.0; // not a subsequence
-    }
-    // normalize: max achievable is 3 per query char (run + prefix),
-    // floor is 1; divide by the span actually consumed so a match
-    // crammed at the head beats one scattered over the tail.
-    let max = 3.0 * q.len() as f64;
-    let span = prev_match.map_or(1, |last| last + 1).max(q.len()) as f64;
-    (score / max).min(1.0) * (q.len() as f64 / span).sqrt()
-}
-
-// The two ranked laws (the address bar's `history_search`, the page
-// fragment's `pages_by_fragment`) live on the store because they read the
-// corpus. What stays free are the pieces they share: the text leg's
-// `token_bm25` and the fuzzy leg's `sim_score`.
-//
-// Reciprocal-rank fusion used to live here and is gone on purpose. It ranked
-// four legs (text, fuzzy, visits, recency) by position, so a site-name query
-// whose true answer sat at text-rank 132 lost to a page that merely repeated
-// the token in its path — and lowering the popularity weights made it worse:
-// for `gh` the popularity leg was the only one that knew github from ghostty.
-// The layers in `HistoryIndex::search` replace it with a claim about what was
-// typed, and visits/recency became tiebreaks inside a layer instead of legs.
-
 // ================= generated index markers =================
 
 // `DocumentEncode` names each access-method marker
@@ -1473,7 +751,6 @@ fn sim_chars(q: &[char], target: &str) -> f64 {
 // `pub` so the wasm panel (frame-level scans) addresses the same markers.
 pub use __OkmIndex_AdRule_by_ad_filter as ByAdFilter;
 pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
-pub use __OkmIndex_History_by_url as ByHistoryUrl;
 pub use __OkmIndex_Hook_by_name as ByHookName;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Page_by_instance as ByInstance;
@@ -1560,7 +837,6 @@ pub struct SkiffStore {
     pub instances: Collection<FjallStore, InstanceKey, Instance>,
     pub site_widths: Collection<FjallStore, SiteWidthKey, SiteWidth>,
     pub state: Collection<FjallStore, StateKey, State>,
-    pub history: Collection<FjallStore, HistoryKey, History>,
     pub events: Collection<FjallStore, EventKey, Event>,
     pub hooks: Collection<FjallStore, HookKey, Hook>,
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
@@ -1574,12 +850,6 @@ pub struct SkiffStore {
     /// delta from this (ADR-console-delta-push). The store never learns the
     /// wire shape; it only says which rows moved.
     pub(crate) touched: Touched,
-    /// The bar's resident corpus, built on first read and kept in step by the
-    /// two history write paths (see [`HistoryIndex`]). Interior mutability
-    /// because a read populates it: the store lives behind one mutex and has
-    /// one writer, so no borrow is ever concurrent.
-    history_index: std::cell::RefCell<HistoryIndex>,
-    history_index_built: std::cell::Cell<bool>,
 }
 
 #[cfg(feature = "engine")]
@@ -1597,7 +867,6 @@ impl SkiffStore {
             instances: Collection::open(store.clone())?,
             site_widths: Collection::open(store.clone())?,
             state: Collection::open(store.clone())?,
-            history: Collection::open(store.clone())?,
             events: Collection::open(store.clone())?,
             hooks: Collection::open(store.clone())?,
             ad_rules: Collection::open(store.clone())?,
@@ -1608,8 +877,6 @@ impl SkiffStore {
             states: Collection::open(store.clone())?,
             db: store,
             touched: Touched::default(),
-            history_index: std::cell::RefCell::new(HistoryIndex::default()),
-            history_index_built: std::cell::Cell::new(false),
         })
     }
 
@@ -1989,30 +1256,6 @@ impl SkiffStore {
         Ok(out)
     }
 
-    /// Mark a page row as moved by a write that did not touch it (`/focus_page` records the click in
-    /// `history`, which is not a page row).
-    pub fn mark_page_dirty(&mut self, id: u64) -> StoreResult<()> {
-        self.touch_page(id);
-        Ok(())
-    }
-
-    /// The recorded activations of one url: `(hits, last_at)` from `history`,
-    /// or zero when the url was never opened. One index probe, exact row only
-    /// (the index is a prefix scan, so a short url also matches its longer
-    /// children).
-    pub fn history_hits(&self, url: &str) -> StoreResult<(u32, u64)> {
-        Ok(self
-            .history
-            .scan::<ByHistoryUrl>(url.as_bytes())
-            .collect::<okm_core::error::Result<Vec<_>>>()?
-            .into_iter()
-            .find_map(|(_, _, row)| {
-                row.filter(|r| r.url == url)
-                    .map(|r| (r.visits.min(u32::MAX as u64) as u32, r.last_at))
-            })
-            .unwrap_or((0, 0)))
-    }
-
     /// Subtree of pages opened by `parent` (CDP openerId sorting).
     pub fn page_children(&self, parent_id: u64) -> StoreResult<Vec<(PageKey, Page)>> {
         Ok(self
@@ -2134,195 +1377,6 @@ impl SkiffStore {
             .find_map(|(_, pk, row)| row.map(|r| (pk.decoded, r))))
     }
 
-    /// One open-verb visit: bump the History row for `url` (create on
-    /// first sight). Visits always count — no epoch-bump discipline here:
-    /// History is not a panel-visible collection (nothing re-scans on it),
-    /// and the open write's own notification already rides the verb.
-    pub fn history_bump(&mut self, url: &str, title: &str, ts: u64) -> StoreResult<()> {
-        let hit = self
-            .history
-            .scan::<ByHistoryUrl>(url.as_bytes())
-            .collect::<okm_core::error::Result<Vec<_>>>()?
-            .into_iter()
-            // The index is a prefix scan, so a short url also matches every
-            // longer url that starts with it (`/` vs `/a/b`). Taking the first
-            // hit merged unrelated rows; the row must be the exact one.
-            .find_map(|(_, pk, row)| row.filter(|r| r.url == url).map(|r| (pk.decoded, r)));
-        match hit {
-            Some((k, mut row)) => {
-                row.visits += 1;
-                row.last_at = ts;
-                if !title.is_empty() {
-                    row.title = title.to_string();
-                }
-                self.history.put(&k, &row)?;
-                self.sync_history_index(k.id, &row);
-            }
-            None => {
-                let k = HistoryKey {
-                    id: self.next_id(state::HISTORY_ID)?,
-                };
-                let row = History {
-                    url: url.to_string(),
-                    title: title.to_string(),
-                    visits: 1,
-                    last_at: ts,
-                };
-                self.history.put(&k, &row)?;
-                self.sync_history_index(k.id, &row);
-            }
-        }
-        Ok(())
-    }
-
-    /// One imported history row: fold an interchange record into the table.
-    ///
-    /// `max` rather than `+=` or assignment, because an import file describes a
-    /// world state, not a stream of events: re-running the same import must be a
-    /// no-op, while a fresher file still wins. It also keeps a stale export from
-    /// walking a live row's counter or timestamp backwards. Returns whether the
-    /// row was created (as opposed to folded into an existing one).
-    pub fn history_absorb(
-        &mut self,
-        url: &str,
-        title: &str,
-        visits: u64,
-        last_at: u64,
-    ) -> StoreResult<bool> {
-        let hit = self
-            .history
-            .scan::<ByHistoryUrl>(url.as_bytes())
-            .collect::<okm_core::error::Result<Vec<_>>>()?
-            .into_iter()
-            // Exact url only: the index entry is a prefix of longer urls too.
-            .find_map(|(_, pk, row)| row.filter(|r| r.url == url).map(|r| (pk.decoded, r)));
-        match hit {
-            Some((k, mut row)) => {
-                row.visits = row.visits.max(visits);
-                row.last_at = row.last_at.max(last_at);
-                if !title.is_empty() {
-                    row.title = title.to_string();
-                }
-                self.history.put(&k, &row)?;
-                self.sync_history_index(k.id, &row);
-                Ok(false)
-            }
-            None => {
-                let k = HistoryKey {
-                    id: self.next_id(state::HISTORY_ID)?,
-                };
-                let row = History {
-                    url: url.to_string(),
-                    title: title.to_string(),
-                    visits: visits.max(1),
-                    last_at,
-                };
-                self.history.put(&k, &row)?;
-                self.sync_history_index(k.id, &row);
-                Ok(true)
-            }
-        }
-    }
-
-    /// Every history row (id order; the caller ranks).
-    pub fn history_all(&self) -> StoreResult<Vec<History>> {
-        let mut rows: Vec<History> = Vec::new();
-        for k in all_keys(&self.history)? {
-            if let Some(h) = self.history.get_row(&k)? {
-                rows.push(h);
-            }
-        }
-        Ok(rows)
-    }
-
-    /// The resident corpus, built from the table on first use.
-    ///
-    /// Built here rather than in `open` so a store that never serves the bar
-    /// pays nothing. This is the table's only scan left: point reads +
-    /// payload decodes, once, instead of once per keystroke.
-    fn ensure_history_index(&self) -> StoreResult<()> {
-        if self.history_index_built.get() {
-            return Ok(());
-        }
-        let mut idx = HistoryIndex::default();
-        for k in all_keys(&self.history)? {
-            if let Some(h) = self.history.get_row(&k)? {
-                idx.upsert(k.id, &h);
-            }
-        }
-        *self.history_index.borrow_mut() = idx;
-        self.history_index_built.set(true);
-        Ok(())
-    }
-
-    /// Keep the corpus in step with a write. An index that was never built has
-    /// nothing to keep: its first build reads the table, which already carries
-    /// the row.
-    fn sync_history_index(&mut self, id: u64, row: &History) {
-        if self.history_index_built.get() {
-            self.history_index.get_mut().upsert(id, row);
-        }
-    }
-
-    /// The address bar's ranking over the History log: layers, not weights
-    /// (it was four legs fused with RRF until 2026-12-02 — see
-    /// [`HistoryIndex::search`] for why that had to go, and for the order
-    /// inside each layer):
-    ///   0. a host label IS the query: `sap` → `sap.xinminghui.com`, `news` →
-    ///      `news.ycombinator.com`, `xinminghui` → `xinminghui.com`;
-    ///   1. the site's name starts like the query — the registrable host label
-    ///      as its prefix or (two/three letters) its letters in order:
-    ///      `xinminghui` → `xinminghui.com`, `gh` → `github`;
-    ///   2. a subdomain's name starts like it (`news.ycombinator.com`,
-    ///      `rustpython.github.io`);
-    ///   3. the query's tokens are contained in the scheme-stripped address or
-    ///      the title — BM25 decides membership here, weighted by how rare each
-    ///      token is (idf is what keeps a URL's noise from scoring: what every
-    ///      address shares weighs nothing);
-    ///   4. the query's letters are in order in one of the two halves
-    ///      (`sim_score`: "ghb" → github).
-    ///
-    /// Visits and recency order the list within a layer; they never put a row
-    /// into it, so a heavily visited but unmatched address stays out of a
-    /// non-empty query's answer.
-    ///
-    /// Recall is still a pass over every row — the fuzzy half is what forces
-    /// it, and a subsequence is not a substring of anything, so no index can
-    /// answer "ghb" (a character-set index answers by recalling most of the
-    /// log: the same pass with worse locality). Three things make the pass
-    /// affordable, and none of them changes the order:
-    ///   - the row's [`CharMask`] rejects a row before either half is read (a
-    ///     row missing one query character cannot contain the token nor hold the
-    ///     subsequence);
-    ///   - an ASCII query over an ASCII row (nearly all rows) runs on bytes, not
-    ///     chars, and the subsequence stops once every query char is placed;
-    ///   - the token half hands back at most [`LEG_DEPTH`] rows (it is only a
-    ///     membership set now), ordered with a selection pass instead of a full
-    ///     sort. The site layer needs no recall at all: it reads the label it
-    ///     already carries.
-    ///
-    /// On the 60k-row log those took one query from ~150ms to 40–80ms; the rest
-    /// is the scan itself. Where it runs is the other half: over the resident
-    /// corpus ([`HistoryIndex`]), with the addressing text already folded — not
-    /// over the table. That is also why the two read indexes this law once had
-    /// (`by_addr`, `by_title`) stay gone: they had nothing left to prune once
-    /// the pass became the recall, and a `by_last_at` index would only serve the
-    /// empty query, which the corpus answers from memory.
-    ///
-    /// The empty query is not a search: it answers the most recently opened
-    /// rows, newest first — the bar's first state asks where you were, not
-    /// what matches.
-    pub fn history_search(&self, query: &str, limit: usize) -> StoreResult<Vec<History>> {
-        self.ensure_history_index()?;
-        let q = query.trim().to_lowercase();
-        let idx = self.history_index.borrow();
-        Ok(if q.is_empty() {
-            idx.recent(limit)
-        } else {
-            idx.search(&q, limit)
-        })
-    }
-
     /// Append one event to the log; returns the assigned id (the live
     /// fan-out rides it — a replayed consumer and a live consumer see
     /// the same id). Append-only: no update or delete path exists, and
@@ -2383,7 +1437,7 @@ impl SkiffStore {
     /// Idempotent upsert on `name`: an existing hook is updated in place
     /// (same id, new payload), `updated_at` advances either way. Returns
     /// `(id, created)`. No epoch bump — hooks are panel-invisible
-    /// (SCHEMA ns 9, the History/Event discipline).
+    /// (SCHEMA ns 9, the Event discipline).
     pub fn hook_upsert(
         &mut self,
         name: &str,
@@ -2673,24 +1727,6 @@ impl SkiffStore {
         }
         rows.sort_by(|a, b| a.1.key.cmp(&b.1.key));
         Ok(rows)
-    }
-
-    /// Last-known title for a URL from any live page row (the open verb
-    /// uses it to refresh the history label). Full-table scan: acceptable
-    /// at page scale, and this runs inside the verb's short lock anyway.
-    pub fn page_title_for_url(&self, url: &str) -> StoreResult<Option<String>> {
-        let mut best: Option<Page> = None;
-        for k in all_keys(&self.pages)? {
-            if let Some(p) = self.pages.get_row(&k)?
-                && p.url == url
-                && p.deleted_at == 0
-                && !p.title.is_empty()
-                && best.as_ref().is_none_or(|b| p.opened_at > b.opened_at)
-            {
-                best = Some(p);
-            }
-        }
-        Ok(best.map(|p| p.title))
     }
 
     /// Tag ids linked to a page — the forward direction, one prefix read on

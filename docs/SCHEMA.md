@@ -2,7 +2,7 @@
 
 The layout contract for `crates/skiff-store`: one fjall store accessed through okm typed derives
 (`#[derive(DocumentEncode)]` + `Collection`). Copied from mudra's `docs/SCHEMA.md`; the differences are
-skiff's single-writer daemon, the retired epoch, and the session slot. Where the two disagree, this
+skiff's single-writer daemon, the retired epoch, the session slot, and the dropped History table. Where the two disagree, this
 file and `crates/skiff-store` win.
 
 Design premises (locked in `docs/mudra/ADR-rust-fullstack.md`, not reopened here):
@@ -11,8 +11,7 @@ Design premises (locked in `docs/mudra/ADR-rust-fullstack.md`, not reopened here
 - One engine (`fjall`), one store handle. `skiffd run` is the **only writer**: the browser process and
   the CLI reach it over `$XDG_RUNTIME_DIR/skiffd.sock` (ADR-0002), so no second process can open the
   store and the single-writer rule is structural.
-- Schema change = delete the store and rebuild (prototype policy); data moves by `/export` →
-  `/import` of the history NDJSON interchange, not by in-place conversion.
+- Schema change = delete the store and rebuild (prototype policy), not by in-place conversion.
 - Key discipline: fixed-width binary segments, no separators.
 - Every key starts with the table's two-byte ns header, and the high bit of its first byte is the
   **generation** — the parity of the table's declared layout version (okm ADR-0075 §2). skiff declares
@@ -90,7 +89,9 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   - `epoch: u64` (slot 6) — **retired** 2026-12-14: skiff is single-process, the writer is the
     notifier, and `take_touched` pushes minimal deltas instead. Slot kept reserved (ids are
     append-only).
-  - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `history_id` / `event_id`
+  - `history_id` (slot 12) — **retired** 2026-12-22 with the History table (see ns 7); slot kept
+    reserved (ids are append-only).
+  - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `event_id`
     / `hook_id` / `ad_rule_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
     (u64), and `panel_pid` from the copied layout.
   - `session` (slot 18) — the pages the browser process says are on screen:
@@ -98,44 +99,11 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
     slot and not a column because the fact is about the session: closing a window closes every row it
     held, and the set of pages that was open is what the next start restores.
 
-### History (ns 7)
+### History (ns 7) — retired
 
-- key: `id: u64` (auto-increment via the `history_id` counter).
-- payload: `url`, `title`, `visits` (u64), `last_at`.
-- access method: `by_url` func index over the full url (variable length, never key materialized):
-  the write path finds the row to bump by exact url without a full scan. The ranked read declares no
-  index and cannot have one — see below.
-- **the index is a prefix scan, so the write path must compare url text**: a lookup for `https://x/`
-  also returns every longer url that starts with it, in key order — taking the first hit folds
-  unrelated addresses into one row. Both writers (`history_bump`, `history_absorb`) filter on
-  `row.url == url`. At import scale the unfiltered version merged 6,314 of 60,122 rows into their
-  prefixes; `tests/history_test.rs` is the regression gate.
-- bulk write: `history_absorb` folds an interchange record (RFC 3339 UTC NDJSON; `/export` and
-  `/import` are the verbs) taking `max()` of counter and timestamp, so re-importing a file is
-  idempotent and a stale file cannot walk a live row backwards. The live open path uses
-  `history_bump` (increment).
-- semantics: one row per opened address. The title label is refreshed at open time from the page
-  row; nothing outside the open paths ever writes History.
-- consumption: `history_search` — the address bar's layered ranking, strongest layer first:
-  0. a host label IS the query (`sap` → `sap.xinminghui.com`, `news` → `news.ycombinator.com`);
-  1. the site's name starts like the query (a prefix of the registrable host label, or for a
-     two/three-letter query its letters in order: `gh` → `github`);
-  2. a subdomain's name starts like it (`news.ycombinator.com`);
-  3. the addressing text's BM25 — the query's tokens contained in the scheme-stripped address or the
-     title; BM25 decides membership, not order;
-  4. subsequence similarity (`sim_score`) over the same two halves (`ghb` → `github`).
-  The name is the label left of the suffix's last label (`gitea.s` → gitea; compound `.com.cn` /
-  `.co.uk` keeps two suffix labels). A port is not part of the name; a path is compared by segment
-  count. Inside 0-2 the busiest unit opens first (host when the query named a subdomain, site when it
-  named the site), then the unit's root, then opens. Inside 3/4: visits, recency, shorter address.
-  Visits and recency never put a row into the list; they order it. Recall is one pass over every row
-  and that pass is also the census (N, df, avgdl) — the pass needs no index to prune it (a
-  subsequence is not a substring of anything, so no index can answer "ghb"). The pass runs over a
-  resident corpus (`HistoryIndex`), not the table: every row with its addressing text folded once,
-  kept in step by the two write paths, built on the first read. 128-bit char masks and an
-  ASCII-fast path carry the cost; the token half hands back at most `LEG_DEPTH` (1024) rows. The
-  empty query answers the most recently opened rows, newest first, from a bounded heap.
-  A row no layer claims never appears for a non-empty query however often it was opened.
+Dropped 2026-12-22. The address bar searches Page titles (`pages_by_title`); the History rows — one per
+opened url, copied from mudra — had no reader left. The rows, the `by_url` index and the table's
+declaration were removed from the code, and the ns stays retired (not reused for another table).
 
 ### Event (ns 8)
 
