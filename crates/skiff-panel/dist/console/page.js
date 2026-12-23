@@ -870,7 +870,7 @@ export function mount(scope) {
     // Tree node toggle: DevTools DOM-tree style — a small filled triangle in the same 13×13 box as
     // the pin/read mark, 8×4 pointing down when open and 4×8 pointing right when closed, centred at
     // (6.5, 6.5). Its box is 13px wide (not 16) so the left-hand icons match and the toggle sits
-    // closer to the mark; the open apex sits on x=6.5, the guide line's x.
+    // closer to the mark; the open apex sits on x=6.5, the row's first control centre.
     const twGlyph = (open) => svg("svg", {
         width: "13", height: "13", viewBox: "0 0 13 13", "aria-hidden": "true", fill: "currentColor",
     }, [
