@@ -1863,21 +1863,21 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "skiff-ipc"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "skiff-keys"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "skiff-store"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "fjall",
  "okm-core",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "skiff-window"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "cef",
  "flate2",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "skiffd"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "clap",
  "futures-util",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "tag-forest"
-version = "0.3.9"
+version = "0.3.10"
 
 [[package]]
 name = "tar"
