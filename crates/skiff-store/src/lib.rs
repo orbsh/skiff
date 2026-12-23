@@ -1,4 +1,4 @@
-//! skiff-store — the okm collection layer for mudrad, implementing the
+//! skiff-store — the okm collection layer for skiffd, implementing the
 //! layout contract in `docs/SCHEMA.md` (R1 acceptance spec).
 //!
 //! Namespaces follow the SCHEMA declaration order. The page_tag link is a
@@ -877,8 +877,10 @@ pub struct SkiffStore {
     pub(crate) touched: Touched,
 }
 
+/// The single fjall keyspace behind every collection (see okm's `FjallStore::open`:
+/// created with index/filter blocks partitioned at every level, okm ADR-0093).
 #[cfg(feature = "engine")]
-const KEYSPACE: &str = "mudra";
+const KEYSPACE: &str = "skiff";
 
 #[cfg(feature = "engine")]
 impl SkiffStore {

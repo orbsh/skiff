@@ -2,7 +2,7 @@
 name = "skiff-store"
 edition.workspace = true
 version.workspace = true
-description = "mudra storage schema: okm collections over fjall (docs/SCHEMA.md contract)"
+description = "skiff storage schema: okm collections over fjall (docs/SCHEMA.md contract)"
 
 [features]
 # default = the daemon build (schema + fjall assembly points + lifecycle).

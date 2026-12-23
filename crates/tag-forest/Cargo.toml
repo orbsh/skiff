@@ -2,7 +2,7 @@
 name = "tag-forest"
 edition.workspace = true
 version.workspace = true
-description = "tag-forest UI primitives as render-to-string (no DOM) — mudrad SSR entry for the extension bar"
+description = "tag-forest UI primitives as render-to-string (no DOM) — skiffd SSR entry for the extension bar"
 
 [dependencies]
 

@@ -246,9 +246,10 @@ declaration were removed from the code, and the ns stays retired (not reused for
   present-key point read cost 370 µs average (p50 4 µs, p90 900 µs — a whole multi-MB unpinned L2
   index block re-read on a cache miss); after compact: one 348 KB table, get 2.2 µs, a 262-row
   page scan 363 ms → 5.6 ms.
-- **Keyspace options** come from `okm_core::FjallStore` (okm ADR-0093): index and filter blocks
-  are partitioned at every level, and fjall keeps those options per keyspace from creation time
-  (reopening ignores new options), so a policy change applies only to keyspaces created after it.
+- **Keyspace** is `skiff` — one fjall keyspace behind every collection. Its create options come
+  from `okm_core::FjallStore` (okm ADR-0093): index and filter blocks are partitioned at every
+  level, and fjall keeps those options per keyspace from creation time (reopening ignores new
+  options), so a policy change applies only to keyspaces created after it.
 
 ## Push and deltas (what replaced the epoch)
 
