@@ -1202,13 +1202,30 @@ fn cannot_navigate(browser: &Browser) -> bool {
 }
 
 /// The pinned page at `url`, if the store already keeps one. Opening a link that is pinned goes to
-/// that page rather than making a second copy: a pinned page is never open twice.
+/// that page rather than making a second copy: a pinned page is never open twice. A navigation that
+/// names a pinned page is redirected there; the open doors ask [`page_for_url`] instead, which is
+/// the same question without the pin test.
 fn pinned_page_for_url(url: &str) -> Option<u64> {
     if url.is_empty() {
         return None;
     }
     let answer =
         crate::ipc::daemon(&json!({ "verb": "/pinned_page", "url": url }).to_string());
+    serde_json::from_str::<Value>(&answer)
+        .ok()
+        .and_then(|v| v.get("page_id")?.as_u64())
+}
+
+/// The row `url` is already in the list under (fragment ignored), any row: a live one first, else
+/// the newest closed id. The open doors ask this before making a tab, so a link the list already
+/// holds is focused (live) or revived under its own id (closed), never copied into a second row.
+/// Document urls answer `None` here — a document keeps ADR-0012's one-root-per-pane-view rule.
+fn page_for_url(url: &str) -> Option<u64> {
+    if url.is_empty() {
+        return None;
+    }
+    let answer =
+        crate::ipc::daemon(&json!({ "verb": "/page_for_url", "url": url }).to_string());
     serde_json::from_str::<Value>(&answer)
         .ok()
         .and_then(|v| v.get("page_id")?.as_u64())
@@ -2113,14 +2130,14 @@ fn opened_page(answer: &str) -> Option<u64> {
 /// A window of its own with `url` as its tab: the new sidecar instance (or main when no window
 /// exists). A page already live elsewhere is raised rather than duplicated.
 pub fn open_sidecar(url: &str, page_id: Option<u64>, opener: &str) -> bool {
-    let pinned = if page_id.is_none() { pinned_page_for_url(url) } else { None };
-    if let Some(pid) = pinned {
+    let known = if page_id.is_none() { page_for_url(url) } else { None };
+    if let Some(pid) = known {
         if focus_live_page(pid) {
             return true;
         }
     }
-    let target = page_id.or(pinned);
-    let opener = if pinned.is_some() { "" } else { opener };
+    let target = page_id.or(known);
+    let opener = if known.is_some() { "" } else { opener };
     if let Some(pid) = target {
         if let Some((strip, index, _browser)) = live_page(pid) {
             strip.show(index);
@@ -2283,16 +2300,16 @@ pub fn open_in(
         };
     }
     let _ = explicit;
-    // A pinned page is never opened twice: a link that already names one goes to that page (focus the
-    // live tab, else revive the row with its own id) instead of navigating this tab or minting a row.
-    if let Some(pid) = pinned_page_for_url(url) {
+    // A link the list already holds is not opened twice: it goes to that row (focus the live tab,
+    // else revive the row with its own id) instead of navigating this tab or minting a second row.
+    if let Some(pid) = page_for_url(url) {
         if focus_live_page(pid) {
             return json!({ "ok": true, "focused": pid }).to_string();
         }
         return if place_in_instance(instance, url, pid, "") {
             json!({ "ok": true, "opened": pid, "instance": instance }).to_string()
         } else {
-            json!({ "ok": false, "err": "could not open the pinned page" }).to_string()
+            json!({ "ok": false, "err": "could not open this page" }).to_string()
         };
     }
     let opener = browser.map(opener_of).unwrap_or_default();
@@ -2382,24 +2399,24 @@ pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
 /// arrives knowing which browser asked.
 pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool, page_id: Option<u64>) {
     let opener = browser.map(opener_of).unwrap_or_default();
-    // A link that names an already-pinned page goes there, not into a second copy.
-    let pinned = if page_id.is_none() { pinned_page_for_url(url) } else { None };
-    if let Some(pid) = pinned {
+    // A link the list already holds goes to its row, not into a second copy.
+    let known = if page_id.is_none() { page_for_url(url) } else { None };
+    if let Some(pid) = known {
         if focus_live_page(pid) {
             return;
         }
     }
-    let target = page_id.or(pinned);
+    let target = page_id.or(known);
     match browser.and_then(strip_of) {
         Some(strip) => {
-            let opener = if pinned.is_some() { "" } else { opener.as_str() };
+            let opener = if known.is_some() { "" } else { opener.as_str() };
             strip.open_with_opener(url, foreground, target.unwrap_or(0), opener);
             strip.publish();
         }
         // A page outside any strip is a lone window; it gains no tabs, so a tab request there is a
         // window request rather than nothing.
         None => {
-            let opener = if pinned.is_some() { "" } else { opener.as_str() };
+            let opener = if known.is_some() { "" } else { opener.as_str() };
             open_window_for_opener(url, target, opener);
         }
     }
@@ -2425,13 +2442,13 @@ pub fn open_tab_in_window(
     page_id: Option<u64>,
     foreground: bool,
 ) -> bool {
-    let pinned = if page_id.is_none() { pinned_page_for_url(url) } else { None };
-    if let Some(pid) = pinned {
+    let known = if page_id.is_none() { page_for_url(url) } else { None };
+    if let Some(pid) = known {
         if focus_live_page(pid) {
             return true;
         }
     }
-    let target = page_id.or(pinned);
+    let target = page_id.or(known);
     if let Some(strip) = strip_by_registration(window_id) {
         let made = strip.open(url, foreground, target.unwrap_or(0)).is_some();
         if made {
@@ -2459,13 +2476,13 @@ fn current_strip() -> Option<Rc<Strip>> {
 /// Open a url as a new tab in the current window, or make a window when none exists. This is what an
 /// external open (`skiffd window <url>`, `ensure_window`) asks for.
 pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
-    let pinned = if page_id.is_none() { pinned_page_for_url(url) } else { None };
-    if let Some(pid) = pinned {
+    let known = if page_id.is_none() { page_for_url(url) } else { None };
+    if let Some(pid) = known {
         if focus_live_page(pid) {
             return true;
         }
     }
-    let target = page_id.or(pinned);
+    let target = page_id.or(known);
     if let Some(strip) = current_strip() {
         let made = strip.open(url, true, target.unwrap_or(0)).is_some();
         if made {
@@ -3286,11 +3303,11 @@ wrap_life_span_handler! {
                 return 1;
             };
             let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
-            if let Some(pid) = pinned_page_for_url(&url) {
+            if let Some(pid) = page_for_url(&url) {
                 if focus_live_page(pid) {
                     return 1;
                 }
-                crate::trace(&format!("popup: {url} -> pinned page {pid}"));
+                crate::trace(&format!("popup: {url} -> existing row {pid}"));
                 strip.open_with_opener(&url, !background, pid, "");
                 return 1;
             }
@@ -3877,7 +3894,7 @@ pub fn app() -> App {
 /// means there is nothing on screen, which the caller that promised a window must report instead of
 /// returning as if it had opened one.
 pub fn open_window(target: &str) -> bool {
-    if let Some(pid) = pinned_page_for_url(target) {
+    if let Some(pid) = page_for_url(target) {
         if focus_live_page(pid) {
             return true;
         }

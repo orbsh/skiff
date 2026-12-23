@@ -986,3 +986,88 @@ fn every_page_and_tag_write_records_the_ids_it_touched() {
     assert!(s.close_page(&pk, 5000).unwrap().is_none());
     assert!(s.take_touched().is_empty());
 }
+
+// ================= URL identity (the by_url face) =================
+
+#[test]
+fn url_identity_ignores_fragments_and_prefers_live_then_newest_closed() {
+    // Contract: a page's url is identified by its base url — a fragment is a position inside the
+    // same document. page_by_url answers a live row first, else the newest closed id; the open
+    // door resolves a link through it before minting a row, and the save door dedupes the same way.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("T1", "https://a.test/doc#one", "A", "")], 1000, true)
+        .unwrap();
+    let (k1, _) = s.page_by_target("T1").unwrap().unwrap();
+
+    fn by_url(s: &SkiffStore, q: &str) -> Option<u64> {
+        s.page_by_url(q).unwrap().map(|k| k.id)
+    }
+    assert_eq!(by_url(&s, "https://a.test/doc#two"), Some(k1.id));
+    assert_eq!(by_url(&s, "https://a.test/doc"), Some(k1.id));
+    assert_eq!(by_url(&s, "https://a.test/doc2"), None);
+
+    // the save door dedupes on the base url, fragment variant included
+    assert_eq!(
+        s.collect_page(7, "https://a.test/doc#three", 1500).unwrap(),
+        k1.id
+    );
+    assert_eq!(s.pages_of_instance(7, false).unwrap().len(), 1);
+
+    // closed rows answer by newest id; a reopen revives the closed row and makes it live again
+    s.close_target(7, "T1", 1600).unwrap();
+    s.sync_targets(7, &[info("T2", "https://b.test/x", "B", "")], 2000, true)
+        .unwrap();
+    let (k2, _) = s.page_by_target("T2").unwrap().unwrap();
+    s.close_target(7, "T2", 2100).unwrap();
+    assert_eq!(by_url(&s, "https://a.test/doc#x"), Some(k1.id));
+    assert_eq!(by_url(&s, "https://b.test/x#f"), Some(k2.id));
+
+    s.sync_targets(7, &[info("T3", "https://b.test/x", "B", "")], 3000, true)
+        .unwrap();
+    let live = by_url(&s, "https://b.test/x").unwrap();
+    assert_eq!(live, k2.id, "reopen revives the closed row instead of adding one");
+    assert_eq!(
+        s.pages.get_row(&k2).unwrap().unwrap().closed_at,
+        0
+    );
+}
+
+#[test]
+fn url_identity_never_answers_deleted_rows_or_document_urls() {
+    // Contract: soft-deleted rows never answer (re-ingesting a deleted url is a new intent), and
+    // document urls are excluded — a document keeps ADR-0012's one-root + per-pane-view rule.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("T1", "https://a.test/gone", "G", "")], 1000, true)
+        .unwrap();
+    let (k, _) = s.page_by_target("T1").unwrap().unwrap();
+    s.close_target(7, "T1", 1100).unwrap();
+    s.delete_page(&k, 1200).unwrap();
+    assert_eq!(s.page_by_url("https://a.test/gone").unwrap(), None);
+    assert_eq!(s.page_by_url("https://a.test/gone#f").unwrap(), None);
+
+    s.sync_targets(
+        7,
+        &[info("D1", "https://a.test/book.pdf", "Book", "")],
+        2000,
+        true,
+    )
+    .unwrap();
+    assert_eq!(s.page_by_url("https://a.test/book.pdf").unwrap(), None);
+    assert_eq!(s.page_by_url("https://a.test/book.pdf#page=2").unwrap(), None);
+}
+
+#[test]
+fn compact_keeps_the_rows_it_flushes() {
+    // Contract: compaction reclaims dead bytes and leaves the visible rows intact.
+    let (_d, mut s) = open_tmp();
+    s.sync_targets(7, &[info("T1", "https://a.test", "A", "")], 1000, true)
+        .unwrap();
+    let (k, _) = s.page_by_target("T1").unwrap().unwrap();
+    s.close_target(7, "T1", 1100).unwrap();
+    s.compact().unwrap();
+    assert_eq!(
+        s.page_by_url("https://a.test").unwrap().map(|k| k.id),
+        Some(k.id)
+    );
+    assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 0);
+}

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use skiff_store::lifecycle::TargetInfo;
-use skiff_store::{Page, PageKey, SkiffStore};
+use skiff_store::{Page, PageKey, SkiffStore, is_document_url, url_base};
 
 use crate::windows::{Decision, Inventory};
 
@@ -232,6 +232,7 @@ impl Verbs {
             "/bookmark" => self.bookmark(req),
             "/page_get" => self.page_get(req),
             "/pinned_page" => self.pinned_page(req),
+            "/page_for_url" => self.page_for_url(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
             "/delete" => self.delete_page(req),
@@ -284,6 +285,10 @@ impl Verbs {
             "/page_open" => self.page_open(req),
             "/page_title" => self.page_title(req),
             "/page_close" => self.page_close(req),
+            // Store maintenance: reclaim the bytes deletes and overwrites left in the LSM, and
+            // re-derive any stale face (the index faces are rebuilt on open as well). Run on the
+            // one writer, so nothing reads a half-built face while it runs.
+            "/compact" => self.compact(),
             other => return json!({ "ok": false, "err": format!("unknown verb {other:?}") }),
         };
         match out {
@@ -695,22 +700,13 @@ fn is_restorable_url(url: &str) -> bool {
 }
 
 /// The document url without its fragment (the address a root row and its views share).
-fn doc_base_url(url: &str) -> &str {
-    url.split('#').next().unwrap_or(url)
-}
-
-/// Whether `url` names a document skiff reads (`.pdf` / `.epub` / `.md`, query and fragment ignored).
-fn is_document_url(url: &str) -> bool {
-    let base = doc_base_url(url);
-    let path = base.split('?').next().unwrap_or(base);
-    let lower = path.to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://"))
-        && (lower.ends_with(".pdf") || lower.ends_with(".epub") || lower.ends_with(".md"))
-}
+///
+/// `is_document_url` (the document suffix rule) lives in `skiff_store` next to the rows it
+/// classifies, so the store and this dispatcher read the same rule.
 
 /// The best title a document url offers before the reader reports one: its file name.
 fn doc_title(url: &str) -> String {
-    let base = doc_base_url(url);
+    let base = url_base(url);
     let path = base.split('?').next().unwrap_or(base);
     let last = path.rsplit('/').next().unwrap_or(path);
     if last.is_empty() {
@@ -1332,7 +1328,8 @@ impl Verbs {
     }
 
     /// The pinned page at `url`, if any: opening a link that is already pinned goes to that page
-    /// instead of making a second copy.
+    /// instead of making a second copy. (A navigation that names a pinned page is redirected there;
+    /// the pinned rule is pinned-only.)
     fn pinned_page(&self, req: &Value) -> Result<Value, String> {
         let url = req.get("url").and_then(Value::as_str).unwrap_or("");
         if url.is_empty() {
@@ -1344,6 +1341,25 @@ impl Verbs {
             .map_err(err)?
             .map(|k| k.id);
         Ok(json!({ "ok": true, "page_id": page_id }))
+    }
+
+    /// The row `url` is already in the list under (fragment ignored), any row: a live one first, else
+    /// the newest closed id. The open door asks this before making a tab, so a link that is already
+    /// in the list is focused or revived under its own id instead of copied (same question as
+    /// `/pinned_page`, without the pin test; document urls answer null and keep ADR-0012's rule).
+    fn page_for_url(&self, req: &Value) -> Result<Value, String> {
+        let url = req.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.is_empty() {
+            return Ok(json!({ "ok": true, "page_id": null }));
+        }
+        let page_id = self.store.page_by_url(url).map_err(err)?.map(|k| k.id);
+        Ok(json!({ "ok": true, "page_id": page_id }))
+    }
+
+    /// Reclaim the store's dead bytes (fjall major compaction) and make that durable.
+    fn compact(&self) -> Result<Value, String> {
+        self.store.compact().map_err(err)?;
+        Ok(json!({ "ok": true }))
     }
 
     /// One page row by id, for the page-side status bar (it knows itself by URL, the browser
@@ -1551,7 +1567,7 @@ impl Verbs {
         if path.len() > 32 {
             path.truncate(32);
         }
-        let base = doc_base_url(&root.url).to_string();
+        let base = url_base(&root.url).to_string();
         let url = if locator.is_empty() {
             base
         } else {
@@ -2776,7 +2792,7 @@ impl Verbs {
         if url.is_empty() || url == "about:blank" {
             return Ok(json!({ "skipped": "no url yet" }));
         }
-        let base = doc_base_url(&url).to_string();
+        let base = url_base(&url).to_string();
         let doc = is_document_url(&base);
         let mut prefer = req.get("page_id").and_then(Value::as_u64);
         let opener_id = req

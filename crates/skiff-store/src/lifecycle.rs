@@ -490,9 +490,9 @@ impl SkiffStore {
         // browser's target id (`w10`) restarts with every browser process, so an old deleted row can
         // wear the same id and would otherwise swallow a new window's page and keep it invisible.
         if let Some((k, mut row)) = self
-            .pages_of_instance(instance_id, false)?
+            .pages_at_target(&info.target_id)?
             .into_iter()
-            .find(|(_, p)| p.target_id == info.target_id)
+            .find(|(_, p)| p.instance_id == instance_id)
         {
             let navigated = row.url != info.url;
             row.url = info.url.clone();
@@ -517,14 +517,17 @@ impl SkiffStore {
         }
         // (b) reopen lands a NEW target id: take over the latest closed,
         // live row of the same instance + URL (the E2E contract the Python
-        // tree fixed: close -> reopen keeps the same page id).
+        // tree fixed: close -> reopen keeps the same page id). URL identity is
+        // the base url — a `#fragment` is a position in the same page — and the
+        // row takes the arriving url so the pane and its row agree.
         if let Some((k, mut row)) = self
-            .pages_of_instance(instance_id, false)?
+            .pages_at_url(&info.url)?
             .into_iter()
-            .filter(|(_, p)| p.closed_at != 0 && p.url == info.url)
+            .filter(|(_, p)| p.instance_id == instance_id && p.closed_at != 0)
             .max_by_key(|(_, p)| p.closed_at)
         {
             row.target_id = info.target_id.clone();
+            row.url = info.url.clone();
             row.title = info.title.clone();
             row.closed_at = 0;
             row.opened_at = ts;
@@ -589,13 +592,19 @@ impl SkiffStore {
     /// row whose target is empty).
     ///
     /// One row per url in the context: collecting what is already there says
-    /// "I want this", not "another copy of it".
+    /// "I want this", not "another copy of it". The lookup is the `by_url` face on the base url,
+    /// so a `#fragment` variant of a row that is already there is the same link.
     pub fn collect_page(&mut self, instance_id: u32, url: &str, ts: u64) -> StoreResult<u64> {
-        let rows = self.pages_of_instance(instance_id, false)?;
-        if let Some((k, _)) = rows.iter().find(|(_, p)| p.url == url) {
+        if let Some((k, _)) = self
+            .pages_at_url(url)?
+            .into_iter()
+            .filter(|(_, p)| p.instance_id == instance_id)
+            .min_by_key(|(k, _)| k.id)
+        {
             return Ok(k.id);
         }
-        let position = rows
+        let position = self
+            .pages_of_instance(instance_id, false)?
             .iter()
             .map(|(_, p)| p.position)
             .max()
@@ -625,17 +634,10 @@ impl SkiffStore {
     /// no parent (a document's main entry; ADR-0012). Chapter/bookmark rows also have empty
     /// targets but carry a parent, and view rows carry a browser target.
     pub fn doc_root_by_url(&self, base_url: &str) -> StoreResult<Option<(PageKey, Page)>> {
-        for k in all_keys(&self.pages)? {
-            if let Some(p) = self.pages.get_row(&k)?
-                && p.deleted_at == 0
-                && p.target_id.is_empty()
-                && p.parent_id == 0
-                && p.url == base_url
-            {
-                return Ok(Some((k, p)));
-            }
-        }
-        Ok(None)
+        Ok(self
+            .pages_at_url(base_url)?
+            .into_iter()
+            .find(|(_, p)| p.target_id.is_empty() && p.parent_id == 0 && p.url == base_url))
     }
 
     /// Create a document's root row (pinned by the caller). It has no browser target: it is the

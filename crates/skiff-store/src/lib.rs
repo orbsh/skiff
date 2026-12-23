@@ -151,6 +151,29 @@ fn page_target(page: &Page) -> [String; 1] {
     [page.target_id.clone()]
 }
 
+/// URL identity is a func index over the base url: a `#fragment` is a position inside the same
+/// document, not another page, so the lookup key and the index entry drop it together.
+fn page_url(page: &Page) -> [String; 1] {
+    [url_base(&page.url).to_string()]
+}
+
+/// `url` without its `#fragment` — the address identity compares on.
+pub fn url_base(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Whether `url` names a document skiff reads (`.pdf` / `.epub` / `.md`, query and fragment ignored).
+///
+/// Documents are not ordinary pages: one root per document, one view row per pane (ADR-0012), so
+/// the page URL identity in [`SkiffStore::page_by_url`] leaves them alone.
+pub fn is_document_url(url: &str) -> bool {
+    let base = url_base(url);
+    let path = base.split('?').next().unwrap_or(base);
+    let lower = path.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://"))
+        && (lower.ends_with(".pdf") || lower.ends_with(".epub") || lower.ends_with(".md"))
+}
+
 /// Host substring of a URL — the site-width join key.
 pub fn url_site(url: &str) -> String {
     let after_scheme = url.split("://").nth(1).unwrap_or(url);
@@ -168,6 +191,7 @@ pub fn url_site(url: &str) -> String {
 #[ok_index(by_instance { fields(instance_id) })]
 #[ok_index(by_parent { fields(parent_id) })]
 #[ok_index(by_target { func(page_target) })]
+#[ok_index(by_url { func(page_url) })]
 pub struct Page {
     pub instance_id: u32,
     pub target_id: String,
@@ -756,6 +780,7 @@ pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
+pub use __OkmIndex_Page_by_url as ByUrl;
 pub use __OkmIndex_Setting_by_key as BySettingKey;
 pub use __OkmIndex_SiteWidth_by_site as BySite;
 pub use __OkmIndex_Tag_by_name as ByTagName;
@@ -853,14 +878,17 @@ pub struct SkiffStore {
 }
 
 #[cfg(feature = "engine")]
+const KEYSPACE: &str = "mudra";
+
+#[cfg(feature = "engine")]
 impl SkiffStore {
     /// Open every collection: `Collection::open` is the only entry point now —
     /// it attaches the declaration to the store's meta row (okm ADR-0074), so
     /// the assembly is fallible even when the engine opened.
     pub fn open(path: &Path) -> StoreResult<Self> {
-        let store = FjallStore::open(path, "mudra")
+        let store = FjallStore::open(path, KEYSPACE)
             .map_err(|e| StoreError::Engine(format!("fjall open: {e}")))?;
-        Ok(Self {
+        let this = Self {
             tags: Collection::open(store.clone())?,
             pages: Collection::open(store.clone())?,
             page_tags: Collection::open(store.clone())?,
@@ -877,7 +905,61 @@ impl SkiffStore {
             states: Collection::open(store.clone())?,
             db: store,
             touched: Touched::default(),
-        })
+        };
+        this.heal_faces()?;
+        Ok(this)
+    }
+
+    /// Re-derive every collection whose derived faces were built from another declaration (okm
+    /// ADR-0048). Adding an `#[ok_index]` changes the declaration's face fingerprint, and rows
+    /// written before it carry no entry for the new face until it is rebuilt — a lookup through
+    /// that face would silently answer "not there". Open is the one call every opener passes, so
+    /// the repair lives here; a matching fingerprint is one point read per table.
+    fn heal_faces(&self) -> StoreResult<()> {
+        fn heal<K, R>(col: &Collection<FjallStore, K, R>) -> StoreResult<()>
+        where
+            K: KeyEncode,
+            R: okm_core::Document<Key = K>,
+        {
+            if matches!(col.faces_status()?, okm_core::FaceStatus::Match) {
+                return Ok(());
+            }
+            col.rebuild_faces(512)?;
+            Ok(())
+        }
+        heal(&self.tags)?;
+        heal(&self.pages)?;
+        heal(&self.page_tags)?;
+        heal(&self.instances)?;
+        heal(&self.site_widths)?;
+        heal(&self.state)?;
+        heal(&self.events)?;
+        heal(&self.hooks)?;
+        heal(&self.ad_rules)?;
+        heal(&self.extract_rules)?;
+        heal(&self.settings)?;
+        heal(&self.feeds)?;
+        heal(&self.feed_contents)?;
+        heal(&self.states)?;
+        Ok(())
+    }
+
+    /// Reclaim the keyspace's dead bytes (fjall `major_compact`) and flush the result.
+    ///
+    /// Deletes and overwrites keep their bytes in the LSM until compaction runs. A migrated
+    /// import followed by a dropped 67k-row table left 118 MB of dead data behind 5,535 live keys
+    /// (0.9 MB of payload); a present-key point read then averaged 370 µs (p90 900 µs — the L2
+    /// index block is not pinned or partitioned under fjall's defaults and is re-read in full on a
+    /// block-cache miss; okm ADR-0093) and a 262-row page scan took 363 ms. After compact: one
+    /// 348 KB table, point get 2.2 µs, the same scan 5.6 ms. Run through a stopped daemon or the
+    /// `/compact` verb (one writer, so no reader sees a half-built face).
+    pub fn compact(&self) -> StoreResult<()> {
+        self.db
+            .major_compact()
+            .map_err(|e| StoreError::Engine(format!("fjall compact: {e}")))?;
+        self.db
+            .persist()
+            .map_err(|e| StoreError::Engine(format!("fjall persist: {e}")))
     }
 
     /// Persist the fjall database (Buffer mode: flush at a durable point).
@@ -1132,32 +1214,84 @@ impl SkiffStore {
         self.set_mark(page, PageMark::Unread, 0)
     }
 
+    /// Non-deleted rows whose target id is exactly `target_id`, read through the `by_target` face.
+    pub(crate) fn pages_at_target(&self, target_id: &str) -> StoreResult<Vec<(PageKey, Page)>> {
+        if target_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .pages
+            .scan::<ByTarget>(target_id.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| {
+                row.filter(|p| p.deleted_at == 0 && p.target_id == target_id)
+                    .map(|p| (pk.decoded, p))
+            })
+            .collect())
+    }
+
+    /// Non-deleted rows whose base url is `url`'s base, read through the `by_url` face.
+    ///
+    /// The probe is a prefix of the entry's field bytes, so the row decides: a row that navigated
+    /// in place left its old entry behind (okm writes one entry per put and purges on a different
+    /// verb), and a base that is a prefix of another url matches it — `url_base(&p.url) == base`
+    /// is the filter, not the probe.
+    pub(crate) fn pages_at_url(&self, url: &str) -> StoreResult<Vec<(PageKey, Page)>> {
+        let base = url_base(url);
+        Ok(self
+            .pages
+            .scan::<ByUrl>(base.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| {
+                row.filter(|p| p.deleted_at == 0 && url_base(&p.url) == base)
+                    .map(|p| (pk.decoded, p))
+            })
+            .collect())
+    }
+
+    /// The row `url` is already in the list under (fragment ignored), if any: a live row first,
+    /// else the newest closed id.
+    ///
+    /// This is the URL identity the open door resolves before minting a row: a link the list
+    /// already holds is focused or revived under its own id, not copied (docs/SCHEMA.md, "Page
+    /// URL identity"). Soft-deleted rows never answer — delete means "not this", ingesting the url
+    /// again is a new intent — and document urls answer `None`, because a document keeps its own
+    /// rule (one root per document, one view row per pane, ADR-0012).
+    pub fn page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
+        if is_document_url(url) {
+            return Ok(None);
+        }
+        let mut closed: Option<PageKey> = None;
+        for (k, p) in self.pages_at_url(url)? {
+            if p.closed_at == 0 {
+                return Ok(Some(k));
+            }
+            if closed.as_ref().map_or(true, |c| k.id > c.id) {
+                closed = Some(k);
+            }
+        }
+        Ok(closed)
+    }
+
     /// The open page at `url`, if there is one — the extension's close path
     /// names the page by address (it has a chrome tab id, not a CDP target).
     pub fn open_page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
-        for k in all_keys(&self.pages)? {
-            if let Some(p) = self.pages.get_row(&k)?
-                && p.deleted_at == 0
-                && p.closed_at == 0
-                && p.url == url
-            {
-                return Ok(Some(k));
-            }
-        }
-        Ok(None)
+        Ok(self
+            .pages_at_url(url)?
+            .into_iter()
+            .find(|(_, p)| p.closed_at == 0 && p.url == url)
+            .map(|(k, _)| k))
     }
 
     /// The pinned page at `url` (fragments ignored), preferring a live row over a closed one and the
     /// newest id among equals. A pinned page is never opened twice: the browser asks this before
-    /// minting a row so opening the link again goes to the page the reader kept instead.
+    /// minting a row so opening the link again goes to the page the reader kept instead, and a
+    /// navigation that names one is redirected there instead of leaving the pinned page.
     pub fn pinned_page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
-        let base = url.split('#').next().unwrap_or(url);
         let mut closed: Option<PageKey> = None;
-        for k in all_keys(&self.pages)? {
-            let Some(p) = self.pages.get_row(&k)? else { continue };
-            if p.deleted_at != 0 || p.url.split('#').next().unwrap_or(&p.url) != base {
-                continue;
-            }
+        for (k, p) in self.pages_at_url(url)? {
             if !self.page_state(k.id)?.is_pinned() {
                 continue;
             }

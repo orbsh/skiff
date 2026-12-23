@@ -43,10 +43,23 @@ Namespaces are assigned in declaration order.
   - `by_parent { fields(parent_id) }` — subtree sorting query.
   - `by_target` func index on `target_id` — reverse lookup for `focus_page` / `reopen` and a
     window's path from its browser id; the URL fallback stays a fallback.
+  - `by_url` func index on the base url (`url` without `#fragment`) — the URL identity lookup for
+    the save door (`collect_page`), the open door (`/page_for_url`) and `pinned_page_by_url`.
   - title lookup (`pages_by_title`): every whitespace-separated query token must be contained in the
     lowercased title; the address is not searched. No text index is declared (`by_text` was dropped;
     recall is containment, so posting lists had nothing to prune). Slots are declaration order (okm
     ADR-0005); the retired slot's entries stay as dead bytes, and re-seeding the store reclaims them.
+- **Page URL identity.** A page's url is identified by its base url: a `#fragment` is a position
+  inside the same document, not another page. In a context one URL is one row: `collect_page`
+  (save) returns the existing non-deleted row's id instead of adding another, and the open door
+  resolves a link through `page_by_url` (`/page_for_url`) before minting a row — a live row
+  focuses its tab, a closed row is revived under its own id (live first, else the newest closed).
+  Soft-deleted rows never answer (re-ingesting a deleted url is a new intent). Document urls
+  (`.pdf` / `.epub` / `.md`, `is_document_url`) are excluded from that lookup: a document keeps
+  ADR-0012's one-root + per-pane-view rule (`doc_root_by_url`). A navigation that names a pinned
+  page is still redirected there (`pinned_page_by_url`, pinned only). Rows that navigated in place
+  can leave their old `by_url` entry behind, so the scan filters on the row's own
+  `url_base(&p.url) == base`; the index probe alone is never trusted.
 - `upsert_target`'s identity order keeps (instance, target) unique without a DB constraint: one
   writer, and a row is never inserted for a target that already has one.
 - `last_open` is the newest instant in the page state's `opens` list (ns 12), not a Page column.
@@ -219,6 +232,23 @@ declaration were removed from the code, and the ns stays retired (not reused for
 - semantics: replaced on refresh, read by `/feed_view` for the two-column `skiff://feed/` shell and
   counted by `/feed_list`. One JSON column keeps the schema fixed while entry fields evolve. Entries
   are feed content, not Page rows: only an entry opened in a page becomes a child row.
+
+## Maintenance
+
+- **Faces are healed on open.** Adding an `#[ok_index]` changes the declaration's face fingerprint
+  (okm ADR-0048/okm ADR-0093's neighbour): rows written before it carry no entry for the new face
+  until it is rebuilt. `SkiffStore::open` asks each collection for its `faces_status()` and runs
+  `rebuild_faces(512)` where it is not `Match`; a matching fingerprint is one point read per table.
+- **Dead bytes: `/compact`.** Deletes and overwrites keep their bytes in the LSM until compaction
+  runs. `/compact` (daemon side, on the one writer) runs fjall's `major_compact` and persists;
+  offline maintenance opens the store and calls `SkiffStore::compact` with the daemon stopped.
+  A 118 MB store left with 5,535 live keys (0.9 MB payload) behind ~243k stored entries made a
+  present-key point read cost 370 µs average (p50 4 µs, p90 900 µs — a whole multi-MB unpinned L2
+  index block re-read on a cache miss); after compact: one 348 KB table, get 2.2 µs, a 262-row
+  page scan 363 ms → 5.6 ms.
+- **Keyspace options** come from `okm_core::FjallStore` (okm ADR-0093): index and filter blocks
+  are partitioned at every level, and fjall keeps those options per keyspace from creation time
+  (reopening ignores new options), so a policy change applies only to keyspaces created after it.
 
 ## Push and deltas (what replaced the epoch)
 
