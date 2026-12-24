@@ -159,7 +159,7 @@ enum Cmd {
     },
     /// Switch the console tab to one of its surfaces
     ///
-    /// Surfaces: page, tag, event, extractor, adblock, modifier, profile, hook, setting, about.
+    /// Surfaces: page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about.
     Ui {
         view: String,
         #[arg(long)]
@@ -309,6 +309,46 @@ fn store_proxy() -> Option<String> {
 }
 
 #[cfg(feature = "window")]
+fn proxy_rules_from_config(config: &Value) -> Vec<(String, String)> {
+    config
+        .get("proxyRules")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|r| r.get("enabled").and_then(Value::as_u64).unwrap_or(1) != 0)
+                .filter_map(|r| {
+                    let domain = r.get("domain").and_then(Value::as_str)?.trim().to_string();
+                    let proxy = r.get("proxy").and_then(Value::as_str)?.trim().to_string();
+                    (!proxy.is_empty()).then_some((domain, proxy))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "window")]
+fn store_proxy_rules() -> Vec<(String, String)> {
+    if let Ok(cfg) = load_config()
+        && let Ok(socket) = client::socket_path(&cfg, None)
+        && let Ok(answer) = client::call(&socket, r#"{ "verb": "/config" }"#)
+        && let Ok(value) = serde_json::from_str::<Value>(&answer)
+        && let Some(config) = value.get("config")
+    {
+        return proxy_rules_from_config(config);
+    }
+    if let Ok(store) = open_store()
+        && let Ok(rows) = store.proxy_rules_all()
+    {
+        return rows
+            .into_iter()
+            .filter(|(_, r)| r.enabled != 0)
+            .map(|(_, r)| (r.domain, r.proxy))
+            .collect();
+    }
+    Vec::new()
+}
+
+#[cfg(feature = "window")]
 fn md(
     urls: Vec<String>,
     from_store: bool,
@@ -354,6 +394,7 @@ fn md(
         }
     }
     skiff_window::set_proxy(store_proxy().as_deref());
+    skiff_window::set_proxy_rules(store_proxy_rules());
     let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
     let answer = skiff_window::batch(
         &cache,
@@ -462,6 +503,7 @@ fn browse() -> Result<(), String> {
                 .and_then(Value::as_str)
                 .map(str::trim),
         );
+        skiff_window::set_proxy_rules(proxy_rules_from_config(merged));
     }
     // The navigation gate: CEF's OnBeforeBrowse asks the daemon before every top-level http(s)
     // navigation; the daemon runs the extension host's 200 ms verdict budget and fails open. The
@@ -739,7 +781,7 @@ fn open_verb(url: &str, page_id: Option<u64>, socket: Option<&Path>) -> Result<(
 fn ui_verb(view: &str, socket: Option<&Path>) -> Result<(), String> {
     let view = view.trim();
     if view.is_empty() {
-        return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, profile, hook, setting, about".into());
+        return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about".into());
     }
     println!("{}", daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?);
     Ok(())

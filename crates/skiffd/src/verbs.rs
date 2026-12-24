@@ -102,8 +102,38 @@ impl Verbs {
         let Some(inventory) = self.inventory.as_ref() else {
             return;
         };
-        let frame = json!({ "verb": "/config_changed", "config": self.config }).to_string();
+        let frame = json!({ "verb": "/config_changed", "config": self.config_for_browser() }).to_string();
         inventory.broadcast(&frame);
+    }
+
+    /// The merged config plus the enabled proxy-rule list, for the browser process. Rules live in
+    /// their own store table; carrying them in the same push keeps the proxy preference one frame.
+    fn proxy_rules_json(&self) -> Vec<Value> {
+        self.store
+            .proxy_rules_all()
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(k, r)| {
+                        json!({
+                            "id": k.id,
+                            "name": r.name,
+                            "domain": r.domain,
+                            "proxy": r.proxy,
+                            "enabled": r.enabled,
+                            "updated_at": r.updated_at,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn config_for_browser(&self) -> Value {
+        let mut cfg = self.config.clone();
+        if let Some(obj) = cfg.as_object_mut() {
+            obj.insert("proxyRules".into(), json!(self.proxy_rules_json()));
+        }
+        cfg
     }
 
     /// The effective ad-filter list: enabled store rules first, then the hand-written
@@ -201,7 +231,7 @@ impl Verbs {
             "pages" => self.pages(limit(req)),
             // The console's boot read: the merged config, already flattened (config.kdl's
             // `console { bg }` arrives as `consoleBg`, which is what the panel's `Cfg` names).
-            "/config" => Ok(json!({ "config": self.config })),
+            "/config" => Ok(json!({ "config": self.config_for_browser() })),
             "/forest" => self.forest(),
             "/ctx_pages" => self.ctx_pages(req),
             // The console's write verbs. Shapes are mudrad's, store calls are the same; what is gone is
@@ -217,6 +247,8 @@ impl Verbs {
             "/modifier_delete" => self.modifier_delete(req),
             "/profile_set" => self.profile_set(req),
             "/profile_delete" => self.profile_delete(req),
+            "/proxy_set" => self.proxy_set(req),
+            "/proxy_delete" => self.proxy_delete(req),
             "/hook_set" => self.hook_set(req),
             "/hook_delete" => self.hook_delete(req),
             "/extract_rule_set" => self.extract_rule_set(req),
@@ -275,6 +307,7 @@ impl Verbs {
             "/events" => self.events(req),
             "/modifier_list" => self.modifier_list(),
             "/profile_list" => self.profile_list(),
+            "/proxy_list" => self.proxy_list(),
             "/hook_list" => self.hook_list(),
             "/adblock_list" => self.adblock_list(),
             "/keymap" => self.keymap(),
@@ -1164,6 +1197,67 @@ impl Verbs {
             return Err("profile name required".into());
         }
         let deleted = self.store.profile_delete_by_name(name).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "name": name }))
+    }
+
+    // --- proxy rules (ns 20): per-domain proxy selection -------------------
+
+    fn proxy_set(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("proxy rule name required".into());
+        }
+        let existing = self
+            .store
+            .proxy_rule_by_name(name)
+            .map_err(err)?
+            .map(|(_, r)| r);
+        let domain_raw = match req.get("domain") {
+            Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("domain must be a string".into()),
+            None => existing.as_ref().map(|r| r.domain.as_str()).unwrap_or("*"),
+        };
+        let domain = crate::rules::validate_proxy_domain(domain_raw)?;
+        let proxy_raw = match req.get("proxy") {
+            Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("proxy must be a string".into()),
+            None => existing.as_ref().map(|r| r.proxy.as_str()).unwrap_or(""),
+        };
+        let proxy = crate::rules::validate_proxy(proxy_raw)?;
+        let enabled = match req.get("enabled") {
+            Some(Value::Bool(b)) => u8::from(*b),
+            Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(1),
+            None => existing.as_ref().map(|r| r.enabled).unwrap_or(1),
+            Some(_) => return Err("enabled must be a bool".into()),
+        };
+        let (id, created) = self
+            .store
+            .proxy_rule_upsert(name, &domain, &proxy, enabled, now_ms())
+            .map_err(err)?;
+        self.publish_config();
+        Ok(json!({
+            "id": id, "created": created, "name": name,
+            "domain": domain, "proxy": proxy, "enabled": enabled,
+        }))
+    }
+
+    fn proxy_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("proxy rule name required".into());
+        }
+        let deleted = self.store.proxy_rule_delete_by_name(name).map_err(err)?;
+        self.publish_config();
         Ok(json!({ "deleted": deleted, "name": name }))
     }
 
@@ -3009,6 +3103,26 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "profiles": profiles }))
+    }
+
+    fn proxy_list(&self) -> Result<Value, String> {
+        let rules: Vec<Value> = self
+            .store
+            .proxy_rules_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, r)| {
+                json!({
+                    "id": k.id,
+                    "name": r.name,
+                    "domain": r.domain,
+                    "proxy": r.proxy,
+                    "enabled": r.enabled,
+                    "updated_at": r.updated_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "proxies": rules }))
     }
 
     fn hook_list(&self) -> Result<Value, String> {

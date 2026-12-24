@@ -20,6 +20,7 @@ struct Plan {
     settings: Vec<(String, String)>,
     modifiers: Vec<ModifierRow>,
     profiles: Vec<ProfileRow>,
+    proxies: Vec<ProxyRow>,
     hooks: Vec<HookRow>,
     adblocks: Vec<AdRow>,
     extracts: Vec<skiff_store::ExtractRule>,
@@ -38,6 +39,13 @@ struct ModifierRow {
     name: String,
     rule: MatchRule,
     code: String,
+    enabled: u8,
+}
+
+struct ProxyRow {
+    name: String,
+    domain: String,
+    proxy: String,
     enabled: u8,
 }
 
@@ -161,6 +169,15 @@ pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
         out.push_str(&format!("    style {}\n", q(&p.style)));
         out.push_str(&format!("    font_size {}\n", p.font_size));
         out.push_str(&format!("    enabled {}\n", p.enabled != 0));
+        out.push_str("}\n");
+    }
+
+    for (_, r) in store.proxy_rules_all().map_err(|e| e.to_string())? {
+        out.push_str("\nproxy {\n");
+        out.push_str(&format!("    name {}\n", q(&r.name)));
+        out.push_str(&format!("    domain {}\n", q(&r.domain)));
+        out.push_str(&format!("    proxy {}\n", q(&r.proxy)));
+        out.push_str(&format!("    enabled {}\n", r.enabled != 0));
         out.push_str("}\n");
     }
 
@@ -352,6 +369,31 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
             }
             continue;
         }
+        if name == "proxy" {
+            let row = (|| -> Result<ProxyRow, String> {
+                let name = child_str(node, "name").unwrap_or_default();
+                if name.trim().is_empty() {
+                    return Err("proxy: name required".into());
+                }
+                let domain_raw = child_str(node, "domain").unwrap_or_else(|| "*".into());
+                let domain = crate::rules::validate_proxy_domain(&domain_raw)
+                    .map_err(|e| format!("proxy {name}: {e}"))?;
+                let proxy_raw = child_str(node, "proxy").unwrap_or_default();
+                let proxy = crate::rules::validate_proxy(&proxy_raw)
+                    .map_err(|e| format!("proxy {name}: {e}"))?;
+                Ok(ProxyRow {
+                    name,
+                    domain,
+                    proxy,
+                    enabled: u8::from(child_bool(node, "enabled").unwrap_or(true)),
+                })
+            })();
+            match row {
+                Ok(r) => plan.proxies.push(r),
+                Err(e) => errors.push(e),
+            }
+            continue;
+        }
         if name == "hook" {
             let row = (|| -> Result<HookRow, String> {
                 let name = child_str(node, "name").unwrap_or_default();
@@ -534,6 +576,11 @@ pub fn import(
         for (_, p) in store.profiles_all().map_err(|e| e.to_string())? {
             store.profile_delete_by_name(&p.name).map_err(|e| e.to_string())?;
         }
+        for (_, r) in store.proxy_rules_all().map_err(|e| e.to_string())? {
+            store
+                .proxy_rule_delete_by_name(&r.name)
+                .map_err(|e| e.to_string())?;
+        }
         for (_, a) in store.ad_rules_all().map_err(|e| e.to_string())? {
             store.ad_rule_delete_by_filter(&a.filter).map_err(|e| e.to_string())?;
         }
@@ -560,6 +607,11 @@ pub fn import(
                 p.enabled,
                 ts,
             )
+            .map_err(|e| e.to_string())?;
+    }
+    for r in &plan.proxies {
+        store
+            .proxy_rule_upsert(&r.name, &r.domain, &r.proxy, r.enabled, ts)
             .map_err(|e| e.to_string())?;
     }
     for h in &plan.hooks {
@@ -591,6 +643,7 @@ pub fn import(
         "settings": plan.settings.len(),
         "modifiers": plan.modifiers.len(),
         "profiles": plan.profiles.len(),
+        "proxies": plan.proxies.len(),
         "hooks": plan.hooks.len(),
         "adblock": plan.adblocks.len(),
     }))

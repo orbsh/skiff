@@ -69,11 +69,11 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 
 **The console's own surfaces subdivide its chip's interior in zebra stripes.** The console used to carry a rotated column
 of words down one edge; that column is gone. The page publishes what it can be — name and band colour,
-ten of them, in this order: `page`, `tag`, `event`, `extractor`, `adblock`, `modifier`, `profile`, `hook`,
+eleven of them, in this order: `page`, `tag`, `event`, `extractor`, `adblock`, `modifier`, `profile`, `proxy`, `hook`,
 `setting`, `about` (2026-12-24: the action was renamed `modifier`, page-level format rules have their own
-`profile` surface directly below it, the hook surface is the extension-declaration manager, and the old
+`profile` surface directly below it, proxy routing has its own `proxy` surface, the hook surface is the extension-declaration manager, and the old
 `keys` surface is gone — keybindings are edited in the `?` overlay) — and the console's chip divides
-internally into ten parts, the current one bright, the rest dimmed. The bands alternate two neutral tones light/dark like a zebra crossing instead of giving
+internally into eleven parts, the current one bright, the rest dimmed. The bands alternate two neutral tones light/dark like a zebra crossing instead of giving
 each surface its own hue: at a four-pixel rail the hue differences do not read, the alternation does. The chip stays one object: its outside is the console's own boundary, its inside is what
 the console is made of. Hovering names the surface, lowercase, because those words have always been
 lowercase. A click sets the surface: the rail is injected into the console's own page, so the click is

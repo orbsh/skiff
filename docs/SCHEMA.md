@@ -105,7 +105,7 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   - `history_id` (slot 12) — **retired** 2026-12-22 with the History table (see ns 7); slot kept
     reserved (ids are append-only).
   - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `event_id`
-    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `profile_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
+    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `profile_id` / `proxy_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
     (u64), and `panel_pid` from the copied layout.
   - `session` (slot 18) — the pages the browser process says are on screen:
     `{"pages":[{"id","url","title"}…]}`. Written by `/session_hold`, read by `/session` alone. A state
@@ -174,8 +174,8 @@ declaration were removed from the code, and the ns stays retired (not reused for
   `{domain, selector, text}`), `theme` (palette preset), `style` (typography preset), `font_size`
   (px; 0 = inherit the `reader.fontSize` setting), `enabled` (u8 0/1), `updated_at`.
 - access method: `by_name` func index on `name`; verbs `/profile_set` / `/profile_list` /
-  `/profile_delete`, edited by the console's `modifier` surface in its "页面级配置 · page profiles"
-  section; `/config_export` / `/config_import` include `profile { }` blocks.
+  `/profile_delete`, edited by the console's own `profile` surface (immediately after `modifier`);
+  `/config_export` / `/config_import` include `profile { }` blocks.
 - semantics: **page-level reader format rules** — the markdown reader owns its rendered DOM and
   applies the selected profile in-page, no injection. Themes (`anthropic` default warm beige,
   `gruvbox-light`, `gruvbox-dark`, `flexoki-light`, `github-light`, `solarized-light`,
@@ -187,6 +187,23 @@ declaration were removed from the code, and the ns stays retired (not reused for
   match. No profiles at all = built-in Anthropic beige + web style. The top-left gear in the reader
   edits the active profile (or creates `default` with `domain "*"` when none matched), saving
   through `/profile_set`.
+
+### ProxyRule (ns 20)
+
+- key: `id: u64` (auto-increment via the `proxy_id` counter).
+- payload: `name` (handle + upsert identity), `domain` (`*`/empty = all, host suffix like
+  `example.com`, or `/regex/`), `proxy` (`host:port` or `http://`/`https://`/`socks4://`/`socks5://`
+  + `host:port`), `enabled` (u8 0/1), `updated_at`.
+- access method: `by_name` func index on `name`; verbs `/proxy_set` / `/proxy_list` /
+  `/proxy_delete`, edited by the console's `proxy` surface; `/config_export` / `/config_import`
+  include `proxy { }` blocks.
+- semantics: **per-domain proxy routing**. Enabled rows ride the `/config` payload as
+  `proxyRules`; the browser compiles them into one PAC script (`mode: pac_script`, data URL) and
+  writes the global request context's `proxy` preference, so rule edits apply without a restart.
+  Specificity: host suffix (longest first) > `/regex/` > `*`; no match = DIRECT. A `*` rule routes
+  all unmatched traffic to one proxy. When no rules exist, `browserProxy` in Setting is the legacy
+  single-proxy fallback (`fixed_servers`, absent = direct). `skiffd::rules::validate_proxy_domain`
+  / `validate_proxy` own validation.
 
 ### AdRule (ns 10)
 

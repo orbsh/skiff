@@ -62,6 +62,56 @@ pub fn profile_style(style: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("unknown profile style {s:?} (one of {})", PROFILE_STYLES.join(", ")))
 }
 
+/// Validate a proxy rule's host condition: `*`/empty, a suffix, or `/regex/`.
+pub fn validate_proxy_domain(domain: &str) -> Result<String, String> {
+    let d = domain.trim();
+    if d.is_empty() || d == "*" {
+        return Ok(d.to_string());
+    }
+    if let Some(pattern) = regex_body(d) {
+        Regex::new(pattern).map_err(|e| format!("bad proxy domain regex: {e}"))?;
+        return Ok(d.to_string());
+    }
+    if d.contains(char::is_whitespace) || d.contains('/') {
+        return Err(format!("bad proxy domain {d:?}: expected * , a host suffix, or /regex/"));
+    }
+    Ok(d.trim_start_matches('.').to_string())
+}
+
+/// Validate a proxy address (`host:port`, optionally `http://`/`https://`/`socks5://`).
+pub fn validate_proxy(proxy: &str) -> Result<String, String> {
+    let p = proxy.trim().trim_end_matches('/');
+    if p.is_empty() {
+        return Err("proxy address is required".into());
+    }
+    if p.contains(char::is_whitespace) {
+        return Err(format!("bad proxy address {p:?}: no whitespace"));
+    }
+    let rest = match p.split_once("://") {
+        Some((scheme, rest)) => {
+            let s = scheme.to_ascii_lowercase();
+            if !matches!(s.as_str(), "http" | "https" | "socks" | "socks4" | "socks5") {
+                return Err(format!("bad proxy scheme {scheme:?} (http, https, socks4, socks5)"));
+            }
+            rest
+        }
+        None => p,
+    };
+    let (host, port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| format!("bad proxy address {p:?}: expected host:port"))?;
+    if host.is_empty() {
+        return Err(format!("bad proxy address {p:?}: missing host"));
+    }
+    let port: u16 = port
+        .parse()
+        .map_err(|_| format!("bad proxy address {p:?}: port must be 1..65535"))?;
+    if port == 0 {
+        return Err(format!("bad proxy address {p:?}: port must be 1..65535"));
+    }
+    Ok(p.to_string())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MatchRule {
     pub domain: String,

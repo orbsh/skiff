@@ -104,6 +104,12 @@ pub struct ProfileKey {
     pub id: u64,
 }
 
+/// Proxy-rule identity: surrogate id, `name` is the upsert identity.
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct ProxyRuleKey {
+    pub id: u64,
+}
+
 /// Ad-filter identity: surrogate id, `filter` is the upsert identity
 /// (indexed) — same discipline as `ModifierKey`.
 #[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
@@ -306,6 +312,8 @@ pub mod state {
     pub const EXTENSION_ID: u8 = 19;
     /// Page-profile rows (ns 19): reader format rules by page/domain.
     pub const PROFILE_ID: u8 = 20;
+    /// Proxy-rule rows (ns 20): per-domain proxy selection.
+    pub const PROXY_ID: u8 = 21;
     /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
     /// by `/session_hold` and read by `/session` alone.
     ///
@@ -420,6 +428,25 @@ pub struct Profile {
     pub font_size: u64,
     pub enabled: u8,
     pub updated_at: u64,
+}
+
+/// One proxy rule: hosts matching `domain` (`*`/empty = all, suffix like `example.com`, or
+/// `/regex/`) use `proxy` (`host:port` or `scheme://host:port`). Governed through
+/// `/proxy_set|list|delete`; the browser compiles enabled rows into one PAC script.
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(ProxyRuleKey)]
+#[ok_ns(20)]
+#[ok_index(by_name { func(proxy_rule_name) })]
+pub struct ProxyRule {
+    pub name: String,
+    pub domain: String,
+    pub proxy: String,
+    pub enabled: u8,
+    pub updated_at: u64,
+}
+
+fn proxy_rule_name(r: &ProxyRule) -> [String; 1] {
+    [r.name.clone()]
 }
 
 fn ad_filter(a: &AdRule) -> [String; 1] {
@@ -846,6 +873,7 @@ pub use __OkmIndex_Extension_by_name as ByExtensionName;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Modifier_by_name as ByModifierName;
 pub use __OkmIndex_Profile_by_name as ByProfileName;
+pub use __OkmIndex_ProxyRule_by_name as ByProxyRuleName;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
@@ -935,6 +963,7 @@ pub struct SkiffStore {
     pub modifiers: Collection<FjallStore, ModifierKey, Modifier>,
     pub extensions: Collection<FjallStore, ExtensionKey, Extension>,
     pub profiles: Collection<FjallStore, ProfileKey, Profile>,
+    pub proxy_rules: Collection<FjallStore, ProxyRuleKey, ProxyRule>,
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
@@ -972,6 +1001,7 @@ impl SkiffStore {
             modifiers: Collection::open(store.clone())?,
             extensions: Collection::open(store.clone())?,
             profiles: Collection::open(store.clone())?,
+            proxy_rules: Collection::open(store.clone())?,
             ad_rules: Collection::open(store.clone())?,
             extract_rules: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
@@ -1846,6 +1876,71 @@ impl SkiffStore {
     pub fn profile_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
         match self.profile_by_name(name)? {
             Some((k, _)) => self.profiles.purge(&k),
+            None => Ok(false),
+        }
+    }
+
+    // ---- proxy rules (ns 20): per-domain proxy selection ------------------
+
+    /// One proxy rule by its upsert identity (`name`).
+    pub fn proxy_rule_by_name(&self, name: &str) -> StoreResult<Option<(ProxyRuleKey, ProxyRule)>> {
+        Ok(self
+            .proxy_rules
+            .scan::<ByProxyRuleName>(name.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| row.map(|r| (pk.decoded, r)))
+            .next())
+    }
+
+    /// Idempotent upsert on `name`; returns `(id, created)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn proxy_rule_upsert(
+        &mut self,
+        name: &str,
+        domain: &str,
+        proxy: &str,
+        enabled: u8,
+        at: u64,
+    ) -> StoreResult<(u64, bool)> {
+        let row = ProxyRule {
+            name: name.to_string(),
+            domain: domain.to_string(),
+            proxy: proxy.to_string(),
+            enabled,
+            updated_at: at,
+        };
+        match self.proxy_rule_by_name(name)? {
+            Some((k, _)) => {
+                self.proxy_rules.put(&k, &row)?;
+                Ok((k.id, false))
+            }
+            None => {
+                let k = ProxyRuleKey {
+                    id: self.next_id(state::PROXY_ID)?,
+                };
+                self.proxy_rules.put(&k, &row)?;
+                Ok((k.id, true))
+            }
+        }
+    }
+
+    /// Every proxy rule, id order.
+    pub fn proxy_rules_all(&self) -> StoreResult<Vec<(ProxyRuleKey, ProxyRule)>> {
+        let mut rows: Vec<(ProxyRuleKey, ProxyRule)> = Vec::new();
+        for k in all_keys(&self.proxy_rules)? {
+            if let Some(r) = self.proxy_rules.get_row(&k)? {
+                rows.push((k, r));
+            }
+        }
+        rows.sort_by_key(|(k, _)| k.id);
+        Ok(rows)
+    }
+
+    /// Delete by name; `false` when there was nothing to delete.
+    pub fn proxy_rule_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
+        match self.proxy_rule_by_name(name)? {
+            Some((k, _)) => self.proxy_rules.purge(&k),
             None => Ok(false),
         }
     }

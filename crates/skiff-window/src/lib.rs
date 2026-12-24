@@ -289,6 +289,17 @@ fn apply_proxy_pref(context: &cef::RequestContext, state: &ProxyState) {
     }
 }
 
+/// `argv` handed to CEF, with the switches this process needs.
+///
+/// The strings are kept alive in the same struct as the pointer array that points at them: CEF keeps
+/// the pointer for the life of the process, so dropping either half early is a use-after-free that
+/// would show up as a garbled switch much later.
+pub(crate) struct MainArgs {
+    _strings: Vec<CString>,
+    _pointers: Vec<*mut c_char>,
+    main: cef::MainArgs,
+}
+
 impl MainArgs {
     pub(crate) fn new() -> Self {
         let mut strings: Vec<CString> = std::env::args()
