@@ -184,6 +184,10 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             crate::app::hint_done(browser_id);
             Some(r#"{"ok":true}"#.to_string())
         }
+        // A reader document saying its first content is painted. The collector settles its
+        // off-screen capture on this instead of a fixed timer; a visible window has nothing to
+        // settle, so the verb stays local and never reaches the daemon.
+        "/reader_painted" => Some(r#"{"ok":true}"#.to_string()),
         // A script session (hint, omnibar, help) has actually put its UI on screen. The browser
         // watchdog clears the key claim if this never arrives, so a script that failed to inject
         // cannot leave the keyboard dead for the life of the page.
@@ -600,6 +604,18 @@ wrap_render_process_handler! {
 /// The renderer half, handed to CEF through the `App`.
 pub fn render_handler() -> RenderProcessHandler {
     Renderer::new()
+}
+
+/// The JSON request a page sent, if this process message is the page channel's. A caller that
+/// wants to peek at a verb before the ordinary dispatch (the collector's `/reader_painted`) reads
+/// it here without consuming anything: `received` re-reads the same message.
+pub(crate) fn request_of(message: Option<&ProcessMessage>) -> Option<String> {
+    let message = message?;
+    if userfree_to_string(&message.name()) != MESSAGE {
+        return None;
+    }
+    let args = message.argument_list()?;
+    Some(userfree_to_string(&args.string(1)))
 }
 
 /// Run a page's answered request through the browser itself and return the reply script. The

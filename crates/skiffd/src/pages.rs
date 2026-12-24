@@ -23,6 +23,10 @@ use sha2::{Digest, Sha256};
 /// parser for six keys.
 static META_LOCK: Mutex<()> = Mutex::new(());
 
+/// Serializes `index.md` rewrites: the first phase of a capture and the background asset backfill
+/// (same capture or another one on the same page) can land together.
+static MD_LOCK: Mutex<()> = Mutex::new(());
+
 /// The metadata an `index.yaml` carries. Empty / `None` means "not known yet".
 #[derive(Clone, Debug, Default)]
 pub struct Meta {
@@ -158,12 +162,13 @@ pub fn merge_meta(data_dir: &Path, page_id: u64, update: MetaUpdate) -> Result<(
     write_meta_file(data_dir, page_id, &meta)
 }
 
-/// Persist a captured markdown document: download every referenced image, store it
-/// content-addressed under `assets/`, rewrite the `skiff-asset:<n>` tokens to relative
-/// `assets/<hash>.<ext>` links (falling back to the original url when a fetch fails), write
-/// `index.md` and merge `url` / `title` / `collected_at` into `index.yaml`.
+/// Persist a captured markdown document in two phases: `index.md` lands immediately with the
+/// `skiff-asset:<n>` tokens rewritten to the original image urls, and a background pass downloads
+/// every image, stores it content-addressed under `assets/` and replaces that url with the
+/// `assets/<hash>.<ext>` link as each one arrives (a failed fetch keeps the original url). The
+/// reader no longer waits for slow images to see the text.
 ///
-/// Returns the number of markdown bytes written.
+/// Returns the number of markdown bytes written by the first phase.
 pub fn save_capture_md(
     data_dir: &Path,
     page_id: u64,
@@ -179,20 +184,10 @@ pub fn save_capture_md(
     std::fs::create_dir_all(&assets_path)
         .map_err(|e| format!("{}: {e}", assets_path.display()))?;
 
-    let mut dests: Vec<String> = Vec::with_capacity(assets.len());
-    for raw in assets.iter().take(64) {
-        let link = match store_asset(&assets_path, raw, proxy) {
-            Ok(link) => link,
-            Err(_) => raw.clone(),
-        };
-        dests.push(link);
-    }
-    let body = rewrite_tokens(markdown, &dests);
-    let path = md_path(data_dir, page_id);
-    let tmp = path.with_extension("md.tmp");
-    std::fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-
+    // Metadata first so `md_ready` is true the moment `index.md` exists; the remote urls are
+    // what a failed fetch falls back to today, so phase one writes exactly those.
+    let raw_dests: Vec<String> = assets.iter().take(64).cloned().collect();
+    let body = rewrite_tokens(markdown, &raw_dests);
     merge_meta(
         data_dir,
         page_id,
@@ -203,7 +198,154 @@ pub fn save_capture_md(
             ..MetaUpdate::default()
         },
     )?;
+    write_md_body(data_dir, page_id, &body)?;
+
+    if raw_dests.iter().any(|raw| is_http_image(raw)) {
+        let data = data_dir.to_path_buf();
+        let capture_url = url.to_string();
+        let proxy = proxy.map(str::to_string);
+        std::thread::spawn(move || {
+            backfill_assets(&data, page_id, &capture_url, &raw_dests, proxy.as_deref());
+        });
+    }
     Ok(body.len())
+}
+
+fn is_http_image(url: &str) -> bool {
+    let url = url.trim();
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// Write `index.md` through the lock, atomically (temp file + rename).
+fn write_md_body(data_dir: &Path, page_id: u64, body: &str) -> Result<(), String> {
+    let _guard = MD_LOCK.lock().map_err(|_| "page md lock poisoned".to_string())?;
+    write_md_unlocked(data_dir, page_id, body)
+}
+
+fn write_md_unlocked(data_dir: &Path, page_id: u64, body: &str) -> Result<(), String> {
+    let path = md_path(data_dir, page_id);
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Download the captured images (up to four at a time) and rewrite each one's markdown link to
+/// its stored `assets/<hash>.<ext>` as it lands. A capture whose page has moved on (the base url
+/// in `index.yaml` changed) is left alone.
+fn backfill_assets(
+    data_dir: &Path,
+    page_id: u64,
+    capture_url: &str,
+    assets: &[String],
+    proxy: Option<&str>,
+) {
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in assets {
+        let raw = raw.trim();
+        if is_http_image(raw) && seen.insert(raw.to_string()) {
+            unique.push(raw.to_string());
+        }
+    }
+    if unique.is_empty() {
+        return;
+    }
+    let workers = unique.len().clamp(1, 4);
+    let queue = Mutex::new(unique);
+    let assets_path = assets_dir(data_dir, page_id);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let next = match queue.lock() {
+                    Ok(mut queue) => queue.pop(),
+                    Err(_) => None,
+                };
+                let Some(raw) = next else {
+                    break;
+                };
+                if !md_ready(data_dir, page_id, capture_url) {
+                    break;
+                }
+                let Ok(link) = store_asset(&assets_path, &raw, proxy) else {
+                    continue;
+                };
+                let _ = backfill_link(data_dir, page_id, capture_url, &raw, &link);
+            });
+        }
+    });
+}
+
+/// Replace this image's original url in `index.md` with its stored asset link. Only the
+/// `](url)` form the capture wrote is touched, so the same url in a plain link or in prose stays
+/// as written.
+fn rewrite_image_link(markdown: &str, url: &str, link: &str) -> String {
+    let suffix = format!("]({url})");
+    let mut out = String::with_capacity(markdown.len());
+    let mut last = 0usize;
+    let mut search = 0usize;
+    let mut changed = false;
+    while let Some(rel) = markdown[search..].find(&suffix) {
+        let pos = search + rel;
+        if opens_as_image(markdown, pos) {
+            out.push_str(&markdown[last..pos]);
+            out.push_str("](");
+            out.push_str(link);
+            out.push(')');
+            last = pos + suffix.len();
+            changed = true;
+        }
+        search = pos + suffix.len();
+    }
+    if !changed {
+        return markdown.to_string();
+    }
+    out.push_str(&markdown[last..]);
+    out
+}
+
+/// Whether the `](` at `close` closes an image (`![alt](…)`), not a plain link (`[text](…)`).
+/// Walks back to the matching `[` with bracket depth so an alt text containing brackets still
+/// resolves to its own opener.
+fn opens_as_image(text: &str, close: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = close;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b']' => depth += 1,
+            b'[' => {
+                if depth == 0 {
+                    return i > 0 && bytes[i - 1] == b'!';
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn backfill_link(
+    data_dir: &Path,
+    page_id: u64,
+    capture_url: &str,
+    url: &str,
+    link: &str,
+) -> Result<(), String> {
+    let _guard = MD_LOCK.lock().map_err(|_| "page md lock poisoned".to_string())?;
+    if !md_ready(data_dir, page_id, capture_url) {
+        return Ok(());
+    }
+    let path = md_path(data_dir, page_id);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let next = rewrite_image_link(&text, url, link);
+    if next == text {
+        return Ok(());
+    }
+    write_md_unlocked(data_dir, page_id, &next)
 }
 
 /// Replace the capture tokens (`skiff-asset:<n>)`) with the resolved link, longest index first so
@@ -378,6 +520,7 @@ pub fn meta_map(data_dir: &Path, page_id: u64) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn yaml_round_trips_through_merge() {
@@ -457,5 +600,69 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(md_ready(base, 3, "https://x.test/post#frag"));
         assert!(!md_ready(base, 3, "https://x.test/other"));
+    }
+
+    #[test]
+    fn image_link_rewrite_touches_only_the_image_form() {
+        let md = "![a](https://x.test/p.png) [see](https://x.test/p.png)";
+        let out = rewrite_image_link(md, "https://x.test/p.png", "assets/abc.png");
+        assert_eq!(out, "![a](assets/abc.png) [see](https://x.test/p.png)");
+        // absent url is a no-op, not a rewrite of the whole text
+        assert_eq!(rewrite_image_link(md, "https://x.test/other.png", "assets/z.png"), md);
+    }
+
+    #[test]
+    fn capture_writes_md_first_then_backfills_images() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|_| std::process::exit(1));
+        let addr = listener.local_addr().unwrap_or_else(|_| std::process::exit(1));
+        let server = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                // Slow handler: the first phase must not wait for this response.
+                std::thread::sleep(Duration::from_millis(500));
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(&[0x89, b'P', b'N', b'G']);
+            }
+        });
+        let dir = tempfile::TempDir::new().unwrap_or_else(|_| std::process::exit(1));
+        let base = dir.path();
+        let image = format!("http://{addr}/pic.png");
+        let markdown = "![a](skiff-asset:0) and [see](https://x.test/pic.png)";
+
+        let started = std::time::Instant::now();
+        save_capture_md(
+            base,
+            9,
+            "https://site.test/article",
+            "Title",
+            markdown,
+            &[image.clone()],
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let first_phase = started.elapsed();
+        assert!(
+            first_phase < Duration::from_millis(300),
+            "first phase waited on the image: {first_phase:?}"
+        );
+        assert!(md_ready(base, 9, "https://site.test/article#frag"));
+        let first = std::fs::read_to_string(md_path(base, 9)).unwrap_or_else(|_| String::new());
+        assert!(first.contains(&format!("]({image})")), "phase one: {first}");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut final_text = String::new();
+        while std::time::Instant::now() < deadline {
+            let text = std::fs::read_to_string(md_path(base, 9)).unwrap_or_default();
+            if text.contains("](assets/") {
+                final_text = text;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(final_text.contains("](assets/"), "backfill never landed: {final_text}");
+        assert!(final_text.contains("[see](https://x.test/pic.png)"));
+        assert!(!final_text.contains("skiff-asset:"));
+        let _ = server.join();
     }
 }

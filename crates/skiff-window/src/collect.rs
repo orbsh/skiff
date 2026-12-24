@@ -46,6 +46,8 @@ struct Job {
     finalizing: bool,
     /// Empty-frame settle retries, so a slow first paint is not reported as "never painted".
     retries: u8,
+    /// The settle step has been scheduled (the reader's painted signal or the fallback timer won).
+    settle_armed: bool,
     /// Printed once, at the end.
     done: bool,
     /// The browser for this job has been created (or creation was refused).
@@ -92,6 +94,7 @@ pub fn run(
                 frame: Vec::new(),
                 finalizing: false,
                 retries: 0,
+                settle_armed: false,
                 done: false,
                 started: false,
                 answer: None,
@@ -181,6 +184,7 @@ wrap_task! {
                         frame: Vec::new(),
                         finalizing: false,
                         retries: 0,
+                        settle_armed: false,
                         done: false,
                         started: true,
                         answer: None,
@@ -250,8 +254,51 @@ fn begin(job_id: u64) {
 const WATCHDOG_MS: i64 = 15_000;
 /// How long to wait after `on_load_end` before reading the frame: fonts and lazy images land late.
 const SETTLE_MS: i64 = 600;
-/// Reader views render the first PDF page asynchronously after load-end.
+/// Reader views render the first PDF page asynchronously after load-end. Reader shells that report
+/// their own first paint (`/reader_painted`) settle on that signal instead; this stays as the
+/// fallback for views that do not (PDF/EPUB) and for a shell that failed before signalling.
 const SETTLE_READER_MS: i64 = 4_000;
+/// Grace between the reader's painted signal and reading the frame, so the compositor has handed
+/// over a frame that contains the content (windowless rendering is capped at 30 fps).
+const SETTLE_PAINTED_MS: i64 = 150;
+
+/// Arm the settle step once per job. Both the reader's painted signal and the fallback timer call
+/// this; whichever arrives first wins and the other becomes a no-op.
+fn arm_settle(job_id: u64, delay: i64) {
+    let armed = JOBS.with(|jobs| {
+        let mut jobs = jobs.borrow_mut();
+        let Some(job) = jobs.get_mut(&job_id) else {
+            return false;
+        };
+        if job.done || job.finalizing || job.settle_armed {
+            return false;
+        }
+        job.settle_armed = true;
+        true
+    });
+    if armed {
+        let mut settle = Settle::new(job_id);
+        post_delayed_task(ThreadId::UI, Some(&mut settle), delay);
+    }
+}
+
+/// The reader shell (`skiff://reader/`) reporting that its first content is painted. Called from
+/// the collector client when the page sends `/reader_painted`.
+pub(crate) fn reader_painted(job_id: u64) {
+    arm_settle(job_id, SETTLE_PAINTED_MS);
+}
+
+wrap_task! {
+    struct SettleFallback {
+        job: u64,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            arm_settle(self.job, 0);
+        }
+    }
+}
 
 wrap_task! {
     struct Watchdog {
@@ -845,15 +892,16 @@ wrap_load_handler! {
             }
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
-            // thumbnail 600ms late. A reader view (`skiff://reader/`) loads pdf.js and renders its
-            // first page asynchronously after load-end; give it time for that page to paint.
-            let wait = if crate::ipc::userfree_to_string(&frame.url()).starts_with("skiff://reader/") {
-                SETTLE_READER_MS
+            // thumbnail 600ms late. A reader view (`skiff://reader/`) loads its content
+            // asynchronously after load-end; the shell signals `/reader_painted` when its first
+            // content is on screen and settles on that, with SETTLE_READER_MS as the fallback for a
+            // view that does not signal (pdf.js renders its first page asynchronously).
+            if crate::ipc::userfree_to_string(&frame.url()).starts_with("skiff://reader/") {
+                let mut fallback = SettleFallback::new(self.job);
+                post_delayed_task(ThreadId::UI, Some(&mut fallback), SETTLE_READER_MS);
             } else {
-                SETTLE_MS
-            };
-            let mut settle = Settle::new(self.job);
-            post_delayed_task(ThreadId::UI, Some(&mut settle), wait);
+                arm_settle(self.job, SETTLE_MS);
+            }
         }
 
         fn on_load_error(
@@ -962,6 +1010,20 @@ wrap_client! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> i32 {
+            if let Some(request) = crate::ipc::request_of(message.as_deref())
+                && serde_json::from_str::<serde_json::Value>(&request)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("verb")
+                            .and_then(serde_json::Value::as_str)
+                            .map(|verb| verb == "/reader_painted")
+                    })
+                    .unwrap_or(false)
+            {
+                reader_painted(self.job);
+                return 1;
+            }
             crate::ipc::received(frame, message)
         }
     }

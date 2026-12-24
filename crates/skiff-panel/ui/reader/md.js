@@ -883,4 +883,41 @@ export async function bootMd(ctx) {
   window.addEventListener('scroll', onScroll, { passive: true })
   setStatus('')
   restorePosition()
+
+  // The off-screen collector settles a reader capture on this signal instead of a fixed timer.
+  // Wait for the first paint of the content, and for the document's fonts and images (bounded, so
+  // one stalled image cannot hold a capture), then report through the page channel. A visible
+  // window answers it as a local no-op.
+  const signalPainted = () => {
+    const send = () => {
+      try {
+        if (typeof window.__skiff_invoke === 'function') {
+          window.__skiff_invoke(0, JSON.stringify({ verb: '/reader_painted' }))
+        }
+      } catch (_) {}
+    }
+    const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(send))
+    const waits = []
+    try {
+      if (document.fonts && document.fonts.ready) waits.push(document.fonts.ready)
+    } catch (_) {}
+    for (const img of article.querySelectorAll('img')) {
+      if (img.complete && img.naturalWidth) continue
+      waits.push(
+        new Promise((resolve) => {
+          img.addEventListener('load', resolve, { once: true })
+          img.addEventListener('error', resolve, { once: true })
+        }),
+      )
+    }
+    if (!waits.length) {
+      afterPaint()
+      return
+    }
+    Promise.race([
+      Promise.all(waits),
+      new Promise((resolve) => setTimeout(resolve, 800)),
+    ]).then(afterPaint, afterPaint)
+  }
+  signalPainted()
 }
