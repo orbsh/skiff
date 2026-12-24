@@ -816,10 +816,15 @@ wrap_task! {
                 "{{\"verb\":\"/extract_for\",\"url\":{}}}",
                 json_str(&url)
             ));
-            let rules_value = serde_json::from_str::<serde_json::Value>(&rules)
-                .ok()
+            let answer = serde_json::from_str::<serde_json::Value>(&rules).ok();
+            let rules_value = answer
+                .as_ref()
                 .and_then(|v| v.get("rules").cloned())
                 .unwrap_or_else(|| serde_json::json!({}));
+            let pipeline_value = answer
+                .as_ref()
+                .and_then(|v| v.get("pipeline").cloned())
+                .unwrap_or_else(|| serde_json::json!([]));
             let profiles_answer = crate::ipc::daemon(r#"{"verb":"/profile_list"}"#);
             let profiles_value = serde_json::from_str::<serde_json::Value>(&profiles_answer)
                 .ok()
@@ -840,7 +845,7 @@ wrap_task! {
                 crate::ipc::MARKDOWN.to_string(),
                 setup,
                 profile_setup,
-                format!("window.__skiff_rules && window.__skiff_rules({rules_value})"),
+                format!("window.__skiff_rules && window.__skiff_rules({rules_value}, {pipeline_value})"),
                 "window.__skiff_md_wanted && window.__skiff_md_wanted() && window.__skiff_capture_now && window.__skiff_capture_now()".to_string(),
             ] {
                 frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);

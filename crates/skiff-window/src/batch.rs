@@ -256,11 +256,11 @@ fn export_this_page(browser: Option<&mut Browser>) {
         r#"{{"verb":"/extract_for","url":{}}}"#,
         json_str(&url)
     ));
-    if let Ok(rules) = serde_json::from_str::<serde_json::Value>(&rules) {
-        if let Some(rules) = rules.get("rules") {
-            let push = format!("window.__skiff_rules && window.__skiff_rules({rules})");
-            frame.execute_java_script(Some(&CefString::from(push.as_str())), None, 0);
-        }
+    if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&rules) {
+        let rules_value = answer.get("rules").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let pipeline_value = answer.get("pipeline").cloned().unwrap_or_else(|| serde_json::json!([]));
+        let push = format!("window.__skiff_rules && window.__skiff_rules({rules_value}, {pipeline_value})");
+        frame.execute_java_script(Some(&CefString::from(push.as_str())), None, 0);
     }
     // Inline mode: the page asks the verbs for the markdown text instead of a written file.
     let inline = QUEUE.with(|slot| slot.borrow().as_ref().is_some_and(|queue| queue.inline));

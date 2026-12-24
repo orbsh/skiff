@@ -1,6 +1,12 @@
 # ADR-0014 — Extractor pipelines: staged JS rules over a document model
 
-Date: 2026-12-24  Status: **Accepted** — design only; no code yet.
+Date: 2026-12-24  Status: **Accepted** — implemented: new store side table `ExtractHook` (ns 21:
+`key`, `matcher`, `source`, `enabled`, `updated_at`; `ExtractRule` ns 15 unchanged because okm
+refuses a field addition without a layout generation), `rule:<name>` rows, daemon `pipeline_for`,
+page-side JS stages (`dom`/`emit`/`md` over a block model, `ctx.data`, `ctx.hide`/`ctx.text`,
+`doc.insertAfterTitle`/`insertAtLine`/`line`), capture and export push the same pipeline, console
+extractor surface edits match and source. Rule keys are `tpl:<name>`, `site:<host>` and the new
+general `rule:<name>`.
 
 ## Context
 
@@ -165,10 +171,14 @@ carry a `match` object and a JS `source`; old rows stay readable until migrated 
 ### Storage and UI
 
 `ExtractRule` keeps `key` as the identity (`tpl:<name>` / `site:<host>`) and keeps the legacy fields
-so existing rows keep working. It gains the pipeline fields needed for the new shape (match
-conditions and JS source, stored as text per the store's field rules — no new type outside okm's
-whitelist). A schema change lands with a migration for existing rows; unchanged rows are read as an
-empty pipeline plus their legacy fields, which is exactly the current behaviour.
+so existing rows keep working. The pipeline half is a side table, `ExtractHook` (ns 21), keyed by
+the same rule key and carrying `matcher` (JSON), `source` (JS text), `enabled`, `updated_at` — okm
+refuses a field addition to ns 15 without a new layout generation, and a side record is a side
+table (okm ADR-0093). A `rule:<name>` row has an empty `ExtractRule` row for identity/enabled plus
+an `ExtractHook` row; `tpl:`/`site:` rows may carry a hook too. Existing rows without a hook read
+as an empty pipeline plus their legacy fields, which is exactly the old behaviour. `/extract_rule_set`
+writes both tables in one call; an empty source+matcher deletes the hook; `/extract_rule_del`
+removes both rows.
 
 The console's `extractor` surface edits key, match conditions, legacy fields and the JS source
 (textarea with a fixed line gutter, not a full editor embedded in the console). Saving validates

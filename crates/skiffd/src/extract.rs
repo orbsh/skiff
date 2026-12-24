@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use skiff_store::ExtractRule;
+use skiff_store::{ExtractHook, ExtractRule};
 
 const DEFAULT_CONTENT: &str = "article, main, [role=main]";
 const DEFAULT_DROP: &str = "nav, aside, footer, header, form, .ad, [aria-hidden=true]";
@@ -168,6 +168,116 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The JS hooks a URL's extraction runs, in layer order (ADR-0014). The flat `rules` object above
+/// still carries the legacy parameters; this list carries the rows that bring code. Built-in
+/// defaults need no entry — the page's default pipeline is the base.
+///
+/// Order: config `extract.sites` (broadest suffix first), the store template the site names (or
+/// `article`), the store site rows for the host (broadest first), then `rule:<name>` rows whose
+/// host match allows this url (broadest host first, then key). Selector/text conditions are
+/// evaluated by the page because the daemon cannot see the DOM.
+pub fn pipeline_for(
+    config: &Value,
+    url: &str,
+    rows: &[ExtractRule],
+    hooks: &[ExtractHook],
+) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let by_key = |key: &str| -> Option<&ExtractHook> {
+        hooks
+            .iter()
+            .find(|hook| hook.enabled == 1 && hook.key == key && !hook.source.trim().is_empty())
+    };
+    let host = host_of(url);
+    if let Some(host) = host.as_deref() {
+        if let Some(sites) = config
+            .get("extract")
+            .and_then(|extract| extract.get("sites"))
+            .and_then(Value::as_object)
+        {
+            let mut matched: Vec<(usize, &str, &Value)> = sites
+                .iter()
+                .filter_map(|(name, rule)| {
+                    let name_lower = name.to_lowercase();
+                    let hit = host == name_lower || host.ends_with(&format!(".{name_lower}"));
+                    let source = rule.get("source").and_then(Value::as_str).unwrap_or("");
+                    (hit && !source.trim().is_empty()).then_some((name_lower.len(), name.as_str(), rule))
+                })
+                .collect();
+            matched.sort_by_key(|(len, name, _)| (*len, *name));
+            for (_, name, rule) in matched {
+                let source = rule.get("source").and_then(Value::as_str).unwrap_or("");
+                let condition = rule.get("match").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+                out.push(json!({ "key": format!("config:site:{name}"), "match": condition, "source": source }));
+            }
+        }
+    }
+    if let Some(host) = host.as_deref() {
+        let mut sites: Vec<&ExtractRule> = rows
+            .iter()
+            .filter(|rule| rule.enabled == 1)
+            .filter(|rule| {
+                rule.key.strip_prefix("site:").is_some_and(|name| {
+                    let name = name.to_lowercase();
+                    host == name || host.ends_with(&format!(".{name}"))
+                })
+            })
+            .collect();
+        sites.sort_by_key(|rule| rule.key.len());
+        let template = sites
+            .iter()
+            .rev()
+            .map(|rule| rule.template.as_str())
+            .find(|template| !template.is_empty())
+            .unwrap_or("article");
+        let template_key = format!("tpl:{template}");
+        if let Some(hook) = by_key(&template_key) {
+            out.push(hook_entry(hook));
+        }
+        for row in sites {
+            if let Some(hook) = by_key(&row.key) {
+                out.push(hook_entry(hook));
+            }
+        }
+    }
+    let mut named: Vec<(usize, &str, Value)> = hooks
+        .iter()
+        .filter(|hook| hook.enabled == 1 && !hook.source.trim().is_empty())
+        .filter_map(|hook| {
+            let name = hook.key.strip_prefix("rule:")?;
+            let entry = hook_entry(hook);
+            let condition = serde_json::from_str::<Value>(&hook.matcher)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            if let Some(wanted) = condition.get("host").and_then(Value::as_str) {
+                let wanted = wanted.trim().trim_start_matches('.').to_lowercase();
+                if !wanted.is_empty() {
+                    let host = host_of(url).unwrap_or_default();
+                    if !(host == wanted || host.ends_with(&format!(".{wanted}"))) {
+                        return None;
+                    }
+                    return Some((wanted.len(), name, entry));
+                }
+            }
+            Some((0, name, entry))
+        })
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    for (_, _, entry) in named {
+        out.push(entry);
+    }
+    out
+}
+
+fn hook_entry(hook: &ExtractHook) -> Value {
+    let condition = serde_json::from_str::<Value>(&hook.matcher)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    json!({ "key": hook.key, "match": condition, "source": hook.source })
+}
+
 /// The file name a pattern asks for. `{title}`, `{host}` and `{date}` are the three tokens; anything else
 /// is literal, and a pattern that uses no token is the title's name anyway.
 pub fn filename_for(pattern: &str, title: &str, url: &str, date: &str) -> String {
@@ -244,6 +354,58 @@ mod tests {
         let rules = rules_for(&config, "https://example.test/a", &[]);
         assert_eq!(rules["drop"], ".config-drop");
         assert_eq!(rules["content"], DEFAULT_CONTENT);
+    }
+
+    #[test]
+    fn pipeline_runs_template_site_then_matching_rules_in_layer_order() {
+        let rows = vec![
+            ExtractRule {
+                key: "tpl:article".into(),
+                enabled: 1,
+                ..ExtractRule::default()
+            },
+            ExtractRule {
+                key: "site:example.test".into(),
+                template: "article".into(),
+                enabled: 1,
+                ..ExtractRule::default()
+            },
+        ];
+        let hooks = vec![
+            ExtractHook {
+                key: "tpl:article".into(),
+                source: "return { dom() {} }".into(),
+                enabled: 1,
+                ..ExtractHook::default()
+            },
+            ExtractHook {
+                key: "site:example.test".into(),
+                source: "return { emit() {} }".into(),
+                enabled: 1,
+                ..ExtractHook::default()
+            },
+            ExtractHook {
+                key: "rule:author".into(),
+                matcher: r#"{"host":"example.test","selector":".byline","text":"/作者/"}"#.into(),
+                source: "return { md() {} }".into(),
+                enabled: 1,
+                ..ExtractHook::default()
+            },
+            ExtractHook {
+                key: "rule:elsewhere".into(),
+                matcher: r#"{"host":"other.test"}"#.into(),
+                source: "return {}".into(),
+                enabled: 1,
+                ..ExtractHook::default()
+            },
+        ];
+        let pipeline = pipeline_for(&json!({}), "https://example.test/a", &rows, &hooks);
+        let keys: Vec<&str> = pipeline
+            .iter()
+            .filter_map(|entry| entry.get("key").and_then(Value::as_str))
+            .collect();
+        assert_eq!(keys, ["tpl:article", "site:example.test", "rule:author"]);
+        assert_eq!(pipeline[2]["match"]["selector"], ".byline");
     }
 
     #[test]

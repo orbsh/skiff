@@ -28,6 +28,11 @@ export function mount(scope: Scope): View {
   const [filename, setFilename] = createSignal("");
   const [minWidth, setMinWidth] = createSignal("");
   const [h1, setH1] = createSignal(false);
+  const [matchHost, setMatchHost] = createSignal("");
+  const [matchUrl, setMatchUrl] = createSignal("");
+  const [matchSelector, setMatchSelector] = createSignal("");
+  const [matchText, setMatchText] = createSignal("");
+  const [source, setSource] = createSignal("");
 
   let live = true;
   let timer: any = 0;
@@ -68,10 +73,18 @@ export function mount(scope: Scope): View {
 
   function save(): void {
     const k = key().trim();
-    if (!(k.startsWith("tpl:") || k.startsWith("site:")) || k.length < 5) {
-      setErr("key must be tpl:<name> or site:<host>");
+    if (
+      !(k.startsWith("tpl:") || k.startsWith("site:") || k.startsWith("rule:")) ||
+      k.length < 5
+    ) {
+      setErr("key must be tpl:<name>, site:<host> or rule:<name>");
       return;
     }
+    const match: Record<string, string> = {};
+    if (matchHost().trim()) match.host = matchHost().trim();
+    if (matchUrl().trim()) match.url = matchUrl().trim();
+    if (matchSelector().trim()) match.selector = matchSelector().trim();
+    if (matchText().trim()) match.text = matchText().trim();
     const body: Record<string, any> = {
       key: k,
       template: template(),
@@ -82,7 +95,17 @@ export function mount(scope: Scope): View {
       meta: meta(),
       filename: filename(),
       h1: h1(),
+      match,
+      source: source(),
     };
+    if (source().trim()) {
+      try {
+        new Function(source());
+      } catch (e: any) {
+        setErr("source: " + (e?.message ? String(e.message) : String(e)));
+        return;
+      }
+    }
     const mw = minWidth().trim();
     if (/^[0-9]+$/.test(mw)) {
       const n = Number(mw);
@@ -108,6 +131,36 @@ export function mount(scope: Scope): View {
     const mw = r?.minWidth ?? r?.min_width;
     setMinWidth(!mw || Number(mw) === 0 ? "" : String(mw));
     setH1(!!r?.h1);
+    let m: any = r?.match ?? r?.matcher ?? {};
+    if (typeof m === "string") {
+      try {
+        m = JSON.parse(m);
+      } catch {
+        m = {};
+      }
+    }
+    if (!m || typeof m !== "object") m = {};
+    setMatchHost(String(m.host ?? ""));
+    setMatchUrl(String(m.url ?? ""));
+    setMatchSelector(String(m.selector ?? ""));
+    setMatchText(String(m.text ?? ""));
+    setSource(String(r?.source ?? ""));
+  }
+
+  function area(label: string, ph: string, sig: () => string, set: (v: string) => void): HTMLElement {
+    return el(
+      "div",
+      { class: "hk-f" },
+      el("span", { class: "meta" }, label),
+      el("textarea", {
+        class: "hk-in",
+        rows: 8,
+        placeholder: ph,
+        style: "min-height:120px;font-family:ui-monospace,SFMono-Regular,monospace",
+        value: sig,
+        onInput: (ev: any) => set(ev.target.value),
+      }),
+    );
   }
 
   function field(label: string, ph: string, sig: () => string, set: (v: string) => void): HTMLElement {
@@ -138,8 +191,12 @@ export function mount(scope: Scope): View {
         el(
           "div",
           { class: "hk-edit" },
-          field("key", "tpl:article  or  site:mp.weixin.qq.com", key, setKey),
+          field("key", "tpl:article  or  site:mp.weixin.qq.com  or  rule:<name>", key, setKey),
           field("template", "site rows: which template (empty = article)", template, setTemplate),
+          field("match host", "rule rows: host suffix (empty = any host)", matchHost, setMatchHost),
+          field("match url", "rule rows: /regex/ or literal against the full url", matchUrl, setMatchUrl),
+          field("match selector", "rule rows: a CSS selector that must exist", matchSelector, setMatchSelector),
+          field("match text", "rule rows: literal or /regex/ against selector/page text", matchText, setMatchText),
           field(
             "content",
             "selector chain, first hit is the root (empty = article, main, [role=main])",
@@ -166,11 +223,17 @@ export function mount(scope: Scope): View {
               " h1: write the title as the first line",
             ),
           ),
+          area(
+            "source (JS)",
+            "return { dom(ctx) { ... }, emit(ctx, doc) { ... }, md(ctx, doc) { ... } }",
+            source,
+            setSource,
+          ),
           el(
             "div",
             { class: "hk-f" },
             el("button", { class: "b", onClick: () => save() }, "save"),
-            el("span", { class: "meta" }, "stored in the store (ns 13); the next export uses it"),
+            el("span", { class: "meta" }, "stored in the store (ns 15); the next export uses it"),
           ),
         ),
       ),

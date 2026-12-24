@@ -316,6 +316,9 @@ pub mod state {
     pub const PROXY_ID: u8 = 21;
     /// One-shot marker for the built-in page-profile defaults (blog/WeChat markdown rules).
     pub const PROFILE_SEEDED: u8 = 22;
+    /// Extraction pipeline hooks (ns 21): match conditions and JS source keyed by an extraction
+    /// rule key, split off ExtractRule so ns 15's shape stays unchanged (ADR-0014).
+    pub const EXTRACT_HOOK_ID: u8 = 23;
     /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
     /// by `/session_hold` and read by `/session` alone.
     ///
@@ -528,6 +531,38 @@ pub struct ExtractRule {
     pub h1: u8,
     /// file name pattern: `{date}-{title}`, `{host}-{title}`, `{title}`
     pub filename: String,
+    pub enabled: u8,
+    pub updated_at: u64,
+}
+
+// ================= ExtractHook (ns 21) =================
+
+/// Identity of one extraction hook: surrogate id, `key` is the upsert identity and matches the
+/// `ExtractRule.key` it belongs to (`tpl:`/`site:`/`rule:`).
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct ExtractHookKey {
+    pub id: u64,
+}
+
+fn extract_hook_key(h: &ExtractHook) -> [String; 1] {
+    [h.key.clone()]
+}
+
+/// The pipeline half of an extraction rule (ADR-0014): the JSON page-match conditions and the JS
+/// function body returning `{ dom, emit, md }` hooks. A side table rather than new fields on
+/// `ExtractRule` (ns 15) — okm treats a shape change as a new layout generation, and a side record
+/// is a side table (okm ADR-0093); ns 15 rows decode unchanged. `rule:<name>` rows live only here.
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(ExtractHookKey)]
+#[ok_ns(21)]
+#[ok_index(by_key { func(extract_hook_key) })]
+pub struct ExtractHook {
+    /// `tpl:<name>`, `site:<host>` or `rule:<name>` — the upsert identity.
+    pub key: String,
+    /// JSON object of match conditions: `host`, `url`, `selector`, `text`.
+    pub matcher: String,
+    /// JS function body returning `{ dom(ctx), emit(ctx, doc), md(ctx, doc) }`.
+    pub source: String,
     pub enabled: u8,
     pub updated_at: u64,
 }
@@ -872,6 +907,7 @@ impl RankAxis {
 // `pub` so the wasm panel (frame-level scans) addresses the same markers.
 pub use __OkmIndex_AdRule_by_ad_filter as ByAdFilter;
 pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
+pub use __OkmIndex_ExtractHook_by_key as ByExtractHookKey;
 pub use __OkmIndex_Extension_by_name as ByExtensionName;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Modifier_by_name as ByModifierName;
@@ -969,6 +1005,7 @@ pub struct SkiffStore {
     pub proxy_rules: Collection<FjallStore, ProxyRuleKey, ProxyRule>,
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
+    pub extract_hooks: Collection<FjallStore, ExtractHookKey, ExtractHook>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
     pub feeds: Collection<FjallStore, FeedKey, Feed>,
     pub feed_contents: Collection<FjallStore, FeedContentKey, FeedContent>,
@@ -1007,6 +1044,7 @@ impl SkiffStore {
             proxy_rules: Collection::open(store.clone())?,
             ad_rules: Collection::open(store.clone())?,
             extract_rules: Collection::open(store.clone())?,
+            extract_hooks: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
             feeds: Collection::open(store.clone())?,
             feed_contents: Collection::open(store.clone())?,
@@ -2064,6 +2102,55 @@ impl SkiffStore {
     pub fn extract_rule_delete(&mut self, key: &str) -> StoreResult<bool> {
         match self.extract_rule_by_key(key)? {
             Some((k, _)) => self.extract_rules.purge(&k),
+            None => Ok(false),
+        }
+    }
+
+    // ---- extraction hooks (ns 21): match conditions + JS source by rule key ----
+
+    pub fn extract_hook_by_key(
+        &self,
+        key: &str,
+    ) -> StoreResult<Option<(ExtractHookKey, ExtractHook)>> {
+        Ok(self
+            .extract_hooks
+            .scan::<ByExtractHookKey>(key.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| row.map(|r| (pk.decoded, r)))
+            .next())
+    }
+
+    pub fn extract_hook_put(&mut self, row: &ExtractHook) -> StoreResult<(u64, bool)> {
+        match self.extract_hook_by_key(&row.key)? {
+            Some((k, _)) => {
+                self.extract_hooks.put(&k, row)?;
+                Ok((k.id, false))
+            }
+            None => {
+                let k = ExtractHookKey {
+                    id: self.next_id(state::EXTRACT_HOOK_ID)?,
+                };
+                self.extract_hooks.put(&k, row)?;
+                Ok((k.id, true))
+            }
+        }
+    }
+
+    pub fn extract_hooks_all(&self) -> StoreResult<Vec<(ExtractHookKey, ExtractHook)>> {
+        let mut rows: Vec<(ExtractHookKey, ExtractHook)> = Vec::new();
+        for k in all_keys(&self.extract_hooks)? {
+            if let Some(r) = self.extract_hooks.get_row(&k)? {
+                rows.push((k, r));
+            }
+        }
+        rows.sort_by_key(|(k, _)| k.id);
+        Ok(rows)
+    }
+
+    pub fn extract_hook_delete(&mut self, key: &str) -> StoreResult<bool> {
+        match self.extract_hook_by_key(key)? {
+            Some((k, _)) => self.extract_hooks.purge(&k),
             None => Ok(false),
         }
     }

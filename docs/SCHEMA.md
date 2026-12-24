@@ -118,7 +118,7 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   - `history_id` (slot 12) — **retired** 2026-12-22 with the History table (see ns 7); slot kept
     reserved (ids are append-only).
   - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `event_id`
-    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `profile_id` / `proxy_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
+    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `profile_id` / `proxy_id` / `extract_rule_id` / `extract_hook_id` / `setting_id` — per-table auto-increment counters
     (u64), and `panel_pid` from the copied layout.
   - `session` (slot 18) — the pages the browser process says are on screen:
     `{"pages":[{"id","url","title"}…]}`. Written by `/session_hold`, read by `/session` alone. A state
@@ -282,18 +282,34 @@ declaration were removed from the code, and the ns stays retired (not reused for
 ### ExtractRule (ns 15)
 - key: `id: u64` (auto-increment via the `extract_rule_id` counter); upsert identity is `key`
   (`by_key` func index).
-- payload: `key` (`tpl:<name>` or `site:<host>`), `template`, `content`, `drop`, `min_width`,
-  `images`, `links`, `meta`, `h1`, `filename`, `enabled`, `updated_at`.
-- semantics: the table a page's extraction rule comes from — one collection, two kinds of row.
-  `tpl:<name>` is an extraction rule; `site:<host>` binds a host to a template and may override any
-  of the other fields in place. Empty text and zero numbers mean "not set here", so a site row
-  changes one thing without repeating the rest. It is in the store rather than `config.kdl` for the
-  same reason as AdRule: a table a person edits belongs where the console can edit it; the file is
-  for what NixOS has to own. Merge order is file first, store second.
+- payload: `key` (`tpl:<name>`, `site:<host>` or `rule:<name>`), `template`, `content`, `drop`,
+  `min_width`, `images`, `links`, `meta`, `h1`, `filename`, `enabled`, `updated_at`.
+- semantics: the table a page's extraction rule comes from — one collection. `tpl:<name>` is an
+  extraction rule; `site:<host>` binds a host to a template and may override any of the other
+  fields in place; `rule:<name>` is a general pipeline rule (its legacy fields stay empty). Empty
+  text and zero numbers mean "not set here", so a site row changes one thing without repeating the
+  rest. It is in the store rather than `config.kdl` for the same reason as AdRule: a table a person
+  edits belongs where the console can edit it; the file is for what NixOS has to own. Merge order is
+  file first, store second. Legacy fields merge into one flat `rules` object for the base pipeline;
+  hooks live in `ExtractHook` (ns 21) and are ordered into the `pipeline` list (`tpl`/`site` rows in
+  host suffix order, then matching `rule:` rows broadest host first) and run in the page per
+  ADR-0014. ns 15's shape did not change — okm treats a field addition as a new layout generation,
+  so the pipeline half is a side table (okm ADR-0093's side-record rule).
 - It was briefly `ExportRule` at ns 13 under a name that said "export" about extraction; a renamed
   table is a different declaration and would refuse to open the old namespace. ns 13 never held a
   row, so the move was cheap. ns 11 is also a retired hole (an earlier build stamped it under a
   different key declaration); never declare a new table there without checking the declaration.
+
+### ExtractHook (ns 21)
+- key: `id: u64` (auto-increment via the `extract_hook_id` counter); upsert identity is `key`
+  (`tpl:<name>`, `site:<host>` or `rule:<name>`, matching `ExtractRule.key`).
+- payload: `key`, `matcher` (JSON object of `host`/`url`/`selector`/`text` page-match conditions),
+  `source` (JS function body returning `{ dom, emit, md }` hooks, ADR-0014), `enabled`, `updated_at`.
+- semantics: the pipeline half of extraction rules. `rule:<name>` rows have only this row for their
+  hook (their ExtractRule row carries identity/enabled and empty legacy fields); a `tpl`/`site` row
+  may carry one too. `/extract_rule_set` writes both in one call; an empty source+matcher removes
+  the hook. Selector/text conditions are evaluated in the page (the daemon has no DOM); host and
+  url conditions are pre-filtered or evaluated there. Deleting an extraction rule removes both rows.
 
 ### Feed (ns 16)
 - key: `page: u64` — the id of the page row that is the feed's source. The source is an ordinary

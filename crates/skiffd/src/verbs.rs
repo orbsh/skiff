@@ -1481,8 +1481,11 @@ impl Verbs {
 
     fn extract_rule_set(&mut self, req: &Value) -> Result<Value, String> {
         let key = req.get("key").and_then(Value::as_str).unwrap_or("").trim();
-        if !(key.starts_with("tpl:") || key.starts_with("site:")) || key.len() < 5 {
-            return Err("export rule: key must be `tpl:<name>` or `site:<host>`".into());
+        let valid_key = key.starts_with("tpl:")
+            || key.starts_with("site:")
+            || key.starts_with("rule:");
+        if !valid_key || key.len() < 5 {
+            return Err("export rule: key must be `tpl:<name>`, `site:<host>` or `rule:<name>`".into());
         }
         let mut row = self
             .store
@@ -1519,8 +1522,48 @@ impl Verbs {
         if let Some(v) = req.get("enabled").and_then(Value::as_bool) {
             row.enabled = u8::from(v);
         }
+        let mut hook = self
+            .store
+            .extract_hook_by_key(key)
+            .map_err(err)?
+            .map(|(_, hook)| hook)
+            .unwrap_or_else(|| skiff_store::ExtractHook {
+                key: key.to_string(),
+                enabled: row.enabled,
+                ..Default::default()
+            });
+        if let Some(v) = req.get("match") {
+            let condition = match v {
+                Value::Object(_) => v.clone(),
+                Value::String(text) if text.trim().is_empty() => json!({}),
+                Value::String(text) => serde_json::from_str::<Value>(text)
+                    .map_err(|e| format!("export rule: match is not JSON: {e}"))?,
+                _ => return Err("export rule: match must be an object or JSON object".into()),
+            };
+            if !condition.is_object() {
+                return Err("export rule: match must be a JSON object".into());
+            }
+            hook.matcher = if condition.as_object().is_some_and(|obj| obj.is_empty()) {
+                String::new()
+            } else {
+                condition.to_string()
+            };
+        } else if let Some(v) = req.get("matcher").and_then(Value::as_str) {
+            hook.matcher = v.trim().to_string();
+        }
+        if let Some(v) = req.get("source").and_then(Value::as_str) {
+            hook.source = v.to_string();
+        }
         row.updated_at = now_ms();
         let (id, created) = self.store.extract_rule_put(&row).map_err(err)?;
+        if hook.source.trim().is_empty() && hook.matcher.trim().is_empty() {
+            let _ = self.store.extract_hook_delete(key).map_err(err)?;
+        } else {
+            hook.key = key.to_string();
+            hook.enabled = row.enabled;
+            hook.updated_at = row.updated_at;
+            self.store.extract_hook_put(&hook).map_err(err)?;
+        }
         Ok(json!({ "key": key, "id": id, "created": created }))
     }
 
@@ -1530,7 +1573,8 @@ impl Verbs {
             return Err("export rule: key required".into());
         }
         let deleted = self.store.extract_rule_delete(key).map_err(err)?;
-        Ok(json!({ "deleted": deleted, "key": key }))
+        let deleted_hook = self.store.extract_hook_delete(key).map_err(err)?;
+        Ok(json!({ "deleted": deleted || deleted_hook, "key": key }))
     }
 
     // --- one config key, typed by what the key is ---
@@ -3363,9 +3407,20 @@ impl Verbs {
             .into_iter()
             .map(|(_, row)| row)
             .collect();
-        Ok(
-            json!({ "ok": true, "url": url, "rules": crate::extract::rules_for(&self.config, url, &rows) }),
-        )
+        let hooks: Vec<skiff_store::ExtractHook> = self
+            .store
+            .extract_hooks_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, hook)| hook)
+            .collect();
+        let pipeline = crate::extract::pipeline_for(&self.config, url, &rows, &hooks);
+        Ok(json!({
+            "ok": true,
+            "url": url,
+            "rules": crate::extract::rules_for(&self.config, url, &rows),
+            "pipeline": pipeline,
+        }))
     }
 
     /// Write one page as markdown under `<data>/md` and answer where it landed.
@@ -3413,17 +3468,32 @@ impl Verbs {
     }
 
     fn extract_rule_ls(&self) -> Result<Value, String> {
+        let hooks: std::collections::HashMap<String, skiff_store::ExtractHook> = self
+            .store
+            .extract_hooks_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, hook)| (hook.key.clone(), hook))
+            .collect();
         let rows: Vec<Value> = self
             .store
             .extract_rules_all()
             .map_err(err)?
             .into_iter()
             .map(|(_, r)| {
+                let hook = hooks.get(&r.key);
+                let condition = hook
+                    .map(|h| h.matcher.as_str())
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let source = hook.map(|h| h.source.clone()).unwrap_or_default();
                 json!({
                     "key": r.key, "template": r.template, "content": r.content,
                     "drop": r.drop, "minWidth": r.min_width, "images": r.images,
                     "links": r.links, "meta": r.meta, "h1": r.h1 != 0,
                     "filename": r.filename, "enabled": r.enabled != 0,
+                    "match": condition, "source": source,
                     "updated_at": r.updated_at,
                 })
             })

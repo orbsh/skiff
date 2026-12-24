@@ -65,7 +65,7 @@ and URL) and opens the new address as a row of its own.
 | key | command | behaviour |
 | --- | --- | --- |
 | `a` | `index` | toggle the index tab: from a page to the console, from the index back to the page that was showing |
-| `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about) |
+| `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (index, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about) |
 | `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the window instance (square = main, numbered corners = sidecar N) |
 | `:` | `command` | the blank omnibar command line |
 | `s` / `<digit>s` / `S` | `hint` / digit prefix / `hintTab` | hint here (or into instance `digit`) / new tab here |
