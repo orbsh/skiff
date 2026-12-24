@@ -114,9 +114,13 @@ pub struct Decl {
     pub idle_ttl: Option<Duration>,
     pub base: Option<PathBuf>,
     /// HTTP notification carrier: POST each event row in `on` to this loopback URL. Answers are
-    /// never read; the source schema cannot be asked of a plain endpoint, so `on` lives in config.
+    /// never read; the source schema cannot be asked of a plain endpoint, so `on` lives with the
+    /// declaration.
     pub url: Option<String>,
     pub on: Vec<String>,
+    /// Shared rule condition (domain half is evaluated here; the content half needs page DOM and
+    /// belongs to the page-side consumer).
+    pub condition: crate::rules::MatchRule,
 }
 
 impl Decl {
@@ -129,59 +133,67 @@ impl Decl {
             base: None,
             url: None,
             on: Vec::new(),
+            condition: crate::rules::MatchRule::default(),
         }
     }
 
-    pub fn from_value(name: &str, v: &Value) -> Option<Self> {
-        match v {
-            Value::String(cmd) => Some(Self::new(name, cmd.clone())),
-            Value::Object(m) => {
-                let cmd = m
-                    .get("cmd")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                let url = m
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                if cmd.is_some() && url.is_some() {
-                    return None;
-                }
-                if let Some(url) = url {
-                    let on = m
-                        .get("on")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_string)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    return Some(Self {
-                        name: name.to_string(),
-                        cmd: String::new(),
-                        resident: false,
-                        idle_ttl: None,
-                        base: None,
-                        url: Some(url.to_string()),
-                        on,
-                    });
-                }
-                Some(Self {
-                    name: name.to_string(),
-                    cmd: cmd?.to_string(),
-                    resident: m.get("resident").and_then(Value::as_bool).unwrap_or(false),
-                    idle_ttl: m
-                        .get("idle_ttl")
-                        .and_then(Value::as_u64)
-                        .map(Duration::from_secs),
-                    base: None,
-                    url: None,
-                    on: Vec::new(),
-                })
-            }
-            _ => None,
+    /// A stored extension-hook row -> a host declaration. Disabled rows are skipped.
+    pub fn from_extension(e: &skiff_store::Extension) -> Option<Self> {
+        if e.enabled == 0 {
+            return None;
+        }
+        let condition = crate::rules::MatchRule::parse(&e.condition).unwrap_or_default();
+        if !e.url.is_empty() {
+            let on = e
+                .on
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            return Some(Self {
+                name: e.name.clone(),
+                cmd: String::new(),
+                resident: false,
+                idle_ttl: None,
+                base: None,
+                url: Some(e.url.clone()),
+                on,
+                condition,
+            });
+        }
+        if e.cmd.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: e.name.clone(),
+            cmd: e.cmd.clone(),
+            resident: e.resident != 0,
+            idle_ttl: Some(Duration::from_secs(e.idle_ttl)),
+            base: None,
+            url: None,
+            on: Vec::new(),
+            condition,
+        })
+    }
+
+    /// The daemon-side half of the shared rule: deliver only when an event's URL passes the
+    /// domain condition. An event with no URL cannot be judged and fails open (delivered).
+    fn condition_allows_args(&self, args: &str) -> bool {
+        let domain = self.condition.domain.trim();
+        if domain.is_empty() || domain == "*" {
+            return true;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(args) else {
+            return true;
+        };
+        let url = value
+            .get("url")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("snapshot").and_then(|s| s.get("url")).and_then(Value::as_str));
+        match url {
+            Some(url) => self.condition.matches_url(url),
+            None => true,
         }
     }
 
@@ -366,22 +378,80 @@ pub struct HostHandle {
     runtime: tokio::runtime::Runtime,
 }
 
+/// Spawn the resident sessions and HTTP pollers a declaration set asks for. Existing sessions are
+/// left alone; a changed declaration ends its session on the next tick and is respawned with the
+/// new one.
+fn spawn_for_decls(
+    host: &Arc<HostHandle>,
+    decls: &[Decl],
+    http_started: &mut std::collections::HashSet<String>,
+    _initial: bool,
+) {
+    for d in decls {
+        if d.resident && d.url.is_none() && !host.registry.is_live(&d.name) {
+            let h = Arc::clone(host);
+            let name = d.name.clone();
+            host.runtime.spawn(async move {
+                loop {
+                    let Some(current) = h.registry.decl(&name) else {
+                        break;
+                    };
+                    if !current.resident || current.url.is_some() {
+                        break;
+                    }
+                    if !h.registry.claim_spawn(&name) {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                    session(Arc::clone(&h), current).await;
+                    tokio::time::sleep(RESPAWN_DELAY).await;
+                }
+            });
+        }
+        if d.url.is_some() && http_started.insert(d.name.clone()) {
+            let head = match host.verbs.lock() {
+                Ok(v) => match v.host_event_head() {
+                    Ok(head) => Some(head),
+                    Err(e) => {
+                        eprintln!(
+                            "[host:{}] event head read failed: {e}; http route not started",
+                            d.name
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    eprintln!(
+                        "[host:{}] verb dispatcher poisoned: {e}; http route not started",
+                        d.name
+                    );
+                    None
+                }
+            };
+            if let Some(cursor) = head {
+                let h = Arc::clone(host);
+                let decl = d.clone();
+                host.runtime.spawn(async move {
+                    http_notifications(h, decl, cursor).await;
+                });
+            } else {
+                http_started.remove(&d.name);
+            }
+        }
+    }
+}
+
 impl HostHandle {
-    /// Read the merged config layers' `extensions {}` declarations (per-file, so a relative `cmd`
-    /// resolves against the config that declared it), start resident sessions, and keep the runtime
-    /// alive for as long as the handle lives.
-    pub fn start(
-        verbs: Arc<Mutex<Verbs>>,
-        default_text: &str,
-        user: Option<&Path>,
-        local: Option<&Path>,
-    ) -> Result<Arc<Self>, String> {
-        let decls = load_decls(default_text, user, local);
-        let resident: Vec<Decl> = decls
-            .iter()
-            .filter(|d| d.resident && d.url.is_none())
-            .cloned()
-            .collect();
+    /// Read the extension-hook rows (ns 18, the old config.kdl `extensions { }` block), start
+    /// resident sessions and HTTP pollers, and keep the runtime alive for as long as the handle
+    /// lives. A reload tick watches the store, so `/hook_set`/`/hook_delete` take effect without
+    /// restarting the daemon.
+    pub fn start(verbs: Arc<Mutex<Verbs>>) -> Result<Arc<Self>, String> {
+        let rows = verbs
+            .lock()
+            .map_err(|e| format!("verb dispatcher poisoned: {e}"))?
+            .extension_rows()?;
+        let decls: Vec<Decl> = rows.iter().filter_map(Decl::from_extension).collect();
         let registry = Arc::new(Registry::default());
         registry.set_decls(decls.clone());
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -394,43 +464,49 @@ impl HostHandle {
             verbs,
             runtime,
         });
-        for decl in resident {
-            let h = Arc::clone(&host);
-            host.runtime.spawn(async move {
-                loop {
-                    session(Arc::clone(&h), decl.clone()).await;
-                    tokio::time::sleep(RESPAWN_DELAY).await;
-                }
-            });
-        }
-        // Snapshot the cursor before spawning the pollers: an event dispatched right after
-        // `start` must be delivered, not skipped as history.
-        let http_decls: Vec<(Decl, u64)> = decls
-            .iter()
-            .filter(|d| d.url.is_some())
-            .filter_map(|d| {
-                let head = match host.verbs.lock() {
-                    Ok(v) => match v.host_event_head() {
-                        Ok(head) => head,
-                        Err(e) => {
-                            eprintln!("[host:{}] event head read failed: {e}; http route not started", d.name);
-                            return None;
-                        }
-                    },
-                    Err(e) => {
-                        eprintln!("[host:{}] verb dispatcher poisoned: {e}; http route not started", d.name);
-                        return None;
-                    }
+        let mut http_started: std::collections::HashSet<String> = std::collections::HashSet::new();
+        spawn_for_decls(&host, &decls, &mut http_started, true);
+        // Watch the store for console edits. Declarations are a handful of rows, so a 500 ms read
+        // is cheap; unchanged rows are compared before any session is touched.
+        let h = Arc::clone(&host);
+        host.runtime.spawn(async move {
+            let mut http_started = http_started;
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let rows = match h
+                    .verbs
+                    .lock()
+                    .map_err(|e| format!("verb dispatcher poisoned: {e}"))
+                    .and_then(|v| v.extension_rows())
+                {
+                    Ok(rows) => rows,
+                    Err(_) => continue,
                 };
-                Some((d.clone(), head))
-            })
-            .collect();
-        for (decl, cursor) in http_decls {
-            let h = Arc::clone(&host);
-            host.runtime.spawn(async move {
-                http_notifications(h, decl, cursor).await;
-            });
-        }
+                let decls: Vec<Decl> = rows.iter().filter_map(Decl::from_extension).collect();
+                let old_decls = h.registry.decls();
+                if decls == old_decls {
+                    continue;
+                }
+                let old_names: std::collections::HashSet<String> =
+                    old_decls.iter().map(|d| d.name.clone()).collect();
+                let new_names: std::collections::HashSet<String> =
+                    decls.iter().map(|d| d.name.clone()).collect();
+                for gone in old_names.difference(&new_names) {
+                    h.registry.unregister(gone);
+                    http_started.remove(gone);
+                }
+                // A declaration whose url/on changed restarts its HTTP poller with a fresh cursor.
+                for d in &decls {
+                    if let Some(prev) = old_decls.iter().find(|p| p.name == d.name)
+                        && prev != d
+                    {
+                        http_started.remove(&d.name);
+                    }
+                }
+                h.registry.set_decls(decls.clone());
+                spawn_for_decls(&h, &decls, &mut http_started, false);
+            }
+        });
         Ok(host)
     }
 
@@ -695,6 +771,16 @@ async fn http_notifications(host: Arc<HostHandle>, decl: Decl, mut cursor: u64) 
         if !enabled.load(Ordering::Relaxed) {
             break;
         }
+        // The declaration can change or disappear in the store; the reload tick restarts a poller
+        // with a fresh cursor when it comes back.
+        let current = host.registry.decl(&name);
+        if current
+            .as_ref()
+            .map(|d| d.url != decl.url || d.on != decl.on)
+            .unwrap_or(true)
+        {
+            break;
+        }
         let rows = match host
             .verbs
             .lock()
@@ -710,6 +796,9 @@ async fn http_notifications(host: Arc<HostHandle>, decl: Decl, mut cursor: u64) 
         for (id, kind, args, at) in rows {
             cursor = id;
             if !decl.on.iter().any(|e| e == &kind) {
+                continue;
+            }
+            if !decl.condition_allows_args(&args) {
                 continue;
             }
             let snapshot = serde_json::from_str::<Value>(&args).unwrap_or(Value::String(args));
@@ -896,6 +985,22 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
     'outer: loop {
         tokio::select! {
             _ = ticker.tick() => {
+                // A declaration removed, disabled, or changed (cmd/ttl/residency) ends this
+                // session; the host's reload tick will spawn a fresh one if it still exists.
+                let current = host.registry.decl(&name);
+                if current
+                    .as_ref()
+                    .map(|d| {
+                        d.cmd != decl.cmd
+                            || d.resident != decl.resident
+                            || d.idle_ttl != decl.idle_ttl
+                            || d.url != decl.url
+                    })
+                    .unwrap_or(true)
+                {
+                    eprintln!("[host:{name}] declaration changed or removed; ending session");
+                    break 'outer;
+                }
                 let rows = match host.verbs.lock() {
                     Ok(v) => v.host_events_since(cursor, EVENT_BATCH),
                     Err(e) => Err(format!("verb dispatcher poisoned: {e}")),
@@ -909,6 +1014,10 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
                 };
                 for (id, kind, args, at) in rows {
                     if !hello.schema.receives(&kind) {
+                        cursor = id;
+                        continue;
+                    }
+                    if !decl.condition_allows_args(&args) {
                         cursor = id;
                         continue;
                     }
@@ -971,44 +1080,4 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
     process.kill();
 }
 
-/// Declarations are parsed per layer, not through the merged config: a relative `cmd` must resolve
-/// against the directory of the file that declared it. Later layers win on a name clash.
-fn load_decls(default_text: &str, user: Option<&Path>, local: Option<&Path>) -> Vec<Decl> {
-    let mut decls: Vec<Decl> = Vec::new();
-    let user_text = user.and_then(|p| std::fs::read_to_string(p).ok());
-    let local_text = local.and_then(|p| std::fs::read_to_string(p).ok());
-    let layers: [(Option<&str>, Option<&Path>); 3] = [
-        (Some(default_text), None),
-        (user_text.as_deref(), user.and_then(|p| p.parent())),
-        (local_text.as_deref(), local.and_then(|p| p.parent())),
-    ];
-    for (text, base) in layers {
-        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-            continue;
-        };
-        for (name, value) in entries(text) {
-            let Some(mut decl) = Decl::from_value(&name, &value) else {
-                eprintln!("[host] {name}: needs a `cmd` (stdio) or `url` + `on` (http)");
-                continue;
-            };
-            decl.base = base.map(Path::to_path_buf);
-            decls.retain(|d| d.name != decl.name);
-            decls.push(decl);
-        }
-    }
-    decls
-}
 
-fn entries(text: &str) -> Vec<(String, Value)> {
-    let cfg = match crate::config::parse(text) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            eprintln!("[host] config layer skipped: {e}");
-            return Vec::new();
-        }
-    };
-    cfg.get("extensions")
-        .and_then(Value::as_object)
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default()
-}

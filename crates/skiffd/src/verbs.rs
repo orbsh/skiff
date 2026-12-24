@@ -213,12 +213,16 @@ impl Verbs {
             "/tag_rename" => self.tag_rename(req),
             "/tag_delete" => self.tag_delete(req),
             "/tag_move" => self.tag_move(req),
+            "/modifier_set" => self.modifier_set(req),
+            "/modifier_delete" => self.modifier_delete(req),
             "/hook_set" => self.hook_set(req),
             "/hook_delete" => self.hook_delete(req),
             "/extract_rule_set" => self.extract_rule_set(req),
             "/extract_rule_del" => self.extract_rule_del(req),
             "/setting_set" => self.setting_set(req),
             "/setting_reset" => self.setting_reset(req),
+            "/config_export" => self.config_export(),
+            "/config_import" => self.config_import(req),
             "/adblock_set" => self.adblock_set(req),
             "/adblock_delete" => self.adblock_delete(req),
             // The page's own writes. The store-side half is here; the window half goes through the
@@ -249,6 +253,11 @@ impl Verbs {
             // if it has already been captured. Neither starts a render.
             "/page_palette" => self.page_palette(req),
             "/thumb" => self.thumb(req),
+            // Captured page files (`<data>/pages/<id>/`): is there an index.md for this page/url,
+            // store the markdown the hidden collector extracted, and copy md+assets to a chosen dir.
+            "/page_md_info" => self.page_md_info(req),
+            "/page_md_capture" => self.page_md_capture(req),
+            "/page_md_save_as" => self.page_md_save_as(req),
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
             // What a browser process comes up with when nobody names a page: the pages the last session
@@ -262,6 +271,7 @@ impl Verbs {
             // The other surfaces' reads: the log, the hook list, the ad filters, the extraction table,
             // the config keys. Same shapes mudrad answered with, which is why those views never changed.
             "/events" => self.events(req),
+            "/modifier_list" => self.modifier_list(),
             "/hook_list" => self.hook_list(),
             "/adblock_list" => self.adblock_list(),
             "/keymap" => self.keymap(),
@@ -1006,8 +1016,86 @@ impl Verbs {
         Ok(json!({ "tag_id": id, "parent_id": parent }))
     }
 
-    // --- hooks (SCHEMA ns 9): absent fields keep what is stored, so a code-only edit cannot
-    // quietly reset the scope ---
+    // --- modifiers (SCHEMA ns 9): absent fields keep what is stored, so a code-only edit
+    // cannot quietly reset the rule ---
+
+    fn rule_from_req(
+        req: &Value,
+        existing: Option<&str>,
+    ) -> Result<(crate::rules::MatchRule, String), String> {
+        let mut rule = match existing {
+            Some(text) => crate::rules::MatchRule::parse(text)?,
+            None => crate::rules::MatchRule::default(),
+        };
+        for (field, slot) in [
+            ("domain", &mut rule.domain),
+            ("selector", &mut rule.selector),
+            ("text", &mut rule.text),
+        ] {
+            match req.get(field) {
+                None => {}
+                Some(Value::Null) => slot.clear(),
+                Some(Value::String(v)) => *slot = v.clone(),
+                Some(_) => return Err(format!("{field} must be a string")),
+            }
+        }
+        rule.validate()?;
+        let json = rule.to_json();
+        Ok((rule, json))
+    }
+
+    fn modifier_set(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("modifier name required".into());
+        }
+        let existing = self
+            .store
+            .modifier_by_name(name)
+            .map_err(err)?
+            .map(|(_, m)| m);
+        let code = req
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|m| m.code.clone()))
+            .unwrap_or_default();
+        if code.trim().is_empty() {
+            return Err("modifier code required".into());
+        }
+        let (rule, matches) = Self::rule_from_req(req, existing.as_ref().map(|m| m.matches.as_str()))?;
+        let enabled = match req.get("enabled").and_then(Value::as_u64) {
+            Some(v) => v.min(1) as u8,
+            None => existing.as_ref().map(|m| m.enabled).unwrap_or(1),
+        };
+        let (id, created) = self
+            .store
+            .modifier_upsert(name, &matches, &code, enabled, now_ms())
+            .map_err(err)?;
+        Ok(json!({
+            "id": id, "created": created, "enabled": enabled,
+            "domain": rule.domain, "selector": rule.selector, "text": rule.text,
+        }))
+    }
+
+    fn modifier_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("modifier name required".into());
+        }
+        let deleted = self.store.modifier_delete_by_name(name).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "name": name }))
+    }
+
+    // --- hooks (SCHEMA ns 18): external-extension declarations (the old config.kdl `extensions { }`) ---
 
     fn hook_set(&mut self, req: &Value) -> Result<Value, String> {
         let name = req
@@ -1018,31 +1106,82 @@ impl Verbs {
         if name.is_empty() {
             return Err("hook name required".into());
         }
-        let existing = self.store.hook_by_name(name).map_err(err)?.map(|(_, h)| h);
-        let code = req
-            .get("code")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| existing.as_ref().map(|h| h.code.clone()))
-            .unwrap_or_default();
-        if code.trim().is_empty() {
-            return Err("hook code required".into());
-        }
-        let matches = req
-            .get("matches")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| existing.as_ref().map(|h| h.matches.clone()))
-            .unwrap_or_default();
-        let enabled = match req.get("enabled").and_then(Value::as_u64) {
-            Some(v) => v.min(1) as u8,
-            None => existing.as_ref().map(|h| h.enabled).unwrap_or(1),
+        let existing = self
+            .store
+            .extension_by_name(name)
+            .map_err(err)?
+            .map(|(_, e)| e);
+        let text_field = |key: &str, fallback: &str| -> String {
+            req.get(key)
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| fallback.to_string())
         };
+        let cmd = text_field("cmd", existing.as_ref().map(|e| e.cmd.as_str()).unwrap_or(""));
+        let url = text_field("url", existing.as_ref().map(|e| e.url.as_str()).unwrap_or(""));
+        if cmd.is_empty() == url.is_empty() {
+            return Err("a hook needs exactly one of cmd (stdio guest) or url (http endpoint)".into());
+        }
+        let on = if let Some(v) = req.get("on") {
+            match v {
+                Value::String(s) => s
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Value::Array(a) => a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => return Err("on must be a comma-separated string or an array".into()),
+            }
+        } else {
+            existing.as_ref().map(|e| e.on.clone()).unwrap_or_default()
+        };
+        if !url.is_empty() && on.is_empty() {
+            return Err("an http hook needs on (event kinds)".into());
+        }
+        if !url.is_empty() && !url.starts_with("http://") {
+            return Err("an http hook url must be a loopback http:// endpoint".into());
+        }
+        let idle_ttl = match req.get("idle_ttl") {
+            Some(v) => v.as_u64().ok_or("idle_ttl must be a non-negative integer")?,
+            None => existing.as_ref().map(|e| e.idle_ttl).unwrap_or(60),
+        };
+        let bool_u8 = |key: &str, fallback: u8| -> u8 {
+            match req.get(key) {
+                Some(Value::Bool(b)) => u8::from(*b),
+                Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(fallback),
+                _ => fallback,
+            }
+        };
+        let resident = bool_u8("resident", existing.as_ref().map(|e| e.resident).unwrap_or(0));
+        let enabled = bool_u8("enabled", existing.as_ref().map(|e| e.enabled).unwrap_or(1));
+        let (rule, condition) =
+            Self::rule_from_req(req, existing.as_ref().map(|e| e.condition.as_str()))?;
         let (id, created) = self
             .store
-            .hook_upsert(name, &matches, &code, enabled, now_ms())
+            .extension_upsert(
+                name,
+                &cmd,
+                &url,
+                &on,
+                idle_ttl,
+                resident,
+                enabled,
+                &condition,
+                now_ms(),
+            )
             .map_err(err)?;
-        Ok(json!({ "id": id, "created": created, "enabled": enabled, "injected": 0 }))
+        Ok(json!({
+            "id": id, "created": created, "enabled": enabled,
+            "cmd": cmd, "url": url, "on": on, "idle_ttl": idle_ttl, "resident": resident,
+            "domain": rule.domain, "selector": rule.selector, "text": rule.text,
+        }))
     }
 
     fn hook_delete(&mut self, req: &Value) -> Result<Value, String> {
@@ -1054,7 +1193,7 @@ impl Verbs {
         if name.is_empty() {
             return Err("hook name required".into());
         }
-        let deleted = self.store.hook_delete_by_name(name).map_err(err)?;
+        let deleted = self.store.extension_delete_by_name(name).map_err(err)?;
         Ok(json!({ "deleted": deleted, "name": name }))
     }
 
@@ -1194,6 +1333,32 @@ impl Verbs {
         Ok(json!({ "group": group, "removed": removed }))
     }
 
+    /// The store's config surface as sparse KDL (settings overrides, keybindings, modifiers,
+    /// hooks/extensions, adblock rules, extraction rules). Content rows are never included.
+    fn config_export(&self) -> Result<Value, String> {
+        let kdl_text = crate::config_kdl::export(&self.store)?;
+        Ok(json!({ "kdl": kdl_text }))
+    }
+
+    /// Import KDL into the store's config surface. `merge` overwrites only named rows;
+    /// `overwrite` clears the config surface first. Validation happens before any write.
+    fn config_import(&mut self, req: &Value) -> Result<Value, String> {
+        let kdl_text = req
+            .get("kdl")
+            .and_then(Value::as_str)
+            .ok_or("config_import needs kdl")?;
+        let mode = req
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("merge");
+        let out = crate::config_kdl::import(&mut self.store, kdl_text, mode)?;
+        if self.reload_config() {
+            self.publish_config();
+        }
+        self.publish_adblock();
+        Ok(out)
+    }
+
     // --- the managed half of adblock: the filter string IS the identity ---
 
     fn adblock_set(&mut self, req: &Value) -> Result<Value, String> {
@@ -1316,6 +1481,12 @@ impl Verbs {
             .get("pinned")
             .and_then(Value::as_bool)
             .ok_or("pinned (boolean) required")?;
+        // A document's children (chapters, window views) share its base url; pinning one would give
+        // the document two pinned identities (`pinned_page_by_url` matches the base url), so the pin
+        // belongs to the root and the pin view carries the subtree already.
+        if pinned && self.doc_child(page_id) {
+            return Err("pin the document root instead of its child".into());
+        }
         self.store
             .set_pinned(page_id, pinned, now_ms())
             .map_err(err)?;
@@ -1742,21 +1913,12 @@ impl Verbs {
     }
 
     fn rss_proxy(&self) -> Option<String> {
-        std::env::var("SKIFF_PROXY")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                self.config
-                    .get("browserProxy")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .or_else(|| {
-                self.config
-                    .pointer("/browser/proxy")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+        self.config
+            .get("browserProxy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !matches!(*s, "none" | "off"))
+            .map(str::to_string)
     }
 
     fn apply_feed(
@@ -2243,16 +2405,31 @@ impl Verbs {
         Some(crate::exec::browser_socket(&daemon))
     }
 
-    /// Capture a page's thumbnail and palette once, off this thread, when they are absent.
+    /// Whether this row hangs under a document root (a chapter or a door view of a book): it is
+    /// not itself the root. Walk `parent_id` to the top of the chain.
+    fn doc_child(&self, page_id: u64) -> bool {
+        let mut id = page_id;
+        for _ in 0..32 {
+            let Ok(Some(row)) = self.store.pages.get_row(&PageKey { id }) else {
+                return false;
+            };
+            if row.parent_id == 0 {
+                return id != page_id && row.target_id.is_empty() && is_document_url(&row.url);
+            }
+            id = row.parent_id;
+        }
+        false
+    }
+
+    /// Capture a page's thumbnail, palette and markdown once, off this thread, when absent.
     ///
     /// The picture is needed for the hover preview and its `<page id>.json` for the rail's colour;
     /// doing it on the row's activation (and on save, and via `/shot` on hover) keeps a new page's
     /// appearance from starting a headless process by itself.
     fn kick_capture(&self, page_id: u64, url: &str, fill_title: bool) {
-        let dir = self.data_dir.join("thumbs");
-        let out = dir.join(format!("{page_id}.webp"));
-        let hist = out.with_extension("json");
-        if out.exists() && hist.exists() {
+        if crate::pages::captured(&self.data_dir, page_id)
+            && crate::pages::md_ready(&self.data_dir, page_id, url)
+        {
             return;
         }
         let Ok(mut running) = self.capturing.lock() else {
@@ -2260,6 +2437,12 @@ impl Verbs {
         };
         if !running.insert(page_id) {
             return;
+        }
+        // A row that navigated to a new url keeps the old capture files in the same directory: drop
+        // the stale markdown and image folder before the new capture lands.
+        if !crate::pages::md_ready(&self.data_dir, page_id, url) {
+            let _ = std::fs::remove_file(crate::pages::md_path(&self.data_dir, page_id));
+            let _ = std::fs::remove_dir_all(crate::pages::assets_dir(&self.data_dir, page_id));
         }
         // Background captures speak through the bottom bar. The message travels the window lease
         // like any other daemon frame; with no window alive, broadcasting is a no-op.
@@ -2276,17 +2459,47 @@ impl Verbs {
         let config = self.config.clone();
         let inventory = self.inventory.clone();
         std::thread::spawn(move || {
-            let dir = data_dir.join("thumbs");
-            let _ = std::fs::create_dir_all(&dir);
-            let out = dir.join(format!("{page_id}.webp"));
-            match crate::save::capture(&url, &out, control.as_deref()) {
+            let out = crate::pages::thumb_path(&data_dir, page_id);
+            if let Some(parent) = out.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match crate::save::capture(&url, &out, control.as_deref(), Some(page_id)) {
                 Ok(got) => {
+                    // The palette (background + colours) and the page title land in index.yaml;
+                    // the markdown worker merges url/collected_at into the same file.
+                    let got_title = got
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .map(str::to_string);
+                    let background = got
+                        .get("background")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let colors: Vec<String> = got
+                        .get("colors")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let update = crate::pages::MetaUpdate {
+                        title: got_title.clone(),
+                        background: Some(background),
+                        colors: Some(colors),
+                        ..crate::pages::MetaUpdate::default()
+                    };
+                    if let Err(why) = crate::pages::merge_meta(&data_dir, page_id, update) {
+                        eprintln!("skiffd: page meta not stored: {why}");
+                    }
                     if fill_title
-                        && let Some(title) = got
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|title| !title.is_empty())
+                        && let Some(title) = got_title
                         && let Ok(socket) = crate::client::socket_path(&config, None)
                     {
                         let request = json!({
@@ -2327,11 +2540,8 @@ impl Verbs {
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
-        let dir = self.data_dir.join("thumbs");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let out = dir.join(format!("{page_id}.webp"));
-        let hist = out.with_extension("json");
-        if !out.exists() || !hist.exists() {
+        let out = crate::pages::thumb_path(&self.data_dir, page_id);
+        if !crate::pages::captured(&self.data_dir, page_id) {
             // Never render while holding the dispatcher lock: that lock is the one every other
             // window reports through, and a 15 s capture under it freezes the reader's windows.
             self.kick_capture(page_id, &row.url, false);
@@ -2343,22 +2553,22 @@ impl Verbs {
         }))
     }
 
-    /// The palette sidecar beside the thumbnail (`<data>/thumbs/<id>.json`), if one exists.
+    /// The palette from the page's `index.yaml` (`<data>/pages/<id>/index.yaml`), if it exists.
     fn page_palette(&self, req: &Value) -> Result<Value, String> {
         let page_id = req
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
-        let path = self.data_dir.join("thumbs").join(format!("{page_id}.json"));
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let meta = crate::pages::read_meta(&self.data_dir, page_id);
+        if meta.background.is_empty() && meta.colors.is_empty() {
             return Ok(json!({ "ok": true, "page_id": page_id, "colors": [] }));
-        };
-        let sidecar: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        }
+        let pal = crate::pages::palette_json(&meta);
         Ok(json!({
             "ok": true,
             "page_id": page_id,
-            "background": sidecar.get("background").cloned().unwrap_or(Value::Null),
-            "colors": sidecar.get("colors").cloned().unwrap_or_else(|| json!([])),
+            "background": pal.get("background").cloned().unwrap_or(Value::Null),
+            "colors": pal.get("colors").cloned().unwrap_or_else(|| json!([])),
         }))
     }
 
@@ -2369,12 +2579,142 @@ impl Verbs {
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
-        let path = self.data_dir.join("thumbs").join(format!("{page_id}.webp"));
+        let path = crate::pages::thumb_path(&self.data_dir, page_id);
         let data = match std::fs::read(&path) {
             Ok(bytes) => format!("data:image/webp;base64,{}", base64(&bytes)),
             Err(_) => String::new(),
         };
         Ok(json!({ "ok": true, "page_id": page_id, "data": data }))
+    }
+
+    /// Whether a page has captured markdown, and the path the browser hands the reader.
+    ///
+    /// `page_id` may be 0 when only a url is known (a link opened in a new tab): the row is looked up
+    /// by url first. `md` is true only when `index.md` exists AND `index.yaml`'s url has the same
+    /// base as the row's url (a row that navigated keeps its directory, so the url is the check).
+    fn page_md_info(&self, req: &Value) -> Result<Value, String> {
+        let mut page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id != 0);
+        let mut url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if page_id.is_none() && !url.is_empty() {
+            if let Some(key) = self.store.page_by_url(&url).map_err(err)? {
+                page_id = Some(key.id);
+            }
+        }
+        let Some(page_id) = page_id else {
+            return Ok(json!({ "ok": true, "page_id": 0, "md": false }));
+        };
+        let row = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?;
+        if url.is_empty() {
+            url = row
+                .as_ref()
+                .map(|p| p.url.clone())
+                .unwrap_or_default();
+        }
+        let meta = crate::pages::read_meta(&self.data_dir, page_id);
+        let md = crate::pages::md_ready(&self.data_dir, page_id, &url);
+        let title = if !meta.title.is_empty() {
+            meta.title.clone()
+        } else {
+            row.as_ref().map(|p| p.title.clone()).unwrap_or_default()
+        };
+        let doc_url = if !meta.url.is_empty() {
+            meta.url.clone()
+        } else {
+            url.clone()
+        };
+        let path = crate::pages::md_path(&self.data_dir, page_id);
+        Ok(json!({
+            "ok": true,
+            "page_id": page_id,
+            "md": md,
+            "path": path.to_string_lossy(),
+            "title": title,
+            "url": doc_url,
+        }))
+    }
+
+    /// The hidden collector's markdown payload. Image downloads can take seconds, so the write runs
+    /// off the dispatcher: the browser's channel gets its answer as soon as the text is received.
+    fn page_md_capture(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .filter(|id| *id != 0)
+            .ok_or("page_id required")?;
+        let url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = req
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let markdown = req
+            .get("markdown")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if markdown.trim().is_empty() {
+            return Err("empty markdown".into());
+        }
+        if markdown.len() > 2_000_000 {
+            return Err("markdown too large".into());
+        }
+        let assets: Vec<String> = req
+            .get("assets")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let data_dir = self.data_dir.clone();
+        let proxy = self.rss_proxy();
+        std::thread::spawn(move || {
+            if let Err(why) = crate::pages::save_capture_md(
+                &data_dir,
+                page_id,
+                &url,
+                &title,
+                &markdown,
+                &assets,
+                proxy.as_deref(),
+            ) {
+                eprintln!("skiffd: page {page_id} markdown not stored: {why}");
+            }
+        });
+        Ok(json!({ "queued": true }))
+    }
+
+    /// `m`'s chosen directory: copy the page's `index.md` and `assets/` there.
+    fn page_md_save_as(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let dest = req
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or("dir required")?;
+        let files = crate::pages::save_as(&self.data_dir, page_id, std::path::Path::new(dest))?;
+        if let Ok(inventory) = self.windows() {
+            let _ = inventory.broadcast(
+                &json!({ "verb": "/message", "text": format!("saved → {dest}") }).to_string(),
+            );
+        }
+        Ok(json!({ "page_id": page_id, "dir": dest, "files": files }))
     }
 
     /// The row the two verbs route on: its url, its target, whether it is closed.
@@ -2465,6 +2805,20 @@ impl Verbs {
         self.store.event_head().map_err(err)
     }
 
+    /// Enabled extension-hook rows (ns 18) — what the host turns into `Decl`s. Called at host
+    /// start and on the host's reload tick, so a console `/hook_set` takes effect without a
+    /// daemon restart.
+    pub fn extension_rows(&self) -> Result<Vec<skiff_store::Extension>, String> {
+        Ok(self
+            .store
+            .extensions_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(_, e)| e)
+            .filter(|e| e.enabled != 0)
+            .collect())
+    }
+
     /// Emit one event row into the log (used by extension asks). Returns the row id.
     pub fn host_emit_event(&mut self, kind: &str, args: String, at: u64) -> Result<u64, String> {
         let id = self.store.emit_event(kind, args, at).map_err(err)?;
@@ -2537,23 +2891,50 @@ impl Verbs {
         Ok(json!({ "url": url, "window": target.id }))
     }
 
+    fn modifier_list(&self) -> Result<Value, String> {
+        let modifiers: Vec<Value> = self
+            .store
+            .modifiers_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, m)| {
+                let rule = crate::rules::MatchRule::parse(&m.matches).unwrap_or_default();
+                json!({
+                    "id": k.id,
+                    "name": m.name,
+                    "domain": rule.domain,
+                    "selector": rule.selector,
+                    "text": rule.text,
+                    "code": m.code,
+                    "enabled": m.enabled,
+                    "updated_at": m.updated_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "modifiers": modifiers }))
+    }
+
     fn hook_list(&self) -> Result<Value, String> {
         let hooks: Vec<Value> = self
             .store
-            .hooks_all()
+            .extensions_all()
             .map_err(err)?
             .into_iter()
-            .map(|(k, h)| {
+            .map(|(k, e)| {
+                let rule = crate::rules::MatchRule::parse(&e.condition).unwrap_or_default();
                 json!({
                     "id": k.id,
-                    "name": h.name,
-                    "matches": h.matches,
-                    // No userscript metadata block is parsed here yet, so the column IS the scope.
-                    "scope": h.matches,
-                    "run_at": "document_idle",
-                    "code": h.code,
-                    "enabled": h.enabled,
-                    "updated_at": h.updated_at,
+                    "name": e.name,
+                    "cmd": e.cmd,
+                    "url": e.url,
+                    "on": e.on,
+                    "idle_ttl": e.idle_ttl,
+                    "resident": e.resident,
+                    "enabled": e.enabled,
+                    "domain": rule.domain,
+                    "selector": rule.selector,
+                    "text": rule.text,
+                    "updated_at": e.updated_at,
                 })
             })
             .collect();
@@ -2886,8 +3267,8 @@ impl Verbs {
         // inside the store, which is what makes the click's row the one that lights up.
         let info = TargetInfo {
             target_id,
-            url,
-            title: incoming_title,
+            url: url.clone(),
+            title: incoming_title.clone(),
             opener_id: opener_id.clone(),
         };
         let (k, mode) = self
@@ -2915,6 +3296,12 @@ impl Verbs {
             if let Some((parent, _)) = self.store.page_by_target(&opener_id).map_err(err)? {
                 self.store.set_parent_once(&k, &parent).map_err(err)?;
             }
+        }
+        // Opening a page captures it once in the background (thumbnail + palette + markdown): the
+        // next time the row is opened the stored markdown is shown instead (`view_url_for`).
+        let fetchable = url.starts_with("http://") || url.starts_with("https://");
+        if fetchable {
+            self.kick_capture(k.id, &url, incoming_title.trim().is_empty());
         }
         Ok(json!({ "page_id": k.id, "mode": format!("{mode:?}") }))
     }

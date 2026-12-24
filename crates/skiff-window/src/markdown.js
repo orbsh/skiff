@@ -14,6 +14,9 @@
   const RULES = {
     content: 'article, main, [role=main]',
     drop: 'nav, aside, footer, header, form, .ad, [aria-hidden=true]',
+    // A CSS selector for cover/hero images to leave out of the capture (`.cover`, `.hero`, …): the
+    // page's content pictures stay, its title art does not.
+    cover: '',
     images: 'keep', // keep | drop | link
     links: 'keep', // keep | strip
     minWidth: 120,
@@ -66,6 +69,11 @@
   function image(el, st) {
     const cap = Number(RULES.maxImages)
     if (RULES.images === 'drop' || (Number.isFinite(cap) && st.images >= cap)) return ''
+    if (RULES.cover) {
+      try {
+        if (el.closest(RULES.cover)) return ''
+      } catch (_) {}
+    }
     let raw = el.currentSrc || el.getAttribute('src') || ''
     // Lazy-loaded pages park the real address in data-*; the src is a spacer.
     if (!raw || /^(data|blob):/i.test(raw)) {
@@ -82,6 +90,13 @@
     st.seen.add(src)
     st.images += 1
     const alt = space(el.getAttribute('alt') || '').replace(/[\[\]]/g, '')
+    // Capture mode (the hidden collector): keep the markdown independent of the network — the
+    // picture becomes a token the daemon rewrites to a content-addressed `assets/<sha>` link.
+    if (st.tokenize && RULES.images !== 'link') {
+      const idx = st.assets.length
+      st.assets.push(src)
+      return `![${alt}](skiff-asset:${idx})`
+    }
     const mark = `![${alt}](${src})`
     // `link` keeps the document readable without the picture: the reader can open it, the page does not
     // carry a hundred inline images.
@@ -278,8 +293,8 @@
     return out
   }
 
-  function pageAsMarkdown() {
-    const st = { skip: new Set(), seen: new Set(), images: 0 }
+  function pageAsMarkdown(opts) {
+    const st = { skip: new Set(), seen: new Set(), images: 0, assets: [], tokenize: !!(opts && opts.tokenize) }
     let root = null
     for (const sel of RULES.content.split(',').map((s) => s.trim()).filter(Boolean)) {
       try {
@@ -302,7 +317,7 @@
     }
     let body = blocks(root, st).join('\n\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
     if (RULES.h1 && document.title) body = `# ${document.title.trim()}\n\n` + body
-    return { markdown: body, meta: meta() }
+    return { markdown: body, meta: meta(), assets: st.assets }
   }
 
   // The export: the page says what it is, skiffd decides where it lands.
@@ -392,6 +407,35 @@
   }
 
   window.__skiff_export = exportMarkdown
+
+  // The hidden collector's half: the page turns itself into markdown with image tokens and the
+  // daemon (`/page_md_capture`) downloads the images, hashes them and writes pages/<id>/.
+  window.__skiff_capture_now = () => {
+    if (location.protocol === 'skiff:') return 'skip'
+    const target = window.__skiff_capture || {}
+    if (!target.page_id) return 'no-page'
+    let got
+    try {
+      got = pageAsMarkdown({ tokenize: true })
+    } catch (_) {
+      return 'error'
+    }
+    if (!got.markdown.trim()) return 'empty'
+    if (got.markdown.length > 1800000) return 'too-large'
+    if (!window.__skiff_invoke) return 'no-channel'
+    window.__skiff_invoke(
+      window.__skiff_id ? window.__skiff_id() : 0,
+      JSON.stringify({
+        verb: '/page_md_capture',
+        page_id: target.page_id,
+        url: location.href,
+        title: document.title || location.hostname,
+        markdown: got.markdown,
+        assets: got.assets || [],
+      }),
+    )
+    return 'sent'
+  }
 
   // The batch's two halves, split so that neither is async: the browser process already knows the rules
   // (`/extract_for` answered it directly), so it pushes them, then asks for the document with no round

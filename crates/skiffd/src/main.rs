@@ -25,7 +25,7 @@ use skiffd::windows::Inventory;
 /// The default layer, inside the binary. A daemon whose config depends on where its executable sits
 /// is a daemon that breaks the first time it is moved (or run through a symlink, or from a store
 /// path), so the shipped defaults are compiled in and only the user's two layers are read from disk.
-const DEFAULT_CONFIG: &str = include_str!("../../../config.kdl");
+const DEFAULT_CONFIG: &str = include_str!("../../../default.kdl");
 
 #[derive(Parser)]
 #[command(name = "skiffd", about = "skiff's process: store, verbs, windows")]
@@ -159,7 +159,7 @@ enum Cmd {
     },
     /// Switch the console tab to one of its surfaces
     ///
-    /// Surfaces: page, tag, hook, adblock, event, extractor, setting, keys, about.
+    /// Surfaces: page, tag, event, extractor, adblock, modifier, hook, setting, about.
     Ui {
         view: String,
         #[arg(long)]
@@ -272,10 +272,39 @@ fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
             return Ok(());
         }
     }
+    skiff_window::set_proxy(store_proxy().as_deref());
     let cache = profile_dir()?;
     let answer = skiff_window::collect(&cache, url, out, scripts)?;
     println!("{answer}");
     Ok(())
+}
+
+/// The store's `browserProxy` setting for offline collectors: ask the daemon's merged config when
+/// it is alive, else open the store (fails harmlessly if the daemon holds the lock).
+#[cfg(feature = "window")]
+fn store_proxy() -> Option<String> {
+    if let Ok(cfg) = load_config()
+        && let Ok(socket) = client::socket_path(&cfg, None)
+        && let Ok(answer) = client::call(&socket, r#"{ "verb": "/config" }"#)
+        && let Ok(value) = serde_json::from_str::<Value>(&answer)
+        && let Some(proxy) = value
+            .get("config")
+            .and_then(|c| c.get("browserProxy"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    {
+        return Some(proxy.to_string());
+    }
+    if let Ok(store) = open_store()
+        && let Ok(Some((_, setting))) = store.setting_by_key("browserProxy")
+    {
+        let proxy = setting.value.trim().to_string();
+        if !proxy.is_empty() {
+            return Some(proxy);
+        }
+    }
+    None
 }
 
 #[cfg(feature = "window")]
@@ -323,6 +352,7 @@ fn md(
             return Ok(());
         }
     }
+    skiff_window::set_proxy(store_proxy().as_deref());
     let verbs = std::cell::RefCell::new(Verbs::new(open_store()?, load_config()?, data_dir()?));
     let answer = skiff_window::batch(
         &cache,
@@ -418,12 +448,19 @@ fn browse() -> Result<(), String> {
     let socket = client::socket_path(&cfg, None)?;
     client::probe(&socket)?;
     // The daemon folds the store's setting overrides over the file layers; ask it for the merged
-    // config before CEF boots so the very first keypress sees the configured keymap.
+    // config before CEF boots so the very first keypress sees the configured keymap and the first
+    // page sees the configured proxy (`browserProxy` lives in the store, not in config.kdl).
     if let Ok(answer) = client::call(&socket, r#"{ "verb": "/config" }"#)
         && let Ok(value) = serde_json::from_str::<Value>(&answer)
         && let Some(merged) = value.get("config")
     {
         skiff_window::set_keybindings(merged);
+        skiff_window::set_proxy(
+            merged
+                .get("browserProxy")
+                .and_then(Value::as_str)
+                .map(str::trim),
+        );
     }
     // The navigation gate: CEF's OnBeforeBrowse asks the daemon before every top-level http(s)
     // navigation; the daemon runs the extension host's 200 ms verdict budget and fails open. The
@@ -701,7 +738,7 @@ fn open_verb(url: &str, page_id: Option<u64>, socket: Option<&Path>) -> Result<(
 fn ui_verb(view: &str, socket: Option<&Path>) -> Result<(), String> {
     let view = view.trim();
     if view.is_empty() {
-        return Err("ui needs a surface: page, tag, hook, adblock, event, extractor, setting, keys, about".into());
+        return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, hook, setting, about".into());
     }
     println!("{}", daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?);
     Ok(())
@@ -776,13 +813,30 @@ fn call(request: &str, socket: Option<&Path>) -> Result<(), String> {
 }
 
 fn data_dir() -> Result<PathBuf, String> {
+    // `paths { data }` in config.kdl overrides the platform default; empty/absent falls through.
+    if let Ok(cfg) = load_config()
+        && let Some(dir) = cfg
+            .pointer("/paths/data")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let path = if let Some(rest) = dir.strip_prefix("~/") {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or("paths.data uses ~ but HOME is not set")?;
+            home.join(rest)
+        } else {
+            PathBuf::from(dir)
+        };
+        return Ok(path);
+    }
     platform().data_dir()
 }
 
 fn load_config() -> Result<Value, String> {
     let user = config::user_config_path();
-    let local = config::local_config_path();
-    config::load_embedded(DEFAULT_CONFIG, user.as_deref(), local.as_deref())
+    config::load_embedded(DEFAULT_CONFIG, user.as_deref())
 }
 
 /// A dotted read: `get(&cfg, &["daemon", "socket"])`.
@@ -886,10 +940,7 @@ fn check() -> Result<(), String> {
         .and_then(Value::as_object)
         .map_or(0, |m| m.len());
     println!("config: {keys} keys bound");
-    for (label, path) in [
-        ("user", config::user_config_path()),
-        ("local", config::local_config_path()),
-    ] {
+    for (label, path) in [("user", config::user_config_path())] {
         match path {
             Some(p) if p.exists() => println!("  {label} layer: {}", p.display()),
             Some(p) => println!("  {label} layer: {} (absent)", p.display()),
@@ -944,12 +995,7 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // The extension host: declared guests are spawned and fed events from their own cursor; the
     // handle stays alive for the daemon's lifetime. Inductive host is Unix-only today.
     #[cfg(unix)]
-    let _host = match skiffd::host::HostHandle::start(
-        Arc::clone(&verbs),
-        DEFAULT_CONFIG,
-        config::user_config_path().as_deref(),
-        config::local_config_path().as_deref(),
-    ) {
+    let _host = match skiffd::host::HostHandle::start(Arc::clone(&verbs)) {
         Ok(host) => {
             println!("host: {} extension(s) declared", host.decl_count());
             Some(host)

@@ -70,7 +70,7 @@ budget?** That is a property of the call site, not of the program on the other e
   the decision. Fire and forget, small bounded queue, an endpoint that fails N times is disabled with one
   line in the log. Their answers are never read.
 
-One registry (`config.kdl`), one event vocabulary (`skiff:before_navigate`, `skiff:page_open`,
+One registry (extension-hook rows in the store, ns 18; managed by the console's `hook` surface), one event vocabulary (`skiff:before_navigate`, `skiff:page_open`,
 `skiff:tag_set`, `skiff:fill_password`), two carriers. A hook is written once and its carrier is a
 configuration choice.
 

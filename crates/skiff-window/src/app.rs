@@ -150,7 +150,8 @@ fn daemon_page(page_id: u64) -> Option<serde_json::Value> {
 }
 
 /// The url a tab should load for a row or link: the reader shell for a document, the feed shell
-/// for a feed source page, else the address itself (ADR-0012, ADR-0013).
+/// for a feed source page, the captured markdown reader for a page that has one, else the address
+/// itself (ADR-0012, ADR-0013).
 fn view_url_for(url: &str, page_id: u64) -> String {
     if page_id != 0
         && daemon_page(page_id)
@@ -164,7 +165,53 @@ fn view_url_for(url: &str, page_id: u64) -> String {
     {
         return crate::feed::view_url(page_id);
     }
+    // A web page captured once opens its markdown the next time: the page dir's index.md is a
+    // local markdown document whose url stays the page's address (so the row is the same).
+    if (url.starts_with("http://") || url.starts_with("https://"))
+        && !crate::reader::is_document_url(url)
+    {
+        if let Some(answer) = daemon_md_info(page_id, url) {
+            return crate::reader::open_page_md(
+                answer.page_id,
+                url,
+                std::path::Path::new(&answer.path),
+                &answer.title,
+            );
+        }
+    }
     crate::reader::capture_url(url)
+}
+
+struct MdInfo {
+    page_id: u64,
+    path: String,
+    title: String,
+}
+
+/// `/page_md_info`: the daemon's answer when the page (or the row at `url`) has captured markdown.
+fn daemon_md_info(page_id: u64, url: &str) -> Option<MdInfo> {
+    let request = json!({ "verb": "/page_md_info", "page_id": page_id, "url": url }).to_string();
+    let answer = crate::ipc::daemon(&request);
+    let value: serde_json::Value = serde_json::from_str(&answer).ok()?;
+    if value.get("md").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let path = value.get("path").and_then(serde_json::Value::as_str)?;
+    if path.is_empty() {
+        return None;
+    }
+    Some(MdInfo {
+        page_id: value
+            .get("page_id")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        path: path.to_string(),
+        title: value
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
 }
 
 /// The feed address behind a `skiff://feed/?page=<id>` view, used to keep the page row's identity
@@ -1431,7 +1478,8 @@ wrap_keyboard_handler! {
                 Action::History(by) => history(browser, by),
                 Action::Reload => reload(browser),
                 Action::Focus => call(browser, FOCUS_FIELD),
-                Action::Export => call(browser, session::EXPORT_MD),
+                Action::Export => export_md_dialog(browser),
+                Action::ToggleMd => toggle_md(browser),
                 Action::OpenSource => call(browser, MD_SOURCE_CALL),
                 Action::FillPassword => call(browser, FILL_PASSWORD_CALL),
                 Action::Find => find(browser),
@@ -1465,8 +1513,10 @@ pub enum Action {
     Reload,
     /// Put the caret in the page's first field (`i`).
     Focus,
-    /// Write the page out as markdown (`m`).
+    /// Save the captured markdown to a chosen directory (`m`).
     Export,
+    /// Toggle between the captured markdown view and the original page (`v`).
+    ToggleMd,
     /// On a rendered markdown page, open the page its frontmatter names (`M`).
     OpenSource,
     /// Ask the extension host for this site's credentials and fill the login form (`b`).
@@ -1588,6 +1638,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'f', false) => Action::Reload,
         (b'i', false) => Action::Focus,
         (b'm', false) => Action::Export,
+        (b'v', false) => Action::ToggleMd,
         (b'M', false) => Action::OpenSource,
         (b'b', false) => Action::FillPassword,
         (b'/', false) => Action::Find,
@@ -1718,6 +1769,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "historyForward" => Action::History(1),
         "reload" => Action::Reload,
         "exportMd" => Action::Export,
+        "toggleMd" => Action::ToggleMd,
         "openSource" => Action::OpenSource,
         "fillPassword" => Action::FillPassword,
         "find" => Action::Find,
@@ -2732,6 +2784,139 @@ fn call(browser: Option<&mut Browser>, code: &str) -> bool {
     true
 }
 
+/// The page row and url a browser is showing (0 / "" for the console or an unknown tab).
+fn browser_page(browser: &Browser) -> (u64, String) {
+    let id = browser.identifier();
+    strip_of(browser)
+        .and_then(|strip| {
+            let tabs = strip.tabs.borrow();
+            tabs.iter()
+                .find(|tab| tab.holds(id))
+                .map(|tab| (tab.pane.page_id.get(), tab.url().to_string()))
+        })
+        .unwrap_or((0, String::new()))
+}
+
+/// Show a one-line message in the page's status bar when the page has one.
+fn flash_page(browser: Option<&mut Browser>, text: &str) {
+    let code = format!(
+        "window.__skiff_message && window.__skiff_message({})",
+        crate::ipc::js_literal(text)
+    );
+    let _ = call(browser, &code);
+}
+
+/// `v`: toggle between the captured markdown reader view and the original page.
+///
+/// On a captured-markdown view the original url is loaded directly (the row's url, so the row stays
+/// the same); on a web page that has captured markdown the reader view is loaded. A page without
+/// captured markdown does nothing beyond swallowing the key.
+fn toggle_md(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    let current = browser
+        .main_frame()
+        .map(|f| crate::ipc::userfree_to_string(&f.url()))
+        .unwrap_or_default();
+    if crate::reader::page_id_of_view(&current).is_some() {
+        if let Some(original) = crate::reader::document_url_of_reader(&current)
+            && !original.is_empty()
+            && let Some(frame) = browser.main_frame()
+        {
+            frame.load_url(Some(&CefString::from(original.as_str())));
+        }
+        return true;
+    }
+    if !(current.starts_with("http://") || current.starts_with("https://")) {
+        return true;
+    }
+    let (page_id, _) = browser_page(browser);
+    if let Some(info) = daemon_md_info(page_id, &current) {
+        let view = crate::reader::open_page_md(
+            info.page_id,
+            &current,
+            std::path::Path::new(&info.path),
+            &info.title,
+        );
+        if let Some(frame) = browser.main_frame() {
+            frame.load_url(Some(&CefString::from(view.as_str())));
+        }
+    }
+    true
+}
+
+// The folder dialog's answer for `m`: copy the page's markdown and images into the chosen
+// directory (`/page_md_save_as`).
+wrap_run_file_dialog_callback! {
+    struct SaveMdDir {
+        page_id: u64,
+    }
+
+    impl RunFileDialogCallback {
+        fn on_file_dialog_dismissed(&self, file_paths: Option<&mut CefStringList>) {
+            let Some(list) = file_paths else { return };
+            if string_list_size(Some(list)) == 0 {
+                return;
+            }
+            let mut value = CefString::from("");
+            if string_list_value(Some(list), 0, Some(&mut value)) == 0 {
+                return;
+            }
+            let dir = value.to_string();
+            if dir.is_empty() {
+                return;
+            }
+            let request = json!({
+                "verb": "/page_md_save_as",
+                "page_id": self.page_id,
+                "dir": dir,
+            })
+            .to_string();
+            let answer = crate::ipc::daemon(&request);
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&answer)
+                && value.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+            {
+                crate::trace(&format!("save-as failed: {answer}"));
+            }
+        }
+    }
+}
+
+/// `m`: choose a directory and copy the page's captured `index.md` + `assets/` there. A page that
+/// has not been captured yet says so instead of writing a half export.
+fn export_md_dialog(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    let (mut page_id, url) = browser_page(browser);
+    let info = if page_id == 0 {
+        if url.is_empty() {
+            None
+        } else {
+            daemon_md_info(0, &url)
+        }
+    } else {
+        daemon_md_info(page_id, &url)
+    };
+    let Some(info) = info else {
+        flash_page(Some(browser), "no markdown captured yet");
+        return true;
+    };
+    page_id = info.page_id;
+    let Some(host) = browser.host() else {
+        return false;
+    };
+    let title = CefString::from("save page markdown (choose a directory)");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let default_path = CefString::from(home.as_str());
+    let mut callback = SaveMdDir::new(page_id);
+    host.run_file_dialog(
+        FileDialogMode::OPEN_FOLDER,
+        Some(&title),
+        Some(&default_path),
+        None,
+        Some(&mut callback),
+    );
+    true
+}
+
 /// The second key of a `y` sequence, if one is waiting and this key is one of its two.
 ///
 /// The wait ends on the next keypress whatever that key is: a sequence is a prefix, not a mode, so a key
@@ -3520,23 +3705,31 @@ wrap_request_handler! {
             let external = url.starts_with("http://")
                 || url.starts_with("https://")
                 || url.starts_with("file://");
+            // Returning to a pinned page's OWN address (the markdown view toggling back with `v`) stays
+            // in this tab: that is not navigating the page away, it is showing its original again.
+            let mut returns_to_own = false;
             if external && !same_document(&current, &url) {
                 if let Some(browser) = browser.as_ref().map(|b| &**b) {
                     if let Some(pid) = pinned_page_for_url(&url) {
-                        // The same tab showing an error page for this pinned URL must be allowed to
-                        // retry it; focusing it would cancel `f` and keep the error page forever.
-                        let same_error_tab = showing_error_page(browser)
-                            && live_page(pid).is_some_and(|(_, _, live)| {
-                                live.identifier() == browser.identifier()
-                            });
-                        if !same_error_tab {
-                            if focus_live_page(pid) {
-                                return 1;
-                            }
-                            if let Some(strip) = strip_of(browser) {
-                                crate::trace(&format!("pinned target: {url} -> page {pid}"));
-                                strip.open_with_opener(&url, true, pid, "");
-                                return 1;
+                        let own = browser_page(browser).0;
+                        if pid == own && own != 0 {
+                            returns_to_own = true;
+                        } else {
+                            // The same tab showing an error page for this pinned URL must be allowed to
+                            // retry it; focusing it would cancel `f` and keep the error page forever.
+                            let same_error_tab = showing_error_page(browser)
+                                && live_page(pid).is_some_and(|(_, _, live)| {
+                                    live.identifier() == browser.identifier()
+                                });
+                            if !same_error_tab {
+                                if focus_live_page(pid) {
+                                    return 1;
+                                }
+                                if let Some(strip) = strip_of(browser) {
+                                    crate::trace(&format!("pinned target: {url} -> page {pid}"));
+                                    strip.open_with_opener(&url, true, pid, "");
+                                    return 1;
+                                }
                             }
                         }
                     }
@@ -3546,6 +3739,7 @@ wrap_request_handler! {
             // link or a script navigating the main frame opens a new tab beside it and leaves the
             // pinned page on its own URL. Reloads and in-page jumps stay in place.
             if external
+                && !returns_to_own
                 && let Some(browser) = browser.as_ref().map(|b| &**b)
                 && cannot_navigate(browser)
                 && !same_document(&current, &url)
@@ -4524,6 +4718,12 @@ pub fn flash(text: &str) {
 /// chrome re-reads the numbers it draws (rail, scrollbar, hints, omnibar, keymap).
 pub fn config_changed(config: Value) {
     set_keybindings(&config);
+    crate::apply_proxy(
+        config
+            .get("browserProxy")
+            .and_then(Value::as_str)
+            .map(str::trim),
+    );
     let payload = config.to_string();
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(

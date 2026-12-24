@@ -71,38 +71,66 @@ pub fn save(
     let mut colour = String::new();
     let mut background = String::new();
     if !no_thumb {
-        let dir = data_dir.join("thumbs");
-        if let Ok(()) = std::fs::create_dir_all(&dir) {
-            let out = dir.join(format!("{page}.webp"));
-            match capture(&url, &out, control) {
-                Ok(got) => {
-                    thumb = out.to_string_lossy().into_owned();
-                    colour = got
-                        .get("colour")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    background = got
-                        .get("background")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    // Only fill a title the reader did not give: the row is theirs once it exists.
-                    if title_now.is_empty() {
-                        if let Some(title) = got.get("title").and_then(Value::as_str) {
-                            let title = title.trim();
-                            if !title.is_empty() {
-                                store
-                                    .set_page_title(page, title)
-                                    .map_err(|e| e.to_string())?;
-                                title_now = title.to_string();
-                            }
-                        }
+        let out = crate::pages::thumb_path(data_dir, page);
+        if let Some(parent) = out.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match capture(&url, &out, control, Some(page)) {
+            Ok(got) => {
+                thumb = out.to_string_lossy().into_owned();
+                colour = got
+                    .get("colour")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                background = got
+                    .get("background")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let got_title = got
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+                // Only fill a title the reader did not give: the row is theirs once it exists.
+                if title_now.is_empty() {
+                    if let Some(title) = got_title.clone() {
+                        store
+                            .set_page_title(page, &title)
+                            .map_err(|e| e.to_string())?;
+                        title_now = title;
                     }
                 }
-                // Filed, picture missing: say so and keep going.
-                Err(why) => eprintln!("skiffd: thumbnail not taken: {why}"),
+                let colors: Vec<String> = got
+                    .get("colors")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let update = crate::pages::MetaUpdate {
+                    title: if title_now.is_empty() {
+                        None
+                    } else {
+                        Some(title_now.clone())
+                    },
+                    url: Some(url.clone()),
+                    collected_at: Some(now_ms()),
+                    background: Some(background.clone()),
+                    colors: Some(colors),
+                };
+                if let Err(why) = crate::pages::merge_meta(data_dir, page, update) {
+                    eprintln!("skiffd: page meta not stored: {why}");
+                }
             }
+            // Filed, picture missing: say so and keep going.
+            Err(why) => eprintln!("skiffd: thumbnail not taken: {why}"),
         }
     }
 
@@ -120,14 +148,25 @@ pub fn save(
 
 /// One off-screen capture: through the running browser process when one is alive (same profile and
 /// session as the windows), otherwise a separate invocation of this binary.
-pub(crate) fn capture(url: &str, out: &Path, control: Option<&Path>) -> Result<Value, String> {
+pub(crate) fn capture(
+    url: &str,
+    out: &Path,
+    control: Option<&Path>,
+    page_id: Option<u64>,
+) -> Result<Value, String> {
     #[cfg(feature = "window")]
     if let Some(control) = control
         && skiff_window::host::alive(control)
     {
         let answer = skiff_window::host::request_with_timeout(
             control,
-            &json!({ "verb": "/osr_capture", "url": url, "out": out.to_string_lossy(), "scripts": false }),
+            &json!({
+                "verb": "/osr_capture",
+                "url": url,
+                "out": out.to_string_lossy(),
+                "scripts": false,
+                "page_id": page_id.unwrap_or(0),
+            }),
             std::time::Duration::from_secs(32),
         )?;
         if answer.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -140,7 +179,7 @@ pub(crate) fn capture(url: &str, out: &Path, control: Option<&Path>) -> Result<V
         return Err(format!("the browser process could not capture the page: {why}"));
     }
     #[cfg(not(feature = "window"))]
-    let _ = control;
+    let _ = (control, page_id);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let output = std::process::Command::new(exe)
         .arg("collect")

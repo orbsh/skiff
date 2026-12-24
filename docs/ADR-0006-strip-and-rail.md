@@ -68,9 +68,11 @@ The strip is drawn as a **vertical rail at the left edge**, not as a row of tabs
 - **hovering a chip shows a card**, not the chip itself: the page's collected thumbnail to the right of the gutter with the full title wrapped below it (a card with the title alone when no thumbnail has been collected yet — hovering reads `/thumb` and never renders; a missing one kicks a background capture and asks again). A four-pixel chip cannot show a page; the card is the off-screen render cached under `<data>/thumbs/<id>.webp` (ADR-0007).
 
 **The console's own surfaces subdivide its chip's interior in zebra stripes.** The console used to carry a rotated column
-of words down one edge (`page`, `tag`, `hook`, `adblock`, `event`, `extractor`, `setting`, `about`);
-that column is gone. The page publishes what it can be — name and band colour, nine of them (`keys` joined
-in 2026-12-16) — and the console's chip divides internally into nine parts, the current one bright, the
+of words down one edge; that column is gone. The page publishes what it can be — name and band colour,
+nine of them, in this order: `page`, `tag`, `event`, `extractor`, `adblock`, `modifier`, `hook`,
+`setting`, `about` (2026-12-24: the action was renamed `modifier` and the hook surface is now the
+extension-declaration manager; the old `keys` surface is gone — keybindings are edited in the `?`
+overlay) — and the console's chip divides internally into nine parts, the current one bright, the
 rest dimmed. The bands alternate two neutral tones light/dark like a zebra crossing instead of giving
 each surface its own hue: at a four-pixel rail the hue differences do not read, the alternation does. The chip stays one object: its outside is the console's own boundary, its inside is what
 the console is made of. Hovering names the surface, lowercase, because those words have always been

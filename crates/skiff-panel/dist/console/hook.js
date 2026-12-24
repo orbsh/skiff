@@ -1,25 +1,38 @@
-// The hooks view — ns 9's rule set, governed through the same three verbs the CLI uses
-// (no second channel: a hook write is a `/hook_set` or `/hook_delete` POST, exactly like
-// `mudra hook set|rm`).
+// The hooks view — external-extension declarations (ns 18, moved out of config.kdl).
+// A hook is an induction guest (`cmd`) or a loopback HTTP endpoint (`url` + `on`)
+// attached to the event log; the console is the management face:
+// `/hook_list` / `/hook_set` / `/hook_delete`.
 //
-// Refresh is the view's own: a hook write moves nothing in the page tree, so every
-// mutation here bumps a local generation counter that re-reads the list. The shared
-// resync is read as well — that is what surfaces a hook edited from the CLI in an
-// already-open panel.
-//
-// Boundary, stated where the buttons are: disable and delete stop FUTURE documents. Code
-// already running in a live page cannot be recalled — the page re-arms from the current
-// set on reload.
+// The rule fields (`domain`, `selector`, `text`) use the same condition shape as a
+// modifier; the daemon evaluates the domain half when delivering events (no URL =
+// fail open), while the content half is meant for the page-side consumer.
 import { el, show, list, txt, createSignal, createEffect, timeAgo } from "./dom.js";
+function ruleSummary(h) {
+    const parts = [];
+    parts.push((h.domain || "*").trim() || "*");
+    if (h.selector)
+        parts.push(`sel ${h.selector}`);
+    if (h.text)
+        parts.push(`txt ${h.text}`);
+    return parts.join(" · ");
+}
 export function mount(scope) {
     const [rows, setRows] = createSignal([]);
     const [err, setErr] = createSignal("");
     const [open, setOpen] = createSignal(false);
     const [seq, setSeq] = createSignal(0);
-    let draft = { name: "", fresh: false, matches: "", code: "" };
-    // One pull per burst, not one per hint: the slot is this view's own, so a hint
-    // arriving 150ms after the last one moves the pull instead of stacking a second
-    // round trip behind it.
+    let draft = {
+        name: "",
+        fresh: false,
+        cmd: "",
+        url: "",
+        on: "",
+        idle_ttl: "60",
+        resident: false,
+        domain: "",
+        selector: "",
+        text: "",
+    };
     let pullAt = 0;
     const pull = () => {
         if (pullAt)
@@ -32,16 +45,11 @@ export function mount(scope) {
             }, (e) => setErr(String(e?.message ?? e)));
         }, 150);
     };
-    // the mount is the entry read, `seq` re-reads after our own writes, and the shared
-    // resync catches writes made outside the panel
     createEffect(() => {
         seq();
         pull();
     });
     scope.onResync(() => pull());
-    // one write path for every mutation: post the verb, then re-read. A failed write
-    // re-reads too — the list shows the truth, the error line shows the reason (error
-    // passthrough, no swallowed messages).
     const post = (path, body) => {
         scope.verb(path, body).then(() => setErr(""), (e) => setErr(String(e?.message ?? e))).finally(() => setSeq((g) => g + 1));
     };
@@ -54,71 +62,95 @@ export function mount(scope) {
         }
     };
     const edit = (h) => {
-        draft = { name: h.name, fresh: false, matches: h.matches, code: h.code };
+        draft = {
+            name: h.name,
+            fresh: false,
+            cmd: h.cmd || "",
+            url: h.url || "",
+            on: h.on || "",
+            idle_ttl: String(h.idle_ttl ?? 60),
+            resident: h.resident === 1,
+            domain: h.domain || "",
+            selector: h.selector || "",
+            text: h.text || "",
+        };
         setOpen(true);
     };
     const newHook = () => {
-        draft = { name: "", fresh: true, matches: "", code: "" };
+        draft = {
+            name: "",
+            fresh: true,
+            cmd: "",
+            url: "",
+            on: "",
+            idle_ttl: "60",
+            resident: false,
+            domain: "",
+            selector: "",
+            text: "",
+        };
         setOpen(true);
     };
     const save = () => {
         const d = { ...draft };
         const name = d.name.trim();
-        if (!name || !d.code.trim()) {
-            setErr("a hook needs a name and code");
+        if (!name) {
+            setErr("a hook needs a name");
             return;
         }
-        // `matches` and `code` are always sent (an emptied field must mean "every page" /
-        // "empty body", not "keep the old one"); `enabled` is left out so a save never
-        // flips the switch
-        post("/hook_set", { name, matches: d.matches, code: d.code });
+        if (!d.cmd.trim() === !d.url.trim()) {
+            setErr("a hook needs exactly one of cmd (stdio guest) or url (http endpoint)");
+            return;
+        }
+        const ttl = Number(d.idle_ttl);
+        if (!Number.isFinite(ttl) || ttl < 0) {
+            setErr("idle_ttl must be a non-negative integer");
+            return;
+        }
+        post("/hook_set", {
+            name,
+            cmd: d.cmd,
+            url: d.url,
+            on: d.on,
+            idle_ttl: Math.floor(ttl),
+            resident: d.resident,
+            domain: d.domain,
+            selector: d.selector,
+            text: d.text,
+        });
         setOpen(false);
     };
-    // the editor is rebuilt every time it opens, so the plain field values below are
-    // read from the draft exactly then — an uncontrolled form by construction
+    const input = (placeholder, value, set, type = "text") => el("input", {
+        class: "hk-in",
+        type,
+        placeholder,
+        value,
+        onInput: (ev) => set(ev.target.value),
+    });
     const editor = () => {
         const d = draft;
         const nameField = d.fresh
-            ? el("input", {
-                class: "hk-in",
-                type: "text",
-                placeholder: "name",
-                value: d.name,
-                onInput: (ev) => {
-                    draft.name = ev.target.value;
-                },
-            })
+            ? input("name", d.name, (v) => { draft.name = v; })
             : el("span", { class: "hk-name", title: "the upsert identity" }, d.name);
-        return el("div", { class: "hk-edit" }, el("div", { class: "hk-f" }, nameField), el("div", { class: "hk-f" }, el("input", {
-            class: "hk-in",
-            type: "text",
-            placeholder: "matches: comma-separated URL substrings — the fallback when the script has no @match block",
-            value: d.matches,
-            onInput: (ev) => {
-                draft.matches = ev.target.value;
+        return el("div", { class: "hk-edit" }, el("div", { class: "hk-f" }, nameField), el("div", { class: "hk-f" }, input("cmd: stdio induction guest path (or leave empty for an http endpoint)", d.cmd, (v) => { draft.cmd = v; })), el("div", { class: "hk-f" }, input("url: loopback http://127.0.0.1:port/path endpoint", d.url, (v) => { draft.url = v; })), el("div", { class: "hk-f" }, input("on: comma-separated event kinds (required for an http endpoint)", d.on, (v) => { draft.on = v; })), el("div", { class: "hk-f" }, input("idle_ttl: seconds before a quiet guest is reaped; 0 = never reap", d.idle_ttl, (v) => { draft.idle_ttl = v; }, "number")), el("div", { class: "hk-f" }, el("label", { class: "hk-chk" }, el("input", {
+            type: "checkbox",
+            checked: d.resident,
+            onChange: (ev) => {
+                draft.resident = ev.target.checked;
             },
-        })), el("div", { class: "hk-f" }, el("textarea", {
-            class: "hk-code-in",
-            spellcheck: "false",
-            placeholder: "code — a Greasemonkey-style script (==UserScript== block wins over `matches`)",
-            onInput: (ev) => {
-                draft.code = ev.target.value;
-            },
-        }, d.code)), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: save }, "save"), el("button", { class: "b", onClick: () => setOpen(false) }, "cancel")));
+        }), " resident (start at boot / never reap)")), el("div", { class: "hk-f" }, input("domain: * or empty = all, suffix example.com, or /regex/", d.domain, (v) => { draft.domain = v; })), el("div", { class: "hk-f" }, input("selector: optional CSS selector (existence only; with text, matches its node text)", d.selector, (v) => { draft.selector = v; })), el("div", { class: "hk-f" }, input("text: optional literal or /regex/ (page text, or the selector's node text)", d.text, (v) => { draft.text = v; })), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: save }, "save"), el("button", { class: "b", onClick: () => setOpen(false) }, "cancel")));
     };
     const hookRow = (h) => {
         const on = h.enabled === 1;
-        const code = h.code || "";
-        const preview = (code.split("\n")[0] || "").trim();
-        // effective, not the column: a userscript's `@match` block is what it listens to
-        const matches = (h.scope || "").trim() === "" ? h.matches : h.scope;
+        const carrier = h.url ? `http ${h.url}` : `stdio ${h.cmd}`;
+        const mode = h.url ? `on ${h.on}` : (h.resident ? "resident" : `idle ${h.idle_ttl}s`);
         return el("div", { class: "ncard hk" }, el("div", { class: "row1" }, el("button", {
             class: on ? "b hk-on" : "b",
-            title: "enabled: injected into matching pages (disable stops future documents only)",
+            title: "enabled: declared to the extension host",
             onClick: () => toggle(h),
-        }, on ? "on" : "off"), el("span", { class: "hk-name" }, h.name), el("span", { class: "hk-match" }, matches), el("span", { class: "meta" }, timeAgo(h.updated_at || 0)), el("span", { class: "spacer" }), el("button", { class: "b", onClick: () => edit(h) }, "edit"), el("button", { class: "act del", title: "Delete", onClick: () => remove(h) }, "🗑")), el("div", { class: "hk-code", title: code }, preview));
+        }, on ? "on" : "off"), el("span", { class: "hk-name" }, h.name), el("span", { class: "hk-match", title: carrier }, carrier), el("span", { class: "meta" }, mode), el("span", { class: "hk-match", title: ruleSummary(h) }, ruleSummary(h)), el("span", { class: "meta" }, timeAgo(h.updated_at || 0)), el("span", { class: "spacer" }), el("button", { class: "b", onClick: () => edit(h) }, "edit"), el("button", { class: "act del", title: "Delete", onClick: () => remove(h) }, "🗑")));
     };
-    const root = el("div", { class: "hks col" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `${rows().length} hooks`)), el("button", { class: "b", onClick: newHook }, "＋ new hook")), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (h) => [h.id, h.enabled, h.updated_at, h.matches, h.code].join("\u0002"), (h) => hookRow(h)))));
+    const root = el("div", { class: "hks col" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `${rows().length} hooks`)), el("button", { class: "b", onClick: newHook }, "＋ new hook")), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (h) => [h.id, h.enabled, h.updated_at, h.cmd, h.url, h.on, h.resident, h.idle_ttl].join("\u0002"), (h) => hookRow(h)))));
     return {
         el: root,
         full: true,

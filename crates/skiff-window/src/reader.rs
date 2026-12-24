@@ -166,6 +166,13 @@ struct Doc {
     url: String,
     kind: Kind,
     source: Source,
+    /// The page row this markdown view belongs to (0 for an ordinary document). A page's captured
+    /// markdown (`<data>/pages/<id>/index.md`) opens through the same shell with the page url as
+    /// `url`, so `/page_open` keeps naming the page row; this field says the view is that markdown.
+    page_id: u64,
+    /// A title for the reader shell (captured pages carry one in `index.yaml`); empty = derive
+    /// from the url's last segment.
+    title: String,
 }
 
 struct Registry {
@@ -231,6 +238,8 @@ pub fn open_url(url: &str) -> String {
         url: url.to_string(),
         kind,
         source,
+        page_id: 0,
+        title: String::new(),
     });
     reg.docs.insert(id, Arc::clone(&doc));
     drop(reg);
@@ -238,6 +247,49 @@ pub fn open_url(url: &str) -> String {
         start_fetch(&doc);
     }
     format!("{PREFIX}?doc={id}")
+}
+
+/// The reader view for a page's captured markdown (`<data>/pages/<id>/index.md`): a local markdown
+/// document whose `url` stays the page's original address, so the row identity (`/page_open`) and
+/// `document_url_of_reader` name the page, not the file.
+pub fn open_page_md(page_id: u64, page_url: &str, path: &std::path::Path, title: &str) -> String {
+    let mut reg = match registry().lock() {
+        Ok(reg) => reg,
+        Err(_) => return format!("{PREFIX}?doc=0"),
+    };
+    if let Some(id) = reg
+        .docs
+        .values()
+        .find(|doc| doc.page_id == page_id && doc.url == page_url)
+        .map(|doc| doc.id)
+    {
+        return format!("{PREFIX}?doc={id}");
+    }
+    reg.next += 1;
+    let id = reg.next;
+    let doc = Arc::new(Doc {
+        id,
+        url: page_url.to_string(),
+        kind: Kind::Md,
+        source: Source::Local(path.to_path_buf()),
+        page_id,
+        title: title.to_string(),
+    });
+    reg.docs.insert(id, Arc::clone(&doc));
+    drop(reg);
+    format!("{PREFIX}?doc={id}")
+}
+
+/// The page id behind a captured-markdown reader view, if this is one.
+pub fn page_id_of_view(url: &str) -> Option<u64> {
+    let rest = url.strip_prefix(PREFIX)?;
+    let query = rest.split(['?', '#']).nth(1).unwrap_or("");
+    let id = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("doc="))?
+        .parse::<u64>()
+        .ok()?;
+    doc(id).map(|doc| doc.page_id).filter(|pid| *pid != 0)
 }
 
 /// Translate a url for background capture: a document renders through its reader shell, so the
@@ -499,6 +551,11 @@ fn meta_resource(doc: &Doc) -> ResourceHandler {
         Source::RemoteStreaming => ("ready", doc.kind.mime().to_string(), String::new()),
         Source::Unsupported(url) => ("failed", String::new(), format!("unsupported document source {url}")),
     };
+    let title = if doc.title.is_empty() {
+        title_of(&doc.url)
+    } else {
+        doc.title.clone()
+    };
     let body = serde_json::json!({
         "id": doc.id,
         "url": doc.url,
@@ -506,7 +563,9 @@ fn meta_resource(doc: &Doc) -> ResourceHandler {
         "state": state,
         "mime": mime,
         "error": error,
-        "title": title_of(&doc.url),
+        "title": title,
+        "local": matches!(doc.source, Source::Local(_)),
+        "page_md": doc.page_id != 0,
     })
     .to_string();
     resource(

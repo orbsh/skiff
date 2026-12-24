@@ -71,13 +71,10 @@ impl Daemon {
         let guest = write_guest(dir.path());
         let port = free_port();
         std::fs::write(
-            config_dir.join("local.kdl"),
-            format!(
-                "server {{\n    port {port}\n}}\nextensions {{\n    probe {{\n        cmd \"{}\"\n        resident true\n    }}\n}}\n",
-                guest.display()
-            ),
+            config_dir.join("config.kdl"),
+            format!("server {{\n    port {port}\n}}\n"),
         )
-        .expect("write local.kdl");
+        .expect("write config.kdl");
         let socket = dir.path().join("skiffd.sock");
         let child = Command::new(env!("CARGO_BIN_EXE_skiffd"))
             .arg("run")
@@ -95,6 +92,14 @@ impl Daemon {
             if skiff_ipc::Stream::connect(&daemon.socket).is_ok()
                 && std::net::TcpStream::connect(("127.0.0.1", daemon.port)).is_ok()
             {
+                let answer = daemon.call(json!({
+                    "verb": "/hook_set",
+                    "name": "probe",
+                    "cmd": guest.display().to_string(),
+                    "resident": true,
+                    "idle_ttl": 0
+                }));
+                assert_eq!(answer["ok"], json!(true), "hook_set failed: {answer}");
                 return daemon;
             }
             std::thread::sleep(Duration::from_millis(25));

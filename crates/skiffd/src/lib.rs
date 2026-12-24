@@ -14,6 +14,7 @@
 
 pub mod client;
 pub mod config;
+pub mod config_kdl;
 pub mod delta;
 pub mod exec;
 pub mod export;
@@ -23,6 +24,8 @@ pub mod gate;
 pub mod host;
 pub mod http;
 pub mod extract;
+pub mod pages;
+pub mod rules;
 pub mod save;
 pub mod os;
 pub mod rss;

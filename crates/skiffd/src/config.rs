@@ -196,7 +196,7 @@ pub fn group_keys(group: &str) -> Option<&'static [(&'static str, &'static str)]
 
 /// Settings the extension must never see: they change a launch, not a bar.
 /// `config_response` strips them, so `:set` cannot misread them as bar keys.
-pub const LAUNCH_ONLY_KEYS: &[&str] = &["browserProxy"];
+pub const LAUNCH_ONLY_KEYS: &[&str] = &[];
 
 /// Flat keys that must land as JSON integers (the typed-read targets).
 const INT_KEYS: &[&str] = &[
@@ -828,6 +828,18 @@ pub struct KeyInfo {
     pub key: &'static str,
 }
 
+/// Flat key for one KDL group child (`status`, `height` -> `statusHeight`); `None` for an unknown
+/// group or child. Used by the store-config KDL importer so the file spelling and the flat key
+/// cannot drift apart.
+pub fn flat_key_of(group: &str, child: &str) -> Option<&'static str> {
+    let (_, table) = GROUP_TABLES.iter().find(|(g, _)| *g == group)?;
+    table
+        .iter()
+        .find(|(c, _)| *c == child)
+        .map(|(_, k)| *k)
+        .filter(|k| !LAUNCH_ONLY_KEYS.contains(k))
+}
+
 /// Every extension-facing key with its place in the file, in file order — the
 /// console's sections are the file's sections, not an invention of the page.
 pub fn key_infos() -> Vec<KeyInfo> {
@@ -1055,53 +1067,6 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 };
                 out.insert(key.to_string(), to_json(value, INT_KEYS.contains(&key)));
             }
-        } else if gname == "extensions" {
-            // ADR-extension-protocol §1: name -> what to run. Routing metadata
-            // only — which processes to run; what they listen to lives in the
-            // script's schema (hello-carried).
-            //
-            // Two spellings: a bare string is the executable path (defaults
-            // apply), a block adds the residency options
-            // (`{ cmd "…"; idle_ttl 60; resident true }`).
-            let ex = out
-                .entry("extensions")
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            // Created two lines up, so the object arm is the only reachable
-            // one; `continue` states that without an unwrap.
-            let Some(ex) = ex.as_object_mut() else {
-                continue;
-            };
-            for child in children(group) {
-                let value = if let Some(arg) = first_arg(child) {
-                    to_json(arg, false)
-                } else {
-                    let mut options = serde_json::Map::new();
-                    for opt in children(child) {
-                        let key = opt.name().value().to_string();
-                        if key == "on" {
-                            // `on "skiff:page_open" "skiff:tag_set"` — one line reads as the
-                            // subscription list, like `pages { exclude "…" "…" }`.
-                            let mut list = Vec::new();
-                            for entry in opt.entries() {
-                                if entry.name().is_none() {
-                                    list.push(to_json(entry.value(), false));
-                                }
-                            }
-                            if list.is_empty()
-                                && let Some(arg) = first_arg(opt)
-                            {
-                                list.push(to_json(arg, false));
-                            }
-                            options.insert(key, Value::Array(list));
-                            continue;
-                        }
-                        let Some(arg) = first_arg(opt) else { continue };
-                        options.insert(key.clone(), to_json(arg, INT_KEYS.contains(&key.as_str())));
-                    }
-                    Value::Object(options)
-                };
-                ex.insert(child.name().value().to_string(), value);
-            }
         } else if gname == "pages" {
             // Which targets are not reading material. The Chromium surfaces
             // (chrome://, chrome-extension:// …) are hidden unconditionally in
@@ -1138,13 +1103,26 @@ pub fn parse(text: &str) -> Result<Value, String> {
             if !server.is_empty() {
                 out.insert("server".to_string(), Value::Object(server));
             }
+        } else if gname == "paths" {
+            // Bootstrap only: where the data directory lives. `data` empty means the platform's
+            // standard location; `config.kdl` may name another path.
+            let mut paths = serde_json::Map::new();
+            for child in children(group) {
+                if child.name().value() == "data"
+                    && let Some(arg) = first_arg(child)
+                {
+                    paths.insert("data".to_string(), to_json(arg, false));
+                }
+            }
+            if !paths.is_empty() {
+                out.insert("paths".to_string(), Value::Object(paths));
+            }
         } else if gname == "keys" {
             // per-key entries: child name = key, first arg = command name
             let kb = out
                 .entry("keybindings")
                 .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            // Same shape as the `extensions` group above: the entry was just
-            // created as an object, so the arm is the only reachable one.
+            // The entry was just created as an object, so the arm is the only reachable one.
             let Some(kb) = kb.as_object_mut() else {
                 continue;
             };
@@ -1245,7 +1223,7 @@ fn apply_layer(base: &mut serde_json::Map<String, Value>, parsed: Value) {
         return;
     };
     let mut mergeable: Vec<(&str, serde_json::Map<String, Value>)> = Vec::new();
-    for key in ["keybindings", "extensions", "extract", "commands"] {
+    for key in ["keybindings", "extract", "commands"] {
         if let Some(Value::Object(group)) = parsed.remove(key)
             && !group.is_empty()
         {
@@ -1267,26 +1245,12 @@ fn apply_layer(base: &mut serde_json::Map<String, Value>, parsed: Value) {
     }
 }
 
-/// Load and merge the layers (Python `load`, plus the machine layer). The
-/// default layer is required; the user and machine layers are optional.
-/// Parse errors propagate with the file location (callers surface them as a
-/// failed /config, not a dead daemon).
-///
-/// The machine layer is folded in here rather than only for launch settings:
-/// `local.kdl` is where a keymap for THIS machine belongs (the shipped file may
-/// not carry key overrides — see the repo test), and `/config` is the only way
-/// the extension ever learns it.
-pub fn load(
-    default_path: &std::path::Path,
-    user_path: &std::path::Path,
-    local_path: &std::path::Path,
-) -> Result<Value, String> {
+/// Load and merge the two layers: the shipped default (required) and the user's `config.kdl`
+/// (optional). Parse errors propagate with the file location (callers surface them as a failed
+/// `/config`, not a dead daemon).
+pub fn load(default_path: &std::path::Path, user_path: &std::path::Path) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
-    for (path, required) in [
-        (default_path, true),
-        (user_path, false),
-        (local_path, false),
-    ] {
+    for (path, required) in [(default_path, true), (user_path, false)] {
         match std::fs::read_to_string(path) {
             Ok(text) => apply_layer(&mut out, parse(&text)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1300,19 +1264,32 @@ pub fn load(
     Ok(Value::Object(out))
 }
 
-/// The same three layers, with the shipped default given as text: skiff compiles its defaults in
-/// (`include_str!`), so a moved binary still has a config, and only the two on-disk layers are read.
-/// A missing user/local file is normal; a malformed one is an error, not a silently ignored file.
+/// The same two layers, with the shipped default given as text: skiff compiles `default.kdl` in
+/// (`include_str!`), so a moved binary still has defaults. `config.kdl` is the bootstrap override
+/// file: only `paths` and `server` belong there, because everything the browser edits lives in the
+/// store. A missing file is normal; any other top-level group is a refusal, not a silent override.
 pub fn load_embedded(
     default_text: &str,
     user_path: Option<&std::path::Path>,
-    local_path: Option<&std::path::Path>,
 ) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     apply_layer(&mut out, parse(default_text)?);
-    for path in [user_path, local_path].into_iter().flatten() {
+    if let Some(path) = user_path {
         match std::fs::read_to_string(path) {
-            Ok(text) => apply_layer(&mut out, parse(&text)?),
+            Ok(text) => {
+                let parsed = parse(&text)?;
+                if let Some(map) = parsed.as_object() {
+                    for key in map.keys() {
+                        if !matches!(key.as_str(), "paths" | "server") {
+                            return Err(format!(
+                                "{}: `{key}` belongs in the store (edit it in the console); config.kdl carries only `paths` and `server`",
+                                path.display()
+                            ));
+                        }
+                    }
+                }
+                apply_layer(&mut out, parsed);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
@@ -1349,42 +1326,6 @@ pub fn adblock_filters() -> Vec<String> {
         .collect()
 }
 
-/// The machine layer, `~/.config/skiff/local.kdl`, folded in after the user
-/// layer. It exists for settings that belong to THIS machine and must not be
-/// committed: the deployed tree is a git worktree, so anything written into
-/// `config.kdl` there shows up as a repository edit. Git-ignored by name.
-pub fn local_config_path() -> Option<std::path::PathBuf> {
-    crate::os::platform()
-        .config_dir()
-        .map(|d| d.join("local.kdl"))
-}
-
-/// Resolve a launch-only setting from the three layers, last one wins.
-/// A file that fails to parse is not fatal here: the caller is about to spawn
-/// a browser, and a broken config must not stop a window from opening (the
-/// `/config` endpoint reports the same error properly to the extension).
-pub fn launch_setting(default: &std::path::Path, key: &str) -> Option<String> {
-    let user = user_config_path().unwrap_or_default();
-    let local = local_config_path().unwrap_or_default();
-    let mut out = None;
-    for path in [default, user.as_path(), local.as_path()] {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if let Ok(cfg) = parse(&text)
-            && let Some(Value::String(v)) = cfg.get(key)
-        {
-            out = Some(v.clone());
-        }
-    }
-    out.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-}
-
-/// The `browser { proxy … }` a window is launched with, if any.
-pub fn browser_proxy(default: &std::path::Path) -> Option<String> {
-    launch_setting(default, "browserProxy").filter(|v| !matches!(v.as_str(), "none" | "off"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1393,13 +1334,6 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, text).unwrap();
         p
-    }
-
-    /// The machine layer, for tests that do not have one: `load` folds in a
-    /// real `local.kdl` when given one, and a test that reads the machine it
-    /// runs on is not a test.
-    fn no_local() -> std::path::PathBuf {
-        std::path::PathBuf::from("/nonexistent-local.kdl")
     }
 
     #[test]
@@ -1476,13 +1410,12 @@ mod tests {
     }
 
     #[test]
-    fn machine_layer_overrides_the_user_layer() {
+    fn user_layer_overrides_the_default_layer() {
         let dir = tempfile::tempdir().unwrap();
         let default = write(dir.path(), "default.kdl", "status {\n    height 16\n}\n");
-        let user = write(dir.path(), "user.kdl", "keys {\n    f \"hint\"\n}\n");
-        let local = write(dir.path(), "local.kdl", "keys {\n    f \"pageDown\"\n}\n");
-        let cfg = load(&default, &user, &local).unwrap();
-        assert_eq!(cfg["keybindings"]["f"], json!("pageDown"));
+        let user = write(dir.path(), "config.kdl", "status {\n    height 20\n}\n");
+        let cfg = load(&default, &user).unwrap();
+        assert_eq!(cfg["statusHeight"], json!(20));
     }
 
     #[test]
@@ -1505,23 +1438,21 @@ scroll { stepLines 3 }
             r##"status { bg "#ff0000" }
 "##,
         );
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["statusFont"], json!("12px monospace")); // repo layer survives
         assert_eq!(cfg["statusBg"], json!("#ff0000")); // user layer wins
         assert_eq!(cfg["scrollStepLines"], json!(3)); // untouched by the user layer
     }
 
     #[test]
-    fn browser_search_reaches_the_extension_but_the_proxy_does_not() {
-        // The two halves of the `browser` group have opposite audiences: the
-        // proxy is a launch setting (stripped from /config), the search template
-        // is read by the address line at Enter time and must survive the strip.
+    fn browser_search_and_proxy_are_both_settings_now() {
+        // Search is read by the address line at Enter time; the proxy moved out of the file into
+        // the store (no default value there), so both parse as ordinary keys.
         let dir = tempfile::tempdir().unwrap();
         let default = write(
             dir.path(),
             "default.kdl",
             r#"browser {
-    proxy "127.0.0.1:7890"
     search "https://example.test/s?q={q}"
 }
 "#,
@@ -1531,11 +1462,11 @@ scroll { stepLines 3 }
             "user.kdl",
             "browser { search \"https://u.test/?q={q}\" }\n",
         );
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["browserSearch"], json!("https://u.test/?q={q}"));
-        assert_eq!(cfg["browserProxy"], json!("127.0.0.1:7890")); // still parsed, stripped later
-        assert!(LAUNCH_ONLY_KEYS.contains(&"browserProxy"));
-        assert!(!LAUNCH_ONLY_KEYS.contains(&"browserSearch"));
+        assert!(cfg.get("browserProxy").is_none(), "proxy has no default");
+        assert!(known_keys().contains(&"browserProxy"));
+        assert!(known_keys().contains(&"browserSearch"));
     }
 
     #[test]
@@ -1550,7 +1481,7 @@ scroll { stepLines 3 }
             "scroll {\n    overlapPercent 20\n    markColor \"#fbf1c7\"\n}\n",
         );
         let user = write(dir.path(), "user.kdl", "scroll { markColor \"#83a598\" }\n");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["pageBreakColor"], json!("#83a598"));
         assert_eq!(
             cfg["pageOverlapPercent"],
@@ -1575,7 +1506,7 @@ scroll { stepLines 3 }
 "#,
         );
         let user = write(dir.path(), "user.kdl", "keys { j \"scrollPageDown\" }\n");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         let kb = cfg["keybindings"].as_object().unwrap();
         assert_eq!(
             kb.len(),
@@ -1599,7 +1530,7 @@ status { height 16 not-a-known-child "x" }
 "#,
         );
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         // placeholder group parsed but not consumed
         assert!(cfg.get("port").is_none());
         assert!(cfg.get("whatever").is_none());
@@ -1622,7 +1553,7 @@ scroll { stepLines 4 }
 "#,
         );
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         for key in ["statusHeight", "hintFontSize", "scrollStepLines"] {
             let v = &cfg[key];
             assert!(v.is_i64(), "{key} must be a JSON integer, got {v}");
@@ -1637,7 +1568,7 @@ scroll { stepLines 4 }
         let dir = tempfile::tempdir().unwrap();
         let default = write(dir.path(), "default.kdl", "status { blur 12 }\n");
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["statusBlur"], json!(12));
         assert!(cfg["statusBlur"].is_i64(), "a px count reads as an integer");
     }
@@ -1653,7 +1584,7 @@ scroll { stepLines 4 }
             "status { bg \"oklch(0 0 0 / 0.15)\" }\n",
         );
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["statusBg"], json!("oklch(0 0 0 / 0.15)"));
     }
 
@@ -1662,11 +1593,11 @@ scroll { stepLines 4 }
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope.kdl");
         let user = write(dir.path(), "user.kdl", "");
-        let err = load(&missing, &user, &no_local()).unwrap_err();
+        let err = load(&missing, &user).unwrap_err();
         assert!(err.contains("default config missing"), "{err}");
         // user layer absent -> repo layer alone is fine
         let default = write(dir.path(), "default.kdl", "hint { chars \"asdf\" }\n");
-        let cfg = load(&default, &missing, &no_local()).unwrap();
+        let cfg = load(&default, &missing).unwrap();
         assert_eq!(cfg["hintChars"], json!("asdf"));
     }
 
@@ -1677,7 +1608,7 @@ scroll { stepLines 4 }
         let dir = tempfile::tempdir().unwrap();
         let default = write(dir.path(), "default.kdl", "keys {\n    gg scrollToTop\n}\n");
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["keybindings"]["gg"], json!("scrollToTop"));
     }
 
@@ -1695,7 +1626,7 @@ scroll { stepLines 4 }
             "title {\n    thumbnails true\n}\n",
         );
         let user = write(dir.path(), "user.kdl", "");
-        let cfg = load(&default, &user, &no_local()).unwrap();
+        let cfg = load(&default, &user).unwrap();
         assert_eq!(cfg["thumbnails"], json!(true));
     }
 
@@ -1731,11 +1662,10 @@ scroll { stepLines 4 }
     fn repo_config_kdl_parses_to_expected_shape() {
         // the shipped default file is part of the contract: load it
         // through the same code path (CARGO_MANIFEST_DIR/../config.kdl)
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.kdl");
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../default.kdl");
         let cfg = load(
             &repo,
             std::path::Path::new("/nonexistent-user-config.kdl"),
-            std::path::Path::new("/nonexistent-local.kdl"),
         )
         .unwrap();
         assert_eq!(cfg["statusHeight"], json!(16));
@@ -1777,32 +1707,7 @@ scroll { stepLines 4 }
             "shipped config must not override keys"
         );
         assert!(cfg.get("port").is_none(), "server group must not leak");
-        // the loopback HTTP port is parsed (config.kdl ships 8899; the daemon decides whether to bind).
+        // the loopback HTTP port is parsed (default.kdl ships 8899; the daemon decides whether to bind).
         assert_eq!(cfg["server"]["port"], json!(8899));
-        // the shipped default declares no guests: a default layer has no directory of
-        // its own, so a relative cmd would resolve against the daemon's cwd; machine
-        // guests belong in local.kdl with an absolute or `~/…` cmd.
-        assert!(
-            cfg["extensions"]
-                .as_object()
-                .is_none_or(|m| m.is_empty()),
-            "shipped config must not declare guests"
-        );
-    }
-
-    #[test]
-    fn extensions_http_carrier_parses_url_and_on_list() {
-        let parsed = parse(
-            "extensions {\n    hooky {\n        url \"http://127.0.0.1:7788/hook\"\n        on \"skiff:page_open\" \"skiff:tag_set\"\n    }\n}\n",
-        )
-        .expect("parse");
-        assert_eq!(
-            parsed["extensions"]["hooky"]["url"],
-            json!("http://127.0.0.1:7788/hook")
-        );
-        assert_eq!(
-            parsed["extensions"]["hooky"]["on"],
-            json!(["skiff:page_open", "skiff:tag_set"])
-        );
     }
 }

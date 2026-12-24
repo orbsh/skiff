@@ -33,6 +33,11 @@ struct Job {
     size: (i32, i32),
     /// Keep the page's chrome (hints, rail, scrollbar) — a preview of what a tab would draw.
     scripts: bool,
+    /// The page row this capture belongs to (0 for a standalone `collect`); the hidden page sends
+    /// its markdown back tagged with it so the daemon stores it under pages/<id>/.
+    page_id: u64,
+    /// The markdown extraction was asked for once (the load-end timer only fires once per load).
+    md_sent: bool,
     browser: Option<Browser>,
     title: String,
     /// The last composited frame, RGBA, `size.0 * size.1 * 4` bytes.
@@ -80,6 +85,8 @@ pub fn run(
                 out: out.to_path_buf(),
                 size,
                 scripts,
+                page_id: 0,
+                md_sent: false,
                 browser: None,
                 title: String::new(),
                 frame: Vec::new(),
@@ -127,15 +134,20 @@ pub fn start() -> bool {
 /// asking the browser process to run a hidden windowless browser is the only way a saved link or a
 /// hover thumbnail sees the cookies the reader already signed in with. Several captures may run at
 /// once, each with its own hidden browser and job id.
-pub fn embedded(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
+pub fn embedded(url: &str, out: &std::path::Path, scripts: bool, page_id: u64) -> Result<String, String> {
     let url = crate::reader::capture_url(url);
-    embedded_with_url(&url, out, scripts)
+    embedded_with_url(&url, out, scripts, page_id)
 }
 
-fn embedded_with_url(url: &str, out: &std::path::Path, scripts: bool) -> Result<String, String> {
+fn embedded_with_url(
+    url: &str,
+    out: &std::path::Path,
+    scripts: bool,
+    page_id: u64,
+) -> Result<String, String> {
     EMBEDDED.store(true, Ordering::Relaxed);
     let (reply, answer) = std::sync::mpsc::channel();
-    let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, reply);
+    let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, page_id, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     answer
         .recv_timeout(std::time::Duration::from_millis(WATCHDOG_MS as u64 + SETTLE_MS as u64 + 5_000))
@@ -147,6 +159,7 @@ wrap_task! {
         url: String,
         out: std::path::PathBuf,
         scripts: bool,
+        page_id: u64,
         reply: Sender<Result<String, String>>,
     }
 
@@ -161,6 +174,8 @@ wrap_task! {
                         out: self.out.clone(),
                         size: (1280, 900),
                         scripts: self.scripts,
+                        page_id: self.page_id,
+                        md_sent: false,
                         browser: None,
                         title: String::new(),
                         frame: Vec::new(),
@@ -314,14 +329,17 @@ fn encode_capture(
     let pal = palette(frame, size.0 as usize, size.1 as usize);
     let colour = pal.colours.first().map(|(hex, _)| hex.clone()).unwrap_or_default();
     write_webp(out, size.0, size.1, frame)?;
-    let hist = out.with_extension("json");
-    write_palette(&hist, &pal)?;
+    let colors: Vec<String> = pal
+        .colours
+        .iter()
+        .map(|(hex, _)| hex.clone())
+        .collect();
     Ok(serde_json::json!({
         "ok": true,
         "title": title,
         "colour": colour,
         "background": pal.background,
-        "histogram": hist.to_string_lossy(),
+        "colors": colors,
         "thumb": out.to_string_lossy(),
         "width": size.0,
         "height": size.1,
@@ -493,25 +511,6 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
         background: hex_of(bg_rgb),
         colours: all,
     }
-}
-
-/// The palette sits beside the thumbnail as `<page id>.json`: a handful of entries (~1 KB), not a
-/// database row — it is a derived artifact of the capture and is rewritten with it.
-fn write_palette(path: &std::path::Path, pal: &Palette) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let colours: Vec<serde_json::Value> = pal
-        .colours
-        .iter()
-        .map(|(hex, share)| serde_json::json!({ "hex": hex, "share": share }))
-        .collect();
-    let body = serde_json::json!({
-        "background": pal.background,
-        "colors": colours,
-    });
-    std::fs::write(path, body.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
 }
 
 /// A thumbnail's job is bytes per look: lossy WebP at 80, which is a fifth of what the same frame
@@ -702,6 +701,62 @@ const TITLE_JS: &str = r#"
 })()
 "#;
 
+// Ask the load-end page for its markdown once: rules from the daemon in this process, markdown.js
+// compiled in, then the page's own `__skiff_capture_now()` sends the payload to the daemon
+// (`/page_md_capture`), which stores it under pages/<id>/index.md.
+wrap_task! {
+    struct ExtractMd {
+        job: u64,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let browser = JOBS.with(|jobs| {
+                let mut jobs = jobs.borrow_mut();
+                let job = jobs.get_mut(&self.job)?;
+                if job.md_sent {
+                    return None;
+                }
+                job.md_sent = true;
+                job.browser.clone()
+            });
+            let Some(browser) = browser else { return };
+            let Some(frame) = browser.main_frame() else {
+                return;
+            };
+            let url = crate::ipc::userfree_to_string(&frame.url());
+            let rules = crate::ipc::daemon(&format!(
+                "{{\"verb\":\"/extract_for\",\"url\":{}}}",
+                json_str(&url)
+            ));
+            let rules_value = serde_json::from_str::<serde_json::Value>(&rules)
+                .ok()
+                .and_then(|v| v.get("rules").cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let page_id = JOBS.with(|jobs| {
+                jobs.borrow().get(&self.job).map(|job| job.page_id).unwrap_or(0)
+            });
+            let setup = format!(
+                "window.__skiff_capture = {{job: {}, page_id: {page_id}}}",
+                self.job
+            );
+            for script in [
+                crate::ipc::MARKDOWN.to_string(),
+                setup,
+                format!("window.__skiff_rules && window.__skiff_rules({rules_value})"),
+                "window.__skiff_capture_now && window.__skiff_capture_now()".to_string(),
+            ] {
+                frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+            }
+        }
+    }
+}
+
+/// A JSON string literal, quotes and backslashes escaped.
+fn json_str(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
 wrap_load_handler! {
     struct Loading {
         job: u64,
@@ -724,6 +779,20 @@ wrap_load_handler! {
             // meaningful candidate and write it back as the title so `on_title_change` reports it.
             let code = CefString::from(TITLE_JS);
             frame.execute_java_script(Some(&code), None, 0);
+            // The same hidden render also carries the markdown extraction: text needs no pixels
+            // (ADR-0007), and the DOM is already loaded here. Give the title script a head start
+            // and let the payload travel to the daemon on the ordinary page channel.
+            let url = crate::ipc::userfree_to_string(&frame.url());
+            let wants_md = (url.starts_with("http://") || url.starts_with("https://"))
+                && JOBS.with(|jobs| {
+                    jobs.borrow()
+                        .get(&self.job)
+                        .is_some_and(|job| job.page_id != 0 && !job.md_sent)
+                });
+            if wants_md {
+                let mut extract = ExtractMd::new(self.job);
+                post_delayed_task(ThreadId::UI, Some(&mut extract), 150);
+            }
             // The frame at load-end is usually the finished page, but fonts, webfont reflows and
             // lazy images land just after it — and a thumbnail of the wrong layout is worse than a
             // thumbnail 600ms late. A reader view (`skiff://reader/`) loads pdf.js and renders its

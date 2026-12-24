@@ -482,7 +482,8 @@ fn physical_key_layout_is_locked() {
     assert_eq!(<SiteWidthKey as okm_core::KeyEncode>::KEY_LEN, 4);
     assert_eq!(<StateKey as okm_core::KeyEncode>::KEY_LEN, 1);
     assert_eq!(<EventKey as okm_core::KeyEncode>::KEY_LEN, 8);
-    assert_eq!(<HookKey as okm_core::KeyEncode>::KEY_LEN, 8);
+    assert_eq!(<ModifierKey as okm_core::KeyEncode>::KEY_LEN, 8);
+    assert_eq!(<ExtensionKey as okm_core::KeyEncode>::KEY_LEN, 8);
     assert_eq!(&PageKey { id: 258 }.encode(), &[0, 0, 0, 0, 0, 0, 1, 2]);
 
     // document ns prefixes: [ns_hi | generation parity][ns_lo] (okm ADR-0075 §2).
@@ -503,7 +504,8 @@ fn physical_key_layout_is_locked() {
     assert_eq!(<SiteWidth as Document>::NS_PREFIX, vec![generation_hi, 5]);
     assert_eq!(<State as Document>::NS_PREFIX, vec![generation_hi, 6]);
     assert_eq!(<Event as Document>::NS_PREFIX, vec![generation_hi, 8]);
-    assert_eq!(<Hook as Document>::NS_PREFIX, vec![generation_hi, 9]);
+    assert_eq!(<Modifier as Document>::NS_PREFIX, vec![generation_hi, 9]);
+    assert_eq!(<Extension as Document>::NS_PREFIX, vec![generation_hi, 18]);
 
     // page_tag is a relation table of its own: the pair is the key, page first
     assert_eq!(<PageTag as Document>::NS_PREFIX, vec![generation_hi, 3]);
@@ -614,47 +616,47 @@ fn event_log_is_append_only_and_replays_from_cursor() {
 // ================= Hook (ns 9): the page-side rule path =================
 
 #[test]
-fn hook_upsert_is_idempotent_on_name_and_keeps_the_id() {
+fn modifier_upsert_is_idempotent_on_name_and_keeps_the_id() {
     // Contract (SCHEMA ns 9): `name` is the upsert identity, reached
     // through the by_name func index — the same name updates in place
     // (same id), and an edit never burns a counter tick.
     let (_d, mut s) = open_tmp();
     let (id1, created1) = s
-        .hook_upsert("adfree", "infoq.com", "/* v1 */", 1, 1000)
+        .modifier_upsert("adfree", "infoq.com", "/* v1 */", 1, 1000)
         .unwrap();
     assert!(created1);
     let (id2, created2) = s
-        .hook_upsert("adfree", "infoq.com, qbit", "/* v2 */", 1, 2000)
+        .modifier_upsert("adfree", "infoq.com, qbit", "/* v2 */", 1, 2000)
         .unwrap();
     assert!(!created2);
     assert_eq!(id1, id2);
 
     let (k, h) = s
-        .hook_by_name("adfree")
+        .modifier_by_name("adfree")
         .unwrap()
         .expect("indexed lookup finds it");
     assert_eq!(k.id, id1);
     assert_eq!(h.code, "/* v2 */");
     assert_eq!(h.matches, "infoq.com, qbit");
     assert_eq!(h.updated_at, 2000);
-    assert_eq!(s.hooks_all().unwrap().len(), 1);
+    assert_eq!(s.modifiers_all().unwrap().len(), 1);
 
     // a different name is a different row, and the counter ticks once per
     // CREATE only
-    let (id3, created3) = s.hook_upsert("restyler", "", "1;", 0, 3000).unwrap();
+    let (id3, created3) = s.modifier_upsert("restyler", "", "1;", 0, 3000).unwrap();
     assert!(created3);
     assert_ne!(id3, id1);
-    assert_eq!(s.hooks_all().unwrap().len(), 2);
+    assert_eq!(s.modifiers_all().unwrap().len(), 2);
 }
 
 #[test]
-fn hooks_enabled_filters_by_flag_and_reads_in_id_order() {
+fn modifiers_enabled_filters_by_flag_and_reads_in_id_order() {
     let (_d, mut s) = open_tmp();
-    s.hook_upsert("b-off", "", "1;", 0, 1).unwrap();
-    s.hook_upsert("a-on", "x.test", "2;", 1, 2).unwrap();
-    s.hook_upsert("c-on", "", "3;", 1, 3).unwrap();
+    s.modifier_upsert("b-off", "", "1;", 0, 1).unwrap();
+    s.modifier_upsert("a-on", "x.test", "2;", 1, 2).unwrap();
+    s.modifier_upsert("c-on", "", "3;", 1, 3).unwrap();
     let on: Vec<String> = s
-        .hooks_enabled()
+        .modifiers_enabled()
         .unwrap()
         .into_iter()
         .map(|h| h.name)
@@ -663,7 +665,7 @@ fn hooks_enabled_filters_by_flag_and_reads_in_id_order() {
 
     // the injection bridge reads the same order the operator sees
     let all: Vec<String> = s
-        .hooks_all()
+        .modifiers_all()
         .unwrap()
         .into_iter()
         .map(|(_, h)| h.name)
@@ -673,35 +675,35 @@ fn hooks_enabled_filters_by_flag_and_reads_in_id_order() {
 
 #[test]
 fn hook_delete_removes_both_halves_and_frees_the_name() {
-    // Contract: `hook_delete_by_name` takes `delete`'s sound source (the
+    // Contract: `modifier_delete_by_name` takes `delete`'s sound source (the
     // document from the same read that found the key), so no by_name
     // entry is orphaned — a later upsert of that name creates afresh
     // instead of resurrecting a stale row.
     let (d, mut s) = open_tmp();
-    let (id1, _) = s.hook_upsert("tmp", "a.test", "1;", 1, 10).unwrap();
-    assert!(s.hook_delete_by_name("tmp").unwrap());
+    let (id1, _) = s.modifier_upsert("tmp", "a.test", "1;", 1, 10).unwrap();
+    assert!(s.modifier_delete_by_name("tmp").unwrap());
     assert!(
-        !s.hook_delete_by_name("tmp").unwrap(),
+        !s.modifier_delete_by_name("tmp").unwrap(),
         "second delete is a no-op"
     );
-    assert!(s.hook_by_name("tmp").unwrap().is_none());
-    assert!(s.hooks_all().unwrap().is_empty());
+    assert!(s.modifier_by_name("tmp").unwrap().is_none());
+    assert!(s.modifiers_all().unwrap().is_empty());
 
-    s.hook_upsert("later", "b.test", "2;", 1, 20).unwrap();
+    s.modifier_upsert("later", "b.test", "2;", 1, 20).unwrap();
     s.persist().expect("persist");
     drop(s); // fjall single-handle lock: the old store drops first
     let mut s2 = SkiffStore::open(d.path()).expect("reopen");
     assert!(
-        s2.hook_by_name("tmp").unwrap().is_none(),
+        s2.modifier_by_name("tmp").unwrap().is_none(),
         "no dangling index hit"
     );
-    let (id2, created) = s2.hook_upsert("tmp", "c.test", "3;", 1, 30).unwrap();
+    let (id2, created) = s2.modifier_upsert("tmp", "c.test", "3;", 1, 30).unwrap();
     assert!(created, "the name is free again");
     assert_ne!(id2, id1, "ids are never reused");
 
-    s2.hook_upsert("tmp", "d.test", "4;", 1, 40).unwrap();
+    s2.modifier_upsert("tmp", "d.test", "4;", 1, 40).unwrap();
     assert_eq!(
-        s2.hook_by_name("tmp").unwrap().map(|(_, h)| h.code),
+        s2.modifier_by_name("tmp").unwrap().map(|(_, h)| h.code),
         Some("4;".to_string())
     );
 }

@@ -105,7 +105,7 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   - `history_id` (slot 12) — **retired** 2026-12-22 with the History table (see ns 7); slot kept
     reserved (ids are append-only).
   - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `event_id`
-    / `hook_id` / `ad_rule_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
+    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
     (u64), and `panel_pid` from the copied layout.
   - `session` (slot 18) — the pages the browser process says are on screen:
     `{"pages":[{"id","url","title"}…]}`. Written by `/session_hold`, read by `/session` alone. A state
@@ -134,19 +134,38 @@ declaration were removed from the code, and the ns stays retired (not reused for
   (`head` = the counter, `{tail: N}` anchors the same read at the newest N rows, id ascending). The
   console's log view reads by tail.
 
-### Hook (ns 9)
+### Modifier (ns 9)
 
-- key: `id: u64` (auto-increment via the `hook_id` counter).
-- payload: `name` (the human handle AND the upsert identity), `matches` (comma-separated URL
-  substrings; empty = every page; a `@match`/`@include` block inside `code` overrides it), `code` (the
-  JS source), `enabled` (u8 0/1), `updated_at` (u64 millis).
-- access method: `by_name` func index on `name` — `hook_set` is an upsert keyed on it; reads are full
-  scans (a handful of hooks). ABSENT fields in `hook_set` keep their stored values (a code-only edit
-  must not reset the scope); `code` is required on create and cannot be blanked.
-- semantics: the **light-weight rule path** — page-side JS as data: no process, no pipe. The table is
-  copied from mudra; skiff injects nothing from it into live pages yet (P4b), so a hook is stored and
-  listed through `/hook_set` / `/hook_list` / `/hook_delete` and takes effect when the injection
-  carrier lands (ADR-0004). Writing does not invalidate any view.
+- key: `id: u64` (auto-increment via the `hook_id` counter — the counter is kept from the old name).
+- payload: `name` (the human handle AND the upsert identity), `matches` (the shared rule condition as
+  a JSON object `{domain, selector, text}`, see below), `code` (the JS source), `enabled` (u8 0/1),
+  `updated_at` (u64 millis).
+- rule condition (shared with Extension hooks, `skiffd::rules::MatchRule`): `domain` empty or `*` =
+  every site; a host suffix (`example.com` matches the host and subdomains); or `/regex/` matched
+  against the host. `selector` is an optional CSS selector: alone it requires the node to exist.
+  `text` is an optional literal substring or `/regex/`; without a selector it matches page text,
+  with a selector it matches that node's text. No content fields means no DOM lookup at all; a
+  configured condition whose node is absent does not match.
+- access method: `by_name` func index on `name` — `/modifier_set` is an upsert keyed on it; reads are
+  full scans (a handful of rows). ABSENT fields in `/modifier_set` keep their stored values (a
+  code-only edit must not reset the rule); `code` is required on create and cannot be blanked.
+- semantics: the **light-weight rule path** — page-side JS as data (修改器), no process, no pipe.
+  Verbs: `/modifier_set` / `/modifier_list` / `/modifier_delete`. The injection carrier itself is
+  still P4b; rows are stored and listed, and take effect when the injector lands (ADR-0004).
+
+### Extension hook (ns 18)
+
+- key: `id: u64` (auto-increment via the `extension_id` counter).
+- payload: `name` (handle + upsert identity), `cmd` (stdio induction guest path; empty for HTTP),
+  `url` + `on` (comma-separated event kinds for a loopback HTTP endpoint), `idle_ttl` (seconds; 0 =
+  never reap), `resident` (u8 0/1), `enabled` (u8 0/1), `condition` (the same `{domain, selector,
+  text}` JSON as Modifier), `updated_at`.
+- access method: `by_name` func index on `name`; verbs `/hook_set` / `/hook_list` / `/hook_delete`,
+  edited by the console's `hook` surface. This is the old `extensions { }` block of `config.kdl`,
+  moved into the store; the host reads the enabled rows at start and on a 500 ms reload tick (a guest
+  whose declaration disappears/changes ends its session). The daemon evaluates the domain half of
+  `condition` when delivering events (an event with no URL fails open); the content half needs page
+  DOM and belongs to the page-side consumer.
 
 ### AdRule (ns 10)
 
@@ -186,12 +205,15 @@ declaration were removed from the code, and the ns stays retired (not reused for
   func index).
 - payload: `key` (the flat name: `hintOpacity`, `seqTimeout`, `statusBg`), `value` (text; the key
   carries the type via `config::kind_of`, so no second column can disagree), `updated_at`.
-- semantics: the dynamic half of `config.kdl` — a key that decides how the bar, hints, command panel,
-  scroll and progress line look is read on every `/config` sync, so the store holds the override and
-  `/config` folds store ← file layers. A table rather than one JSON blob: the console saves one key at
-  a time, and a blob would make each save a read-modify-write of the whole set. Verbs: `/setting_set`,
-  `/setting_reset` (by group or key), `/setting_ls`. A key that decides a launch (proxy, server,
-  guests, extraction rules) stays in the file and never enters this table.
+- semantics: the store's dynamic settings — every key the console edits (theme/UI, keybindings,
+  proxy, search URL) is read on `/config` sync, so the store holds the override and `/config` folds
+  store ← `default.kdl` ← `config.kdl`. A table rather than one JSON blob: the console saves one key
+  at a time, and a blob would make each save a read-modify-write of the whole set. Verbs:
+  `/setting_set`, `/setting_reset` (by group or key), `/setting_ls`. `browserProxy` has no default
+  value (absent = direct). `/config_export` renders this table's overrides (sparse) — with the other
+  config tables — as KDL; `/config_import {kdl, mode: merge|overwrite}` validates then applies it.
+  Launch-time bootstrap (`paths.data`, `server.port`) stays in `config.kdl` and never enters the
+  store.
 
 ### ExtractRule (ns 15)
 - key: `id: u64` (auto-increment via the `extract_rule_id` counter); upsert identity is `key`

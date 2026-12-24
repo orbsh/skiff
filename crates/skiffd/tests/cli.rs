@@ -40,10 +40,10 @@ impl Daemon {
         std::fs::create_dir_all(&config_dir).expect("config dir");
         std::fs::create_dir_all(&runtime).expect("runtime dir");
         std::fs::write(
-            config_dir.join("local.kdl"),
+            config_dir.join("config.kdl"),
             "server {\n    port \"off\"\n}\n",
         )
-        .expect("write local.kdl");
+        .expect("write config.kdl");
         let socket = runtime.join("skiffd.sock");
         let child = Command::new(env!("CARGO_BIN_EXE_skiffd"))
             .arg("run")

@@ -80,21 +80,31 @@ fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
     false
 }
 
+fn set_hook(verbs: &Arc<Mutex<Verbs>>, req: Value) {
+    let mut object = req.as_object().expect("hook object").clone();
+    object.insert("verb".to_string(), json!("/hook_set"));
+    let answer = verbs
+        .lock()
+        .expect("lock")
+        .dispatch(&Value::Object(object).to_string());
+    assert!(!answer.contains("\"ok\":false"), "hook_set failed: {answer}");
+}
+
 #[test]
 fn a_resident_guest_handshakes_receives_events_answers_navigation_and_invokes_a_verb() {
     let dir = tempfile::tempdir().expect("tempdir");
     let seen = dir.path().join("seen.jsonl");
     let script = write_guest(dir.path(), &seen);
-    let config = format!(
-        "extensions {{\n    probe {{\n        cmd \"{}\"\n        resident true\n    }}\n}}\n",
-        script.display()
-    );
     let store = SkiffStore::open(&dir.path().join("store")).expect("store");
     let verbs = Arc::new(Mutex::new(Verbs::new(
         store,
         json!({}),
         dir.path().to_path_buf(),
     )));
+    set_hook(
+        &verbs,
+        json!({"name": "probe", "cmd": script.display().to_string(), "resident": true, "idle_ttl": 0}),
+    );
 
     // An event written before the session exists is history: the cursor starts at the log head.
     {
@@ -105,7 +115,7 @@ fn a_resident_guest_handshakes_receives_events_answers_navigation_and_invokes_a_
         v.dispatch(&request);
     }
 
-    let host = HostHandle::start(Arc::clone(&verbs), &config, None, None).expect("host");
+    let host = HostHandle::start(Arc::clone(&verbs)).expect("host");
     assert!(
         wait_until(|| host.is_live("probe"), 5),
         "the resident guest never completed its handshake"
@@ -209,17 +219,17 @@ for line in sys.stdin:
     let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&script, perms).expect("chmod");
-    let config = format!(
-        "extensions {{\n    fill {{\n        cmd \"{}\"\n        resident false\n    }}\n}}\n",
-        script.display()
-    );
     let store = SkiffStore::open(&dir.path().join("store")).expect("store");
     let verbs = Arc::new(Mutex::new(Verbs::new(
         store,
         serde_json::json!({}),
         dir.path().to_path_buf(),
     )));
-    let host = HostHandle::start(Arc::clone(&verbs), &config, None, None).expect("host");
+    set_hook(
+        &verbs,
+        json!({"name": "fill", "cmd": script.display().to_string(), "resident": false, "idle_ttl": 0}),
+    );
+    let host = HostHandle::start(Arc::clone(&verbs)).expect("host");
     assert!(!host.is_live("fill"), "nothing should be spawned before the ask");
     let filled = host
         .fill_password(&json!({"url": "https://example.org/login"}))
@@ -249,16 +259,17 @@ fn http_carrier_posts_declared_events_to_a_loopback_endpoint() {
         }
     });
     let dir = tempfile::tempdir().expect("tempdir");
-    let config = format!(
-        "extensions {{\n    hooky {{\n        url \"http://{addr}/hook\"\n        on \"skiff:page_open\"\n    }}\n}}\n"
-    );
     let store = SkiffStore::open(&dir.path().join("store")).expect("store");
     let verbs = Arc::new(Mutex::new(Verbs::new(
         store,
         json!({}),
         dir.path().to_path_buf(),
     )));
-    let host = HostHandle::start(Arc::clone(&verbs), &config, None, None).expect("host");
+    set_hook(
+        &verbs,
+        json!({"name": "hooky", "url": format!("http://{addr}/hook"), "on": "skiff:page_open"}),
+    );
+    let host = HostHandle::start(Arc::clone(&verbs)).expect("host");
     {
         let mut v = verbs.lock().expect("lock");
         let request =

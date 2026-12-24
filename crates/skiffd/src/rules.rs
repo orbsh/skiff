@@ -1,0 +1,201 @@
+//! Shared page-rule condition for modifiers and extension hooks.
+//!
+//! One shape, stored as a JSON object in the rule row's text column:
+//!
+//!   domain    "" or "*" = every site; a host suffix (`example.com` matches
+//!             the host and its subdomains); or `/regex/` matched against the
+//!             host.
+//!   selector  optional CSS selector. Alone it requires the node to exist;
+//!             with `text` it narrows the text match to that node's text.
+//!   text      optional literal substring or `/regex/`. Without a selector it
+//!             matches the page's own text.
+//!
+//! No content fields means no DOM lookup at all: the content condition is
+//! skipped (`*` is the same "match everything"). A configured content condition
+//! whose DOM node is absent does not match.
+//!
+//! The text rules are interpreted by the page-side consumer (the modifier
+//! injector / hook delivery evaluator); this module owns validation, the wire
+//! shape, and the domain half that the daemon can evaluate from a URL alone.
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MatchRule {
+    pub domain: String,
+    pub selector: String,
+    pub text: String,
+}
+
+impl MatchRule {
+    /// Read the stored JSON column. An empty column is the all-matching rule.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let t = text.trim();
+        if t.is_empty() {
+            return Ok(Self::default());
+        }
+        let value: Value = serde_json::from_str(t).map_err(|e| format!("bad rule: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "bad rule: expected an object {domain, selector, text}".to_string())?;
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "domain" | "selector" | "text") {
+                return Err(format!("bad rule: unknown field {key:?}"));
+            }
+        }
+        let s = |k: &str| -> Result<String, String> {
+            match obj.get(k) {
+                None | Some(Value::Null) => Ok(String::new()),
+                Some(Value::String(v)) => Ok(v.clone()),
+                Some(_) => Err(format!("bad rule: {k} must be a string")),
+            }
+        };
+        Ok(Self {
+            domain: s("domain")?,
+            selector: s("selector")?,
+            text: s("text")?,
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        json!({
+            "domain": self.domain,
+            "selector": self.selector,
+            "text": self.text,
+        })
+        .to_string()
+    }
+
+    /// Reject an unparsable `/regex/` before it reaches the store.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(pattern) = regex_body(&self.domain) {
+            Regex::new(pattern).map_err(|e| format!("bad domain regex: {e}"))?;
+        }
+        if let Some(pattern) = regex_body(&self.text) {
+            Regex::new(pattern).map_err(|e| format!("bad text regex: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Whether any content condition is configured (if not, no DOM is read).
+    pub fn needs_content(&self) -> bool {
+        !self.selector.trim().is_empty() || !self.text.is_empty()
+    }
+
+    /// The domain half alone, evaluable in the daemon from an event URL.
+    pub fn matches_url(&self, url: &str) -> bool {
+        let domain = self.domain.trim();
+        if domain.is_empty() || domain == "*" {
+            return true;
+        }
+        let host = url_host(url);
+        if host.is_empty() {
+            return false;
+        }
+        if let Some(pattern) = regex_body(domain) {
+            return Regex::new(pattern)
+                .map(|re| re.is_match(&host))
+                .unwrap_or(false);
+        }
+        let suffix = domain.trim_start_matches('.').to_ascii_lowercase();
+        let host = host.to_ascii_lowercase();
+        host == suffix || host.ends_with(&format!(".{suffix}"))
+    }
+
+    /// Does page/node text satisfy the `text` condition? `node_text` is present
+    /// only when the rule has a selector and the caller found the node.
+    /// An absent text condition passes; a literal is a substring match.
+    pub fn matches_text(&self, page_text: &str, node_text: Option<&str>) -> bool {
+        if self.text.is_empty() {
+            return true;
+        }
+        let hay = if self.selector.trim().is_empty() {
+            page_text
+        } else {
+            match node_text {
+                Some(t) => t,
+                None => return false,
+            }
+        };
+        if let Some(pattern) = regex_body(&self.text) {
+            return Regex::new(pattern)
+                .map(|re| re.is_match(hay))
+                .unwrap_or(false);
+        }
+        hay.contains(&self.text)
+    }
+}
+
+/// `/pattern/` → `Some("pattern")`; anything else is not a regex.
+fn regex_body(s: &str) -> Option<&str> {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('/') && t.ends_with('/') {
+        Some(&t[1..t.len() - 1])
+    } else {
+        None
+    }
+}
+
+/// The host of an http(s) URL, without port or userinfo; empty when absent.
+pub fn url_host(url: &str) -> String {
+    let rest = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let authority = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_suffix_star_and_regex() {
+        let all = MatchRule::default();
+        assert!(all.matches_url("https://anything.test/x"));
+        let star = MatchRule { domain: "*".into(), ..Default::default() };
+        assert!(star.matches_url("https://anything.test/x"));
+        let suffix = MatchRule { domain: "example.com".into(), ..Default::default() };
+        assert!(suffix.matches_url("https://example.com/a"));
+        assert!(suffix.matches_url("https://news.example.com/a"));
+        assert!(!suffix.matches_url("https://badexample.com/a"));
+        let re = MatchRule { domain: "/^(.+\\.)?docs\\.rs$/".into(), ..Default::default() };
+        assert!(re.matches_url("https://docs.rs/crate"));
+        assert!(!re.matches_url("https://example.com/"));
+    }
+
+    #[test]
+    fn text_literal_or_regex_and_node_scope() {
+        let page = MatchRule { text: "needle".into(), ..Default::default() };
+        assert!(page.matches_text("a needle here", None));
+        assert!(!page.matches_text("nothing", None));
+        let re = MatchRule { text: "/^hello \\d+$/".into(), ..Default::default() };
+        assert!(re.matches_text("hello 42", None));
+        assert!(!re.matches_text("hello x", None));
+        let node = MatchRule { selector: "article".into(), text: "needle".into(), ..Default::default() };
+        assert!(node.matches_text("needle only in page text", None) == false);
+        assert!(node.matches_text("page text", Some("has needle"))) ;
+        assert!(!node.needs_content() == false);
+        assert!(!MatchRule::default().needs_content());
+    }
+
+    #[test]
+    fn parse_roundtrip_and_validation() {
+        let r = MatchRule { domain: "example.com".into(), selector: "main".into(), text: "/x+/".into() };
+        assert_eq!(MatchRule::parse(&r.to_json()).unwrap(), r);
+        assert_eq!(MatchRule::parse("").unwrap(), MatchRule::default());
+        assert!(MatchRule { text: "/[/".into(), ..Default::default() }.validate().is_err());
+        assert!(MatchRule::parse("{\"bogus\":1}").is_err());
+    }
+}

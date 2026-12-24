@@ -3,7 +3,7 @@
 // `__skiff_set_active`) land as plain globals the browser process calls on this page.
 import { createSignal } from "./dom.js";
 const READ_VERBS = new Set([
-    "/config", "/forest", "/ctx_pages", "/keymap", "/events", "/hook_list",
+    "/config", "/forest", "/ctx_pages", "/keymap", "/events", "/modifier_list", "/hook_list",
     "/adblock_list", "/extract_rule_ls", "/setting_ls", "/sections", "/chrome_changed",
     "/active_page", "/page_get", "/page_self", "/windows", "/session", "/status",
     "/host_tabs", "/host_status", "/rail_state", "/ctx_sections",

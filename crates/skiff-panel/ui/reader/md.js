@@ -265,7 +265,7 @@ export async function bootMd(ctx) {
     // A relative image in a local document goes through the reader shell: Chromium refuses
     // `file:` subresources from a custom scheme, and the shell's asset route keeps the read inside
     // the document's directory.
-    if (/^file:/i.test(docBase) && !rawSrc.startsWith('/')) {
+    if ((/^file:/i.test(docBase) || meta.local === true) && !rawSrc.startsWith('/')) {
       const pathPart = rawSrc.split(/[?#]/)[0]
       const encoded = pathPart.split('/').map((seg) => encodeURIComponent(seg)).join('/')
       img.setAttribute('src', `/doc/${docId}/asset/${encoded}`)

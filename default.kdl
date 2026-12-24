@@ -1,27 +1,22 @@
-// skiff config (KDL v2).
+// skiff defaults (KDL v2).
 //
-// Two halves, and the split is the point. The blocks OUTSIDE `default` decide a
-// LAUNCH or a rule — proxy, search URL, extraction, extensions, the server port.
-// No running browser can be told about them, so they are the machine owner's.
+// This is the factory floor: every key the console edits, the extraction defaults, the banner
+// commands and the bootstrap defaults below. It is compiled into skiffd (`include_str!`) and read
+// only as defaults — the store holds what this person changed, and the console's reset icon hands a
+// section back to exactly these numbers.
 //
-// The blocks INSIDE `default` are what the console edits: every key the extension
-// reads on a /config sync. The file states what each one is worth before anyone
-// overrides it; the store holds what this person made it, and the console's reset
-// icon per section hands a section back to exactly these numbers. Both layers are
-// read at daemon start, so editing this file is a restart, not a live edit — the
-// store is the live layer.
+// `~/.config/skiff/config.kdl` is the bootstrap override file and carries only two groups:
+// `paths { data }` (where the data directory lives) and `server { port }`. Everything the browser
+// edits lives in the store and is exported/imported as KDL from the settings surface.
 //
-// Layers, later wins: `default` ← ~/.config/skiff/local.kdl ← the store.
-// `local.kdl` belongs to one machine and must not be committed (the deployed tree
-// is a git worktree, so edits there show up as repository changes).
+// Layers, later wins: default.kdl ← ~/.config/skiff/config.kdl ← the store.
+
+paths {
+    // Empty = the platform's standard data directory (~/.local/share/skiff on Linux).
+    data ""
+}
 
 browser {
-    // Every window is started with --proxy-server=<this>. One value for all
-    // contexts on purpose: which backend a request takes is sing-box's job, and
-    // a rule system here would duplicate it while being impossible to constrain
-    // from outside. Empty/absent = direct.
-    // proxy "127.0.0.1:7890"
-
     // What the address line does with text that is not an address: `{q}` is the
     // URL-encoded query. This is the only "what does Enter mean" knob — the rule
     // itself is Chrome's: a scheme, or one token naming a host (a dot,
@@ -61,34 +56,11 @@ extract {
     // }
 }
 
-extensions {
-    // name is what the session logs call it; the schema (what it listens to)
-    // comes from the script's own hello. Two spellings:
-    //   name "path/to/guest"                                    defaults
-    //   name {
-    //       cmd "path/to/guest"
-    //       idle_ttl 60          // seconds; 0 = never reap
-    //       resident true        // start at boot, never reap
-    //   }
-    // `cmd` may be absolute, `~/…` (against HOME), or RELATIVE — a relative one
-    // is resolved against the directory of the config file that declares it.
-    // Nothing is started at boot unless it says `resident true`: a delivery
-    // (an event, a verdict) starts the guest, and `idle_ttl` seconds after the
-    // last one it reaps itself. `resident` is for a guest the 200ms navigation
-    // verdict has to consult — that budget cannot pay for a cold start. A guest
-    // that declares the verdict event is kept warm regardless.
-    // `bwfill` (scripts/guests/bw_fill.py, answers `skiff:fill_password` via rbw) belongs in
-    // ~/.config/skiff/local.kdl with an absolute or ~/ path: the compiled default layer has no
-    // directory of its own, so a relative cmd would resolve against the process cwd.
-}
-
 server {
     port 8899
 }
 
-// ---- the console's half: the defaults a section is reset to ----
-default {
-    status {
+status {
         font "12px monospace"     // status bar font
         height 16                 // status bar height px
         fg "oklch(0.51 0 0)"      // dark gray by default; "auto" = black or white, picked from bg's luminance
@@ -196,7 +168,6 @@ default {
         zoom 1.0             // initial zoom for PDF pages / text scale for EPUB chapters
         remoteAssets false   // allow remote images/fonts/styles in EPUB chapters (scripts stay blocked)
     }
-}
 
 // Omnibar commands: top-level `commands { }` adds URL-template commands to the same registry as the
 // built-in `open`, `new` and `console` (the argument fills `{q}`, URL-encoded; `destination` is

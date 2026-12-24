@@ -84,16 +84,22 @@ pub struct EventKey {
     pub id: u64,
 }
 
-/// Hook identity: surrogate id. `name` is the upsert identity (indexed),
+/// Modifier identity: surrogate id. `name` is the upsert identity (indexed),
 /// never key materialized — the surrogate key discipline every table here
 /// follows.
 #[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
-pub struct HookKey {
+pub struct ModifierKey {
+    pub id: u64,
+}
+
+/// Extension-hook identity: surrogate id, `name` is the upsert identity.
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct ExtensionKey {
     pub id: u64,
 }
 
 /// Ad-filter identity: surrogate id, `filter` is the upsert identity
-/// (indexed) — same discipline as `HookKey`.
+/// (indexed) — same discipline as `ModifierKey`.
 #[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
 pub struct AdRuleKey {
     pub id: u64,
@@ -290,6 +296,8 @@ pub mod state {
     pub const AD_RULE_ID: u8 = 15;
     pub const EXTRACT_RULE_ID: u8 = 16;
     pub const SETTING_ID: u8 = 17;
+    /// Extension-hook rows (ns 18): the config block moved out of config.kdl.
+    pub const EXTENSION_ID: u8 = 19;
     /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
     /// by `/session_hold` and read by `/session` alone.
     ///
@@ -326,32 +334,61 @@ pub struct Event {
     pub at: u64,
 }
 
-// ================= Hook (ns 9) =================
+// ================= Modifier (ns 9) =================
 
-fn hook_name(h: &Hook) -> [String; 1] {
-    [h.name.clone()]
+fn modifier_name(m: &Modifier) -> [String; 1] {
+    [m.name.clone()]
 }
 
-/// One page-side hook: JS as *data* — the light-weight rule path of
-/// ADR-extension-protocol §5 (no process, no pipe). Governance is the
-/// 8899 verb surface; execution is the existing `INJECT_JS` injection
-/// bridge, which composes one guarded source per enabled hook. `name` is
-/// both the human handle and the upsert identity (`hook_upsert` is
-/// idempotent on it, the `create_tag` rule). `matches` is a comma-
-/// separated URL-substring list — empty matches every page. `enabled` is
-/// u8 (okm's derive has no bool). Writing does NOT bump the epoch
-/// (panel-invisible, the Event discipline); the effect
-/// path is a best-effort re-inject into live pages, which is a runtime
-/// concern, not a store one.
+/// One page modifier (修改器): JS as *data* shaping a page. `name` is both the
+/// human handle and the upsert identity (`modifier_upsert` is idempotent on
+/// it). `matches` carries the shared rule condition as a JSON object
+/// (`{domain, selector, text}`, see skiffd's rule module): domain `*`/absent =
+/// all, suffix or `/regex/`; optional content selector (existence) and optional
+/// text (page text, or the selector's node text when a selector is given;
+/// literal or `/regex/`). The column name is kept from the old ns 9 layout so
+/// existing rows stay readable; `enabled` is u8 (okm's derive has no bool).
 #[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
-#[ok_ref(HookKey)]
+#[ok_ref(ModifierKey)]
 #[ok_ns(9)]
-#[ok_index(by_name { func(hook_name) })]
-pub struct Hook {
+#[ok_index(by_name { func(modifier_name) })]
+pub struct Modifier {
     pub name: String,
     pub matches: String,
     pub code: String,
     pub enabled: u8,
+    pub updated_at: u64,
+}
+
+// ================= Extension hook (ns 18) =================
+
+fn extension_name(e: &Extension) -> [String; 1] {
+    [e.name.clone()]
+}
+
+/// One external-extension hook declaration: an induction guest (`cmd`) or a
+/// loopback HTTP endpoint (`url` + `on`), attached to the event log. Moved out
+/// of config.kdl: the console's `hook` surface manages these rows.
+///
+/// `on` is a comma-separated list of event kinds (HTTP endpoints have no hello
+/// schema; stdio guests still declare their own kinds through hello).
+/// `idle_ttl` is seconds, `0` = never reap; `resident`/`enabled` are u8 (`okm`
+/// has no bool). `condition` is the shared rule condition as JSON
+/// (`{domain, selector, text}`) filtering which pages deliver events to this
+/// extension. `name` is the upsert identity (indexed).
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(ExtensionKey)]
+#[ok_ns(18)]
+#[ok_index(by_name { func(extension_name) })]
+pub struct Extension {
+    pub name: String,
+    pub cmd: String,
+    pub url: String,
+    pub on: String,
+    pub idle_ttl: u64,
+    pub resident: u8,
+    pub enabled: u8,
+    pub condition: String,
     pub updated_at: u64,
 }
 
@@ -775,8 +812,9 @@ impl RankAxis {
 // `pub` so the wasm panel (frame-level scans) addresses the same markers.
 pub use __OkmIndex_AdRule_by_ad_filter as ByAdFilter;
 pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
-pub use __OkmIndex_Hook_by_name as ByHookName;
+pub use __OkmIndex_Extension_by_name as ByExtensionName;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
+pub use __OkmIndex_Modifier_by_name as ByModifierName;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
@@ -863,7 +901,8 @@ pub struct SkiffStore {
     pub site_widths: Collection<FjallStore, SiteWidthKey, SiteWidth>,
     pub state: Collection<FjallStore, StateKey, State>,
     pub events: Collection<FjallStore, EventKey, Event>,
-    pub hooks: Collection<FjallStore, HookKey, Hook>,
+    pub modifiers: Collection<FjallStore, ModifierKey, Modifier>,
+    pub extensions: Collection<FjallStore, ExtensionKey, Extension>,
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
@@ -898,7 +937,8 @@ impl SkiffStore {
             site_widths: Collection::open(store.clone())?,
             state: Collection::open(store.clone())?,
             events: Collection::open(store.clone())?,
-            hooks: Collection::open(store.clone())?,
+            modifiers: Collection::open(store.clone())?,
+            extensions: Collection::open(store.clone())?,
             ad_rules: Collection::open(store.clone())?,
             extract_rules: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
@@ -936,7 +976,8 @@ impl SkiffStore {
         heal(&self.site_widths)?;
         heal(&self.state)?;
         heal(&self.events)?;
-        heal(&self.hooks)?;
+        heal(&self.modifiers)?;
+        heal(&self.extensions)?;
         heal(&self.ad_rules)?;
         heal(&self.extract_rules)?;
         heal(&self.settings)?;
@@ -1555,26 +1596,25 @@ impl SkiffStore {
         self.state_u64(state::EVENT_ID)
     }
 
-    // ---- hooks (ns 9): the page-side rule path --------------------------
+    // ---- modifiers (ns 9): the page-shaping rule path -------------------
 
-    /// One hook by its upsert identity (`name`), through the by_name func
+    /// One modifier by its upsert identity (`name`), through the by_name func
     /// index — the write path's lookup, so the probe encoding cannot drift
     /// from the index's.
-    pub fn hook_by_name(&self, name: &str) -> StoreResult<Option<(HookKey, Hook)>> {
+    pub fn modifier_by_name(&self, name: &str) -> StoreResult<Option<(ModifierKey, Modifier)>> {
         Ok(self
-            .hooks
-            .scan::<ByHookName>(name.as_bytes())
+            .modifiers
+            .scan::<ByModifierName>(name.as_bytes())
             .collect::<okm_core::error::Result<Vec<_>>>()?
             .into_iter()
-            .filter_map(|(_, pk, row)| row.map(|h| (pk.decoded, h)))
+            .filter_map(|(_, pk, row)| row.map(|m| (pk.decoded, m)))
             .next())
     }
 
-    /// Idempotent upsert on `name`: an existing hook is updated in place
+    /// Idempotent upsert on `name`: an existing modifier is updated in place
     /// (same id, new payload), `updated_at` advances either way. Returns
-    /// `(id, created)`. No epoch bump — hooks are panel-invisible
-    /// (SCHEMA ns 9, the Event discipline).
-    pub fn hook_upsert(
+    /// `(id, created)`.
+    pub fn modifier_upsert(
         &mut self,
         name: &str,
         matches: &str,
@@ -1582,57 +1622,127 @@ impl SkiffStore {
         enabled: u8,
         at: u64,
     ) -> StoreResult<(u64, bool)> {
-        let row = Hook {
+        let row = Modifier {
             name: name.to_string(),
             matches: matches.to_string(),
             code: code.to_string(),
             enabled,
             updated_at: at,
         };
-        match self.hook_by_name(name)? {
+        match self.modifier_by_name(name)? {
             Some((k, _)) => {
-                self.hooks.put(&k, &row)?;
+                self.modifiers.put(&k, &row)?;
                 Ok((k.id, false))
             }
             None => {
-                let k = HookKey {
+                let k = ModifierKey {
                     id: self.next_id(state::HOOK_ID)?,
                 };
-                self.hooks.put(&k, &row)?;
+                self.modifiers.put(&k, &row)?;
                 Ok((k.id, true))
             }
         }
     }
 
-    /// Every hook, id order (the operator-facing read).
-    pub fn hooks_all(&self) -> StoreResult<Vec<(HookKey, Hook)>> {
-        let mut rows: Vec<(HookKey, Hook)> = Vec::new();
-        for k in all_keys(&self.hooks)? {
-            if let Some(h) = self.hooks.get_row(&k)? {
-                rows.push((k, h));
+    /// Every modifier, id order (the operator-facing read).
+    pub fn modifiers_all(&self) -> StoreResult<Vec<(ModifierKey, Modifier)>> {
+        let mut rows: Vec<(ModifierKey, Modifier)> = Vec::new();
+        for k in all_keys(&self.modifiers)? {
+            if let Some(m) = self.modifiers.get_row(&k)? {
+                rows.push((k, m));
             }
         }
         rows.sort_by_key(|(k, _)| k.id);
         Ok(rows)
     }
 
-    /// The enabled hooks, id order — exactly what the injection bridge
-    /// composes into guarded sources.
-    pub fn hooks_enabled(&self) -> StoreResult<Vec<Hook>> {
+    /// The enabled modifiers, id order.
+    pub fn modifiers_enabled(&self) -> StoreResult<Vec<Modifier>> {
         Ok(self
-            .hooks_all()?
+            .modifiers_all()?
             .into_iter()
-            .filter(|(_, h)| h.enabled == 1)
-            .map(|(_, h)| h)
+            .filter(|(_, m)| m.enabled == 1)
+            .map(|(_, m)| m)
             .collect())
     }
 
-    /// Delete by name; `false` when there was nothing to delete. The row does
-    /// not have to be in hand: `purge` derives its removal set from the STORED
-    /// row, so the lookup is only the existence check and the name-to-key hop.
-    pub fn hook_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
-        match self.hook_by_name(name)? {
-            Some((k, _)) => self.hooks.purge(&k),
+    /// Delete by name; `false` when there was nothing to delete.
+    pub fn modifier_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
+        match self.modifier_by_name(name)? {
+            Some((k, _)) => self.modifiers.purge(&k),
+            None => Ok(false),
+        }
+    }
+
+    // ---- extension hooks (ns 18): induction/http declarations -------------
+
+    /// One extension hook by its upsert identity (`name`).
+    pub fn extension_by_name(&self, name: &str) -> StoreResult<Option<(ExtensionKey, Extension)>> {
+        Ok(self
+            .extensions
+            .scan::<ByExtensionName>(name.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| row.map(|e| (pk.decoded, e)))
+            .next())
+    }
+
+    /// Idempotent upsert on `name`; returns `(id, created)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extension_upsert(
+        &mut self,
+        name: &str,
+        cmd: &str,
+        url: &str,
+        on: &str,
+        idle_ttl: u64,
+        resident: u8,
+        enabled: u8,
+        condition: &str,
+        at: u64,
+    ) -> StoreResult<(u64, bool)> {
+        let row = Extension {
+            name: name.to_string(),
+            cmd: cmd.to_string(),
+            url: url.to_string(),
+            on: on.to_string(),
+            idle_ttl,
+            resident,
+            enabled,
+            condition: condition.to_string(),
+            updated_at: at,
+        };
+        match self.extension_by_name(name)? {
+            Some((k, _)) => {
+                self.extensions.put(&k, &row)?;
+                Ok((k.id, false))
+            }
+            None => {
+                let k = ExtensionKey {
+                    id: self.next_id(state::EXTENSION_ID)?,
+                };
+                self.extensions.put(&k, &row)?;
+                Ok((k.id, true))
+            }
+        }
+    }
+
+    /// Every extension hook, id order.
+    pub fn extensions_all(&self) -> StoreResult<Vec<(ExtensionKey, Extension)>> {
+        let mut rows: Vec<(ExtensionKey, Extension)> = Vec::new();
+        for k in all_keys(&self.extensions)? {
+            if let Some(e) = self.extensions.get_row(&k)? {
+                rows.push((k, e));
+            }
+        }
+        rows.sort_by_key(|(k, _)| k.id);
+        Ok(rows)
+    }
+
+    /// Delete by name; `false` when there was nothing to delete.
+    pub fn extension_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
+        match self.extension_by_name(name)? {
+            Some((k, _)) => self.extensions.purge(&k),
             None => Ok(false),
         }
     }

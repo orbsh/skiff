@@ -65,7 +65,7 @@ and URL) and opens the new address as a row of its own.
 | key | command | behaviour |
 | --- | --- | --- |
 | `a` | `index` | toggle the index tab: from a page to the console, from the index back to the page that was showing |
-| `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, hook, adblock, event, extractor, setting, keys, about) |
+| `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (page, tag, event, extractor, adblock, modifier, hook, setting, about) |
 | `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the window instance (square = main, numbered corners = sidecar N) |
 | `:` | `command` | the blank omnibar command line |
 | `s` / `<digit>s` / `S` | `hint` / digit prefix / `hintTab` | hint here (or into instance `digit`) / new tab here |
@@ -149,21 +149,28 @@ Tabs, Move, Page, plus the synthetic Windows rows). Esc or `?` closes it and rep
 
 ## Configuration
 
-Values live in KDL, merged in three layers, later wins:
+Values live in KDL, merged in two layers, later wins:
 
-    config.kdl `default { }` ← ~/.config/skiff/local.kdl ← the store's overridden keys
+    default.kdl (compiled into skiffd) ← ~/.config/skiff/config.kdl ← the store's overridden keys
 
-`config.kdl` is the shipped default (in the repo, compiled into `skiffd` as `DEFAULT_CONFIG`);
-`local.kdl` is the machine layer (git-ignored, for values this machine only should have); the store
-holds what the console changes at runtime. `/config` serves the merged result flattened by key name
-(`hintOpacity`, `statusBg`, `stripWidth` …). A key that decides a launch (`browser { proxy }`, the
-extract rules, the extension table) stays in the file and never enters the store. Editing the files
-is a restart; the store is the live layer, pushed to every open window as `/config_changed`.
+`default.kdl` is the shipped factory floor (compiled into `skiffd` as `DEFAULT_CONFIG`); the store
+holds everything the console edits at runtime; `config.kdl` is the **bootstrap override file** and
+carries only `paths { data "<dir>" }` (where the data directory lives; empty = platform default)
+and `server { port N | "off" }`. Any other top-level group in `config.kdl` is refused with a message
+pointing at the store. There is no `local.kdl` layer. `/config` serves the merged result flattened
+by key name (`hintOpacity`, `statusBg`, `stripWidth` …), pushed to every open window as
+`/config_changed`. Editing the bootstrap file is a restart; the store is the live layer.
+
+The store's config surface (settings, keybindings, modifiers, hooks, adblock, extractors) exports
+and imports as sparse KDL: `/config_export` returns it, `/config_import {kdl, mode}` applies it
+(`merge` replaces only named rows, `overwrite` clears the surface first; validation happens before
+any write). The console's setting surface has export/import controls.
 
 Named groups and flat keys (`config.rs::GROUP_TABLES`):
 
-- `browser { proxy search }` — launch: proxy for every window (`browserProxy`, stripped from
-  `/config`); `search` is the address-line search template (`browserSearch`).
+- `browser { search }` — the address-line search template (`browserSearch`); the proxy
+  (`browserProxy`) is a store setting with **no default value** (empty/absent = direct) and applies
+  to newly opened pages without restarting the browser process.
 - `strip { width inset length corner gradient active }` — the page indicator gutter: one line at
   the left edge; ordinary page content is not shifted (the rail overlays the page's own margins; a
   page without enough left margin is handled by widening the window); the console's body `main.tree`
@@ -211,13 +218,13 @@ keys {
 ```
 
 An overridden action uses its override keys instead of its defaults, so a rebind moves an action
-rather than leaving both active. Only well-formed key specs count (ASCII, optional `Alt+` and `Shift+` prefixes, `Space` spelled out). `keybindings` also merges per key across layers (an override in `local.kdl` does not
-erase another key from the file), and the store keeps `keybindings` overrides as a JSON object keyed
-the same way.
+rather than leaving both active. Only well-formed key specs count (ASCII, optional `Alt+` and `Shift+` prefixes, `Space` spelled out). `keybindings` merges per key across layers (an override in
+`config.kdl` does not erase another key from `default.kdl`), and the store keeps `keybindings`
+overrides as a JSON object keyed the same way.
 
-`extract { }`, `extensions { }`, `pages { exclude }`, `commands { }` and `server { port }` are
-launch/setup groups: extraction rules are also mirrored as store rows (see `docs/SCHEMA.md`), and
-`server { port N }` configures the daemon's loopback HTTP/JSON listener (`"off"` closes it).
+`extract { }`, `pages { exclude }`, `commands { }` live in `default.kdl` as defaults; extraction
+rules are also store rows (ns 15, see `docs/SCHEMA.md`). `server { port N }` configures the daemon's
+loopback HTTP/JSON listener (`"off"` closes it) and belongs in `config.kdl` if a machine overrides it.
 
 ## Deliberately unbound
 

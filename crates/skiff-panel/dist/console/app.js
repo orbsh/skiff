@@ -4,13 +4,14 @@ import { el } from "./dom.js";
 import { makeScope, installPush, loadInitialConfig, configNow, request } from "./api.js";
 import * as page from "./page.js";
 import * as tag from "./tag.js";
-import * as hook from "./hook.js";
-import * as adblock from "./adblock.js";
 import * as event from "./event.js";
 import * as extractor from "./extractor.js";
+import * as adblock from "./adblock.js";
+import * as modifier from "./modifier.js";
+import * as hook from "./hook.js";
 import * as setting from "./setting.js";
 import * as about from "./about.js";
-const BANDS = ["page", "tag", "hook", "adblock", "event", "extractor", "setting", "about"];
+const BANDS = ["page", "tag", "event", "extractor", "adblock", "modifier", "hook", "setting", "about"];
 // The console chip alternates the console's page background and card/popover background per
 // surface instead of giving each surface its own colour. The theme owns both colours; the shipped
 // defaults stand in only when the config read failed.
@@ -23,7 +24,7 @@ const sectionList = () => {
     return BANDS.map((name, i) => ({ name, colour: tones[i % 2] }));
 };
 const MODULES = {
-    page, tag, hook, adblock, event, extractor, setting, about,
+    page, tag, event, extractor, adblock, modifier, hook, setting, about,
 };
 async function main() {
     installPush();

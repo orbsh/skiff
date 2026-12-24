@@ -570,6 +570,30 @@ function layoutRows(group: string, rows: SettingRow[]): SettingRow[][] {
 export function mount(scope: Scope): View {
   const [rows, setRows] = createSignal<SettingRow[]>([]);
   const [err, setErr] = createSignal("");
+  const [configKdl, setConfigKdl] = createSignal("");
+  const [importMode, setImportMode] = createSignal("merge");
+  const [showIo, setShowIo] = createSignal(false);
+
+  const exportConfig = () => {
+    scope.request("/config_export", {}).then(
+      (answer: any) => {
+        setConfigKdl(String(answer?.kdl ?? ""));
+        setErr("");
+        setShowIo(true);
+      },
+      (e: any) => setErr(errorText(e)),
+    );
+  };
+
+  const importConfig = () => {
+    void scope.verb("/config_import", { kdl: configKdl(), mode: importMode() }).then(
+      () => {
+        setErr("");
+        schedulePull();
+      },
+      (e: any) => setErr(errorText(e)),
+    );
+  };
 
   let alive = true;
   let timer: any = null;
@@ -872,7 +896,45 @@ export function mount(scope: Scope): View {
     el(
       "div",
       { class: "set-foot" },
-      "Changes are saved as you make them. Launch-time settings such as the proxy, search URL, extensions and server port are not shown here; edit the configuration file to change those.",
+      el("button", { class: "b", onClick: exportConfig }, "export KDL"),
+      el(
+        "button",
+        { class: "b", onClick: () => setShowIo(!showIo()) },
+        txt(() => showIo() ? "hide KDL" : "import KDL"),
+      ),
+      " Changes are saved as you make them. The proxy and search URL are store settings now; the config " +
+        "surface (settings, keybindings, modifiers, hooks, adblock, extractors) exports and imports as sparse KDL.",
+    ),
+    show(
+      () => showIo(),
+      () => el(
+        "div",
+        { class: "hk-edit set-io" },
+        el(
+          "textarea",
+          {
+            class: "hk-code-in",
+            spellcheck: "false",
+            placeholder: "paste KDL here or export first",
+            onInput: (ev: Event) => setConfigKdl((ev.target as HTMLTextAreaElement).value),
+          },
+          txt(() => configKdl()),
+        ),
+        el(
+          "div",
+          { class: "hk-f" },
+          el(
+            "button",
+            {
+              class: "b",
+              title: "merge: replace only rows named in the KDL; overwrite: clear the config surface first",
+              onClick: () => setImportMode(importMode() === "merge" ? "overwrite" : "merge"),
+            },
+            txt(() => `mode: ${importMode()}`),
+          ),
+          el("button", { class: "b", onClick: importConfig }, "import KDL"),
+        ),
+      ),
     ),
   );
 

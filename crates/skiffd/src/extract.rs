@@ -24,6 +24,7 @@ pub fn defaults() -> Value {
     json!({
         "content": DEFAULT_CONTENT,
         "drop": DEFAULT_DROP,
+        "cover": "",
         "images": "keep",
         "links": "keep",
         "minWidth": 120,
@@ -135,6 +136,7 @@ fn merge_object(dst: &mut Value, rule: &serde_json::Map<String, Value>) {
     for key in [
         "content",
         "drop",
+        "cover",
         "images",
         "links",
         "meta",

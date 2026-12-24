@@ -303,7 +303,8 @@ fn answer(request: &Value) -> Value {
                 return json!({ "ok": false, "err": "out required" });
             };
             let scripts = request.get("scripts").and_then(Value::as_bool).unwrap_or(false);
-            match crate::collect::embedded(url, Path::new(out), scripts) {
+            let page_id = request.get("page_id").and_then(Value::as_u64).unwrap_or(0);
+            match crate::collect::embedded(url, Path::new(out), scripts, page_id) {
                 Ok(line) => serde_json::from_str(&line)
                     .unwrap_or_else(|err| json!({ "ok": false, "err": format!("collector answered {line:?}: {err}") })),
                 Err(why) => json!({ "ok": false, "err": why }),

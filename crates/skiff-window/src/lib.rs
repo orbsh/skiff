@@ -42,6 +42,76 @@ pub(crate) struct MainArgs {
     main: cef::MainArgs,
 }
 
+/// The configured proxy for the next CEF launch, trimmed; empty/`none`/`off` = direct.
+static PROXY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn normalize_proxy(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|p| !p.is_empty() && !matches!(*p, "none" | "off"))
+        .map(str::to_string)
+}
+
+fn proxy_now() -> Option<String> {
+    PROXY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Set the proxy before CEF boots (used by `browse` for the launch switch and the first page).
+pub fn set_proxy(proxy: Option<&str>) {
+    *PROXY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = normalize_proxy(proxy);
+}
+
+/// Apply a new `browserProxy` setting at runtime: update the stored value and write the Chromium
+/// `proxy` preference on the global request context. Newly opened pages then use the new proxy
+/// without restarting the browser process; an unsupported preference fails open (old proxy stays).
+pub fn apply_proxy(proxy: Option<&str>) {
+    let normalized = normalize_proxy(proxy);
+    *PROXY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized.clone();
+    use cef::{ImplDictionaryValue, ImplPreferenceManager, ImplValue};
+    let Some(context) = cef::request_context_get_global_context() else {
+        return;
+    };
+    let Some(mut dict) = cef::dictionary_value_create() else {
+        return;
+    };
+    let mode = if normalized.is_some() {
+        "fixed_servers"
+    } else {
+        "direct"
+    };
+    dict.set_string(
+        Some(&cef::CefString::from("mode")),
+        Some(&mut cef::CefString::from(mode)),
+    );
+    if let Some(proxy) = normalized {
+        let server = if proxy.contains("://") {
+            proxy
+        } else {
+            format!("http://{proxy}")
+        };
+        dict.set_string(
+            Some(&cef::CefString::from("server")),
+            Some(&mut cef::CefString::from(server.as_str())),
+        );
+    }
+    let Some(mut value) = cef::value_create() else {
+        return;
+    };
+    value.set_dictionary(Some(&mut dict));
+    let name = cef::CefString::from("proxy");
+    let mut error = cef::CefString::default();
+    let ok = context.set_preference(Some(&name), Some(&mut value), Some(&mut error));
+    if ok == 0 {
+        eprintln!("[proxy] preference update refused: {error}");
+    }
+}
+
 impl MainArgs {
     pub(crate) fn new() -> Self {
         let mut strings: Vec<CString> = std::env::args()
@@ -53,14 +123,12 @@ impl MainArgs {
         // CEF switches a caller wants appended go here — children inherit them, because a child is
         // this binary re-executed with its own `--type=…`.
         //
-        // The proxy switch is the one this machine cannot do without: direct TLS is reset here (measured
-        // with openssl s_client), so every page load fails with ERR_CONNECTION_RESET unless CEF is told
-        // about the local proxy. Chromium does not read `http_proxy`, so the translation is explicit and
-        // the variable is skiff's own.
-        // A name the compositor can hold onto: CEF's X11 window arrives with an empty WM_CLASS, and an
-        // empty class is a window niri cannot find again -- "Mod+grave should raise what is already open".
-        if let Some(proxy) = std::env::var_os("SKIFF_PROXY").filter(|p| !p.is_empty()) {
-            let switch = format!("--proxy-server={}", proxy.to_string_lossy());
+        // The proxy comes from the daemon's merged config (the `browserProxy` store setting): it is
+        // applied as a request-context preference after initialisation and used here as the
+        // launch-time switch, so the first page sees it even before the preference write lands.
+        // Chromium does not read `http_proxy`; the translation is explicit.
+        if let Some(proxy) = proxy_now() {
+            let switch = format!("--proxy-server={proxy}");
             strings.push(CString::new(switch).unwrap_or_default());
         }
         let mut pointers: Vec<*mut c_char> =
