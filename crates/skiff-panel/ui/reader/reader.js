@@ -77,7 +77,9 @@ function applyReaderConfig(config) {
   document.documentElement.style.setProperty('--reader-font-size', fontSize + 'px')
   const initialZoom = Math.min(4, Math.max(0.25, Number(config.readerZoom) || 1))
   zoom = initialZoom
-  return { fontSize, lineWidth, zoom: initialZoom, theme }
+  const uiLanguage = config.uiLanguage === 'zh' ? 'zh' : 'en'
+  document.documentElement.lang = uiLanguage === 'zh' ? 'zh-CN' : 'en'
+  return { fontSize, lineWidth, zoom: initialZoom, theme, uiLanguage }
 }
 
 // ------------------------------ loading ------------------------------

@@ -173,7 +173,7 @@ export function mount(scope) {
             onClick: () => toggle(p),
         }, on ? "on" : "off"), el("span", { class: "hk-name" }, p.name), el("span", { class: "hk-match", title: ruleSummary(p) }, ruleSummary(p)), el("span", { class: "hk-match" }, profileSummary(p)), el("span", { class: "meta" }, timeAgo(p.updated_at || 0)), el("span", { class: "spacer" }), el("button", { class: "b", onClick: () => edit(p) }, "edit"), el("button", { class: "act del", title: "Delete", onClick: () => remove(p) }, "🗑")));
     };
-    const root = el("div", { class: "hks col" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `页面级配置 · page profiles (${rows().length})`)), el("button", { class: "b", onClick: newProfile }, "＋ new profile")), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (p) => [
+    const root = el("div", { class: "hks col" }, el("header", { class: "hdr" }, el("span", { class: "count" }, txt(() => `page profiles (${rows().length})`)), el("button", { class: "b", onClick: newProfile }, "＋ new profile")), el("main", { class: "tree" }, show(() => err() !== "", () => el("div", { class: "err" }, txt(err))), show(() => open(), () => editor()), show(() => rows().length > 0, () => list(() => rows(), (p) => [
         p.id,
         p.enabled,
         p.updated_at,

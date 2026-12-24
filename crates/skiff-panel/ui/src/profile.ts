@@ -309,7 +309,7 @@ export function mount(scope: Scope): View {
     el(
       "header",
       { class: "hdr" },
-      el("span", { class: "count" }, txt(() => `页面级配置 · page profiles (${rows().length})`)),
+      el("span", { class: "count" }, txt(() => `page profiles (${rows().length})`)),
       el("button", { class: "b", onClick: newProfile }, "＋ new profile"),
     ),
     el(

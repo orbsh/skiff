@@ -257,7 +257,11 @@ declaration were removed from the code, and the ns stays retired (not reused for
   store ← `default.kdl` ← `config.kdl`. A table rather than one JSON blob: the console saves one key
   at a time, and a blob would make each save a read-modify-write of the whole set. Verbs:
   `/setting_set`, `/setting_reset` (by group or key), `/setting_ls`. `browserProxy` has no default
-  value (absent = direct) and is legacy: startup migrates it into a `*` proxy rule and clears it. `/config_export` renders this table's overrides (sparse) — with the other
+  value (absent = direct) and is legacy: startup migrates it into a `*` proxy rule and clears it.
+  `uiLanguage` (group `ui` — "Interface", choices `en|zh`, default `en`) selects interface text:
+  the console translates through `ui/src/i18n.ts` (exact-string catalog + interpolated patterns,
+  applied by `dom.ts` and remounted on change), and page chrome reads the same key from `/config`
+  (status-bar comments/proxy tooltip, reader format menu, reader button hints). `/config_export` renders this table's overrides (sparse) — with the other
   config tables — as KDL; `/config_import {kdl, mode: merge|overwrite}` validates then applies it.
   Launch-time bootstrap (`paths.data`, `server.port`) stays in `config.kdl` and never enters the
   store.

@@ -759,11 +759,14 @@ export function mount(scope: Scope): View {
     } else if (control === "choice") {
       const options = Array.isArray(row.options) && row.options.length ? row.options : [raw];
       const initial = Math.max(0, options.indexOf(raw));
+      const shown = row.key === "uiLanguage"
+        ? options.map((o) => (o === "zh" ? "中文" : o === "en" ? "English" : o))
+        : options;
       if (options.length > 1) {
         body = el(
           "div",
           { class: "set-slot" },
-          segmented(options, initial, (i) => save(options[i])),
+          segmented(shown, initial, (i) => save(options[i])),
         );
       } else {
         const [v, setV] = createSignal(options[initial] ?? raw);

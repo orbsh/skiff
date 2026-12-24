@@ -67,6 +67,15 @@ const isRegexRule = (s) => {
 
 export async function bootMd(ctx) {
   const { docId, meta, pageId, progressPageId, saved, root, setStatus, ask, config } = ctx
+  const zh = (config && config.uiLanguage) === 'zh'
+  const t = (en, label) => (zh ? label : en)
+  const profileRuleSummary = (p) => {
+    if (!p) return t('default (built-in)', '默认（内置）')
+    const parts = [(p.domain || '*').trim() || '*']
+    if (p.selector) parts.push(`${t('sel', '选择器')} ${p.selector}`)
+    if (p.text) parts.push(`${t('txt', '文本')} ${p.text}`)
+    return `${p.name} · ${parts.join(' · ')}`
+  }
 
   let bookTitle = meta.title || ''
   let baseFontSize = Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
@@ -428,16 +437,8 @@ export async function bootMd(ctx) {
   let menuSize = null
   let menuMargin = null
 
-  const profileRuleSummary = (p) => {
-    if (!p) return 'default (built-in)'
-    const parts = [(p.domain || '*').trim() || '*']
-    if (p.selector) parts.push(`sel ${p.selector}`)
-    if (p.text) parts.push(`txt ${p.text}`)
-    return `${p.name} · ${parts.join(' · ')}`
-  }
-
   const syncMenu = () => {
-    if (whoEl) whoEl.textContent = activeProfile ? `profile: ${profileRuleSummary(activeProfile)}` : 'default (built-in)'
+    if (whoEl) whoEl.textContent = activeProfile ? `${t('profile', '配置')}: ${profileRuleSummary(activeProfile)}` : t('default (built-in)', '默认（内置）')
     if (menuTheme) menuTheme.value = mdFormat.theme
     if (menuStyle) menuStyle.value = mdFormat.style
     if (menuSize) menuSize.value = mdFormat.font_size ? String(mdFormat.font_size) : ''
@@ -483,15 +484,15 @@ export async function bootMd(ctx) {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'md-fab-btn'
-    btn.title = 'reading format'
-    btn.setAttribute('aria-label', 'reading format')
+    btn.title = t('reading format', '阅读格式')
+    btn.setAttribute('aria-label', t('reading format', '阅读格式'))
     btn.innerHTML =
       '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94a7.43 7.43 0 0 0 .05-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.44 2h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.2 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0 0 1.88L2.32 14.16a.5.5 0 0 0-.12.64l1.92 3.32c.13.23.4.32.65.21l2.39-.96c.5.38 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7.3 7.3 0 0 0 1.63-.94l2.39.96c.25.11.52.02.65-.21l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.62zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>'
     const panel = document.createElement('div')
     panel.className = 'md-fab-menu'
     const title = document.createElement('div')
     title.className = 'md-fab-title'
-    title.textContent = 'reading format'
+    title.textContent = t('reading format', '阅读格式')
     whoEl = document.createElement('div')
     whoEl.className = 'md-fab-who'
     const makeSelect = (options, current, onChange) => {
@@ -521,7 +522,7 @@ export async function bootMd(ctx) {
       (v) => changeFormat({ theme: v }),
     )
     menuStyle = makeSelect(
-      Object.entries(MD_STYLES).map(([id, s]) => [id, s.label]),
+      Object.entries(MD_STYLES).map(([id, s]) => [id, zh ? t(s.label, ({ Web: '网页', Serif: '衬线', Compact: '紧凑', Mono: '等宽' })[s.label] || s.label) : s.label]),
       mdFormat.style,
       (v) => changeFormat({ style: v }),
     )
@@ -561,7 +562,7 @@ export async function bootMd(ctx) {
       menuMargin.value = margin ? String(margin) : ''
       changeFormat({ margin })
     })
-    panel.append(title, whoEl, row('theme', menuTheme), row('style', menuStyle), row('size px', menuSize), row('margin px', menuMargin))
+    panel.append(title, whoEl, row(t('theme', '主题'), menuTheme), row(t('style', '风格'), menuStyle), row(t('size px', '字号 px'), menuSize), row(t('margin px', '边距 px'), menuMargin))
     fab.append(btn, panel)
     document.body.appendChild(fab)
     syncMenu()

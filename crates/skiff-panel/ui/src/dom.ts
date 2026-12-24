@@ -4,6 +4,7 @@
 // shared with the page-injected chrome without innerHTML.
 
 export const S: any = (window as any).__skiff_solid;
+import { trText, isZh } from "./i18n.js";
 export const createSignal = S.createSignal as <T>(v: T) => [() => T, (v: any) => T];
 export const createEffect = S.createEffect as (fn: () => void) => void;
 export const createMemo = S.createMemo as <T>(fn: () => T) => () => T;
@@ -20,9 +21,9 @@ export type Fn<T> = () => T;
 export function txt(value: any): Text {
   const node = document.createTextNode("");
   if (typeof value === "function") {
-    createEffect(() => { node.data = String(value() ?? ""); });
+    createEffect(() => { node.data = trText(String(value() ?? "")); });
   } else {
-    node.data = String(value ?? "");
+    node.data = trText(String(value ?? ""));
   }
   return node;
 }
@@ -37,7 +38,7 @@ function append(parent: Node, child: Child): void {
     parent.appendChild(txt(child));
     return;
   }
-  parent.appendChild((child as any).nodeType ? (child as Node) : document.createTextNode(String(child)));
+  parent.appendChild((child as any).nodeType ? (child as Node) : document.createTextNode(trText(String(child))));
 }
 
 function setProp(node: Element, key: string, value: any): void {
@@ -67,7 +68,9 @@ function setProp(node: Element, key: string, value: any): void {
   } else if (key === "dataset" && typeof value === "object") {
     for (const [k, v] of Object.entries(value)) (node as HTMLElement).dataset[k] = String(v);
   } else if (key === "text") {
-    node.textContent = String(value);
+    node.textContent = trText(String(value));
+  } else if (key === "title" || key === "placeholder" || key === "aria-label" || key === "data-hint" || key === "alt") {
+    node.setAttribute(key, trText(String(value)));
   } else {
     node.setAttribute(key, value === true ? "" : String(value));
   }
@@ -169,6 +172,12 @@ export function timeAgo(sec: number): string {
   // Store timestamps are milliseconds; accept seconds from older callers too.
   const ms = sec > 1e12 ? sec : sec > 1e10 ? sec : sec * 1000;
   const s = (Date.now() - ms) / 1000;
+  if (isZh()) {
+    if (s < 60) return "刚刚";
+    if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+    if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+    return `${Math.floor(s / 86400)} 天前`;
+  }
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;

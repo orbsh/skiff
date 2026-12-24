@@ -3,6 +3,7 @@
 
 import { el } from "./dom.js";
 import { makeScope, installPush, loadInitialConfig, configNow, request, type Scope } from "./api.js";
+import { setUiLanguage } from "./i18n.js";
 import type { View } from "./view.js";
 import * as page from "./page.js";
 import * as tag from "./tag.js";
@@ -37,6 +38,7 @@ const MODULES: Record<string, { mount: (scope: Scope) => View }> = {
 async function main() {
   installPush();
   await loadInitialConfig();
+  let currentLang = setUiLanguage(configNow().uiLanguage);
   const panel = el("div", { class: "panel", style: `--indent: ${Number(configNow().indent) || 1.4}em` });
   document.body.appendChild(panel);
 
@@ -60,6 +62,13 @@ async function main() {
   rootScope.onConfig((patch) => {
     if (patch.indent != null) panel.style.setProperty("--indent", `${Number(patch.indent) || 1.4}em`);
     if (patch.consoleBg !== undefined || patch.consolePanel !== undefined) publish(currentName);
+    const nextLang = configNow().uiLanguage;
+    if (nextLang && nextLang !== currentLang) {
+      currentLang = setUiLanguage(nextLang);
+      // Labels are built into the DOM; remounting the current surface rebuilds it in the new
+      // language instead of leaving a half-translated screen.
+      show(currentName);
+    }
   });
 
   const show = (name: string) => {

@@ -36,6 +36,8 @@
   }
 
   let cfg = { ...DEFAULTS }
+  let uiLang = 'en'
+  const t = (en, zh) => (uiLang === 'zh' ? zh : en)
   let page = null
   let tags = []
   let pageId = 0
@@ -224,6 +226,10 @@
     }
     if (Array.isArray(c.proxyRules)) proxyRules = c.proxyRules
     if (c.browserProxy !== undefined && c.browserProxy !== null) browserProxy = String(c.browserProxy || '')
+    if (c.uiLanguage !== undefined && c.uiLanguage !== null) {
+      uiLang = c.uiLanguage === 'zh' ? 'zh' : 'en'
+      window.__skiff_ui_lang = uiLang
+    }
     inject()
     paintProxy()
   }
@@ -264,7 +270,7 @@
     return best
   }
   function proxyTitle(p, host) {
-    const lines = [`proxy: ${p.proxy}`, `rule: ${p.rule || '(unnamed)'} · ${p.domain}`]
+    const lines = [`${t('proxy', '代理')}: ${p.proxy}`, `${t('rule', '规则')}: ${p.rule || '(unnamed)'} · ${p.domain}`]
     if (host) lines.push(`host: ${host}`)
     return lines.join('\n')
   }
@@ -766,13 +772,13 @@
     card.replaceChildren()
     const body = document.createElement('div')
     body.className = text ? 'comment-text' : 'comment-empty'
-    body.textContent = text || '还没有评论 — 点击添加'
+    body.textContent = text || t('No comments yet — click to add', '还没有评论 — 点击添加')
     body.addEventListener('click', () => openCommentEditor(anchor))
     card.appendChild(body)
     if (text) {
       const foot = document.createElement('div')
       foot.className = 'comment-foot'
-      foot.textContent = '点击编辑'
+      foot.textContent = t('click to edit', '点击编辑')
       card.appendChild(foot)
     }
     card.style.display = 'block'
@@ -789,7 +795,7 @@
     card.replaceChildren()
     const input = document.createElement('textarea')
     input.className = 'comment-input'
-    input.placeholder = '写评论…'
+    input.placeholder = t('write a comment…', '写评论…')
     input.value = page.comment || ''
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -807,7 +813,7 @@
     actions.className = 'comment-actions'
     const cancel = document.createElement('button')
     cancel.type = 'button'
-    cancel.textContent = '取消'
+    cancel.textContent = t('Cancel', '取消')
     cancel.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -817,7 +823,7 @@
     const save = document.createElement('button')
     save.type = 'button'
     save.className = 'save'
-    save.textContent = '保存'
+    save.textContent = t('Save', '保存')
     save.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -841,7 +847,7 @@
     const r = await ask('/set_comment', { page_id: id, comment: text })
     commentSaving = false
     if (!r || r.ok === false) {
-      flashMessage(r && r.err ? `评论保存失败: ${r.err}` : '评论保存失败')
+      flashMessage(r && r.err ? `${t('comment save failed', '评论保存失败')}: ${r.err}` : t('comment save failed', '评论保存失败'))
       return
     }
     if (page && pageId === id) {

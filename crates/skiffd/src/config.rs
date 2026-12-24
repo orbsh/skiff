@@ -183,6 +183,11 @@ const GROUP_TABLES: &[(&str, &[(&str, &str)])] = &[
         "browser",
         &[("proxy", "browserProxy"), ("search", "browserSearch")],
     ),
+    (
+        // Interface language for the console and browser chrome.
+        "ui",
+        &[("language", "uiLanguage")],
+    ),
 ];
 
 /// The flat keys a KDL group spells, as (child name, key). The console's
@@ -280,6 +285,7 @@ const CHOICES: &[(&str, &[&str])] = &[
     ("scrollbarColor", &["grey", "page"]),
     ("hintHand", &["left", "both", "right"]),
     ("readerTheme", &["auto", "dark", "light"]),
+    ("uiLanguage", &["en", "zh"]),
 ];
 
 /// The allowed strings for a choice key, if it is one.
@@ -409,6 +415,11 @@ const GROUP_META: &[(&str, &str, &str)] = &[
         "How text entered in the address line becomes a URL or a search.",
     ),
     (
+        "ui",
+        "Interface",
+        "Language used by the console and browser chrome.",
+    ),
+    (
         "rail",
         "Console rail",
         "Tabs along the edge of the console.",
@@ -510,6 +521,8 @@ const LABELS: &[(&str, &str)] = &[
     // Browser
     ("browserProxy", "Proxy server"),
     ("browserSearch", "Search URL template"),
+    // Interface
+    ("uiLanguage", "Language"),
     // Reader
     ("readerFontSize", "Text size"),
     ("readerLineWidth", "Column width"),
@@ -759,6 +772,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "browserSearch",
         "URL template used when address-line text is treated as a search query. The placeholder {q} is replaced by the encoded query.",
+    ),
+    (
+        "uiLanguage",
+        "Language of the console and browser chrome. Takes effect immediately; existing pages pick it up when their status bar refreshes.",
     ),
     // Reader
     (

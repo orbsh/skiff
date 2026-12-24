@@ -71,10 +71,13 @@
     return scope;
   };
 
+  const uiT = (en, zh) => (window.__skiff_ui_lang === "zh" ? zh : en);
+
   // The reader page's bookmark control: directly after the pin, only on a `skiff://reader/` page.
   // The reader owns the chapter calculation and the daemon write; the bar only asks it.
   const BookmarkBtn = (props) => {
-    const btn = el("button", { class: "rd bookmark", "data-hint": "书签当前章节", "aria-label": "书签当前章节" });
+    const label = uiT("bookmark current chapter", "书签当前章节");
+    const btn = el("button", { class: "rd bookmark", "data-hint": label, "aria-label": label });
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("width", "13");
     svg.setAttribute("height", "13");
@@ -97,7 +100,8 @@
   };
 
   const CommentBtn = (props) => {
-    const btn = el("button", { class: "rd comment", "data-hint": "评论页面", "aria-label": "评论页面" }, commentGlyph(false));
+    const label = uiT("comment on page", "评论页面");
+    const btn = el("button", { class: "rd comment", "data-hint": label, "aria-label": label }, commentGlyph(false));
     btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); if (props.onOpen) props.onOpen(btn); });
     btn.addEventListener("mouseenter", () => { if (props.onEnter) props.onEnter(btn); });
     btn.addEventListener("mouseleave", () => { if (props.onLeave) props.onLeave(); });

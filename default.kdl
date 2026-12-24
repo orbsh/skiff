@@ -60,6 +60,10 @@ server {
     port 8899
 }
 
+ui {
+    language "en" // en | zh: console and browser-chrome text language
+}
+
 status {
         font "12px monospace"     // status bar font
         height 16                 // status bar height px
