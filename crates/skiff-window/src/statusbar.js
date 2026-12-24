@@ -327,7 +327,14 @@
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-scroll'
     scroll.style.cssText = 'flex:0 0 auto;min-width:3.2em;text-align:right;opacity:0.8'
-    b.append(title, msg, tagsNode, left, prefixNode, proxy, scroll)
+    // The transient prefix, proxy icon and scroll percentage form one tight tail group; the
+    // bar's 12px flex gap then separates it from the left action cluster so the icon reads as
+    // attached to the percentage, not to the buttons.
+    const tail = document.createElement('span')
+    tail.id = 'skiff-bar-tail'
+    tail.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto'
+    tail.append(prefixNode, proxy, scroll)
+    b.append(title, msg, tagsNode, left, tail)
     root.appendChild(b)
 
     el = root
@@ -551,7 +558,11 @@
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-console-scroll'
     scroll.style.cssText = 'flex:0 0 auto;opacity:0.8'
-    b.append(msg, prefixNode, proxy, scroll)
+    const tail = document.createElement('span')
+    tail.id = 'skiff-bar-console-tail'
+    tail.style.cssText = 'display:flex;align-items:center;gap:4px;flex:0 0 auto'
+    tail.append(prefixNode, proxy, scroll)
+    b.append(msg, tail)
     root.appendChild(b)
     consoleBar = b
     consoleMsgEl = msg
