@@ -31,19 +31,28 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 
-/// `argv` handed to CEF, with the switches this process needs.
-///
-/// The strings are kept alive in the same struct as the pointer array that points at them: CEF keeps
-/// the pointer for the life of the process, so dropping either half early is a use-after-free that
-/// would show up as a garbled switch much later.
-pub(crate) struct MainArgs {
-    _strings: Vec<CString>,
-    _pointers: Vec<*mut c_char>,
-    main: cef::MainArgs,
+use cef::*;
+
+/// One enabled proxy rule as the browser receives it: a host rule (`*`/empty = all, suffix like
+/// `example.com`, or `/regex/`) and the proxy address that serves that host.
+#[derive(Clone, Debug)]
+pub struct ProxyRule {
+    pub domain: String,
+    pub proxy: String,
 }
 
-/// The configured proxy for the next CEF launch, trimmed; empty/`none`/`off` = direct.
-static PROXY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[derive(Clone, Debug, Default)]
+struct ProxyState {
+    /// Legacy single `browserProxy` setting; used only when no proxy rules exist.
+    fallback: Option<String>,
+    rules: Vec<ProxyRule>,
+}
+
+/// The configured proxy state for the next preference write. Empty/`none`/`off` = direct.
+static PROXY: std::sync::Mutex<ProxyState> = std::sync::Mutex::new(ProxyState {
+    fallback: None,
+    rules: Vec::new(),
+});
 
 fn normalize_proxy(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -51,64 +60,232 @@ fn normalize_proxy(raw: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn proxy_now() -> Option<String> {
+/// Set the fallback proxy before CEF boots (or when a `/config_changed` carries only `browserProxy`).
+pub fn set_proxy(proxy: Option<&str>) {
     PROXY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+        .fallback = normalize_proxy(proxy);
 }
 
-/// Set the proxy before CEF boots (used by `browse` for the launch switch and the first page).
-pub fn set_proxy(proxy: Option<&str>) {
-    *PROXY
+/// Set the rule list before CEF boots; the daemon only sends enabled rules.
+pub fn set_proxy_rules(rules: Vec<(String, String)>) {
+    let mut out = Vec::new();
+    for (domain, proxy) in rules {
+        if let Some(proxy) = normalize_proxy(Some(&proxy)) {
+            out.push(ProxyRule {
+                domain: domain.trim().to_string(),
+                proxy,
+            });
+        }
+    }
+    PROXY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = normalize_proxy(proxy);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .rules = out;
 }
 
-/// Apply a new `browserProxy` setting at runtime: update the stored value and write the Chromium
-/// `proxy` preference on the global request context. Newly opened pages then use the new proxy
-/// without restarting the browser process; an unsupported preference fails open (old proxy stays).
-pub fn apply_proxy(proxy: Option<&str>) {
-    let normalized = normalize_proxy(proxy);
-    *PROXY
+/// Apply a config change: replace the fallback and rules, then write the `proxy` preference on the
+/// global request context. Newly opened pages/navigations use the new routing without a restart.
+pub fn set_proxy_config(proxy: Option<&str>, rules: Vec<(String, String)>) {
+    set_proxy_rules(rules);
+    set_proxy(proxy);
+    apply_proxy_settings();
+}
+
+/// Write the stored proxy state to CEF's global request context (called at boot and on changes).
+pub fn apply_proxy_settings() {
+    let state = PROXY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized.clone();
-    use cef::{ImplDictionaryValue, ImplPreferenceManager, ImplValue};
-    let Some(context) = cef::request_context_get_global_context() else {
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let Some(context) = request_context_get_global_context() else {
         return;
     };
+    apply_proxy_pref(&context, &state);
+}
+
+/// Kept for callers that only change the single `browserProxy` value.
+pub fn apply_proxy(proxy: Option<&str>) {
+    set_proxy(proxy);
+    apply_proxy_settings();
+}
+
+fn js_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// PAC return value for a configured proxy address: `PROXY host:port`, or `SOCKS5 host:port` for
+/// `socks5://…`/`socks://…`; a leading `http://`/`https://` is dropped (PAC's default scheme is HTTP).
+fn pac_proxy_value(raw: &str) -> Option<String> {
+    let proxy = raw.trim();
+    if proxy.is_empty() || matches!(proxy, "none" | "off") {
+        return None;
+    }
+    if let Some((scheme, rest)) = proxy.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let rest = rest.trim_end_matches('/');
+        if rest.is_empty() {
+            return None;
+        }
+        let keyword = match scheme.as_str() {
+            "socks5" | "socks" => "SOCKS5",
+            "socks4" => "SOCKS4",
+            "http" | "https" => "PROXY",
+            other => return Some(format!("{} {}", other.to_ascii_uppercase(), rest)),
+        };
+        return Some(format!("{keyword} {rest}"));
+    }
+    Some(format!("PROXY {proxy}"))
+}
+
+fn base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn rule_rank(domain: &str) -> i64 {
+    let d = domain.trim();
+    if d.is_empty() || d == "*" {
+        0
+    } else if d.len() >= 2 && d.starts_with('/') && d.ends_with('/') {
+        1000
+    } else {
+        2000 + d.trim_start_matches('.').len() as i64
+    }
+}
+
+fn build_pac(rules: &[ProxyRule]) -> String {
+    let mut sorted: Vec<&ProxyRule> = rules.iter().collect();
+    sorted.sort_by(|a, b| rule_rank(&b.domain).cmp(&rule_rank(&a.domain)));
+    let mut script = String::from(
+        "function FindProxyForURL(url, host) {\n  host = (host || \"\").toLowerCase();\n",
+    );
+    let mut wildcard: Option<String> = None;
+    for rule in sorted {
+        let Some(value) = pac_proxy_value(&rule.proxy) else {
+            continue;
+        };
+        let domain = rule.domain.trim();
+        if domain.is_empty() || domain == "*" {
+            if wildcard.is_none() {
+                wildcard = Some(value);
+            }
+            continue;
+        }
+        if domain.len() >= 2 && domain.starts_with('/') && domain.ends_with('/') {
+            let pattern = &domain[1..domain.len() - 1];
+            script.push_str(&format!(
+                "  if (new RegExp({}).test(host)) return {};\n",
+                js_quote(pattern),
+                js_quote(&value)
+            ));
+            continue;
+        }
+        let suffix = domain.trim_start_matches('.').to_ascii_lowercase();
+        let dotted = format!(".{suffix}");
+        script.push_str(&format!(
+            "  if (host === {} || (host.length > {} && host.slice(host.length - {}) === {})) return {};\n",
+            js_quote(&suffix),
+            dotted.len(),
+            dotted.len(),
+            js_quote(&dotted),
+            js_quote(&value)
+        ));
+    }
+    if let Some(value) = wildcard {
+        script.push_str(&format!("  return {};\n", js_quote(&value)));
+    } else {
+        script.push_str("  return \"DIRECT\";\n");
+    }
+    script.push_str("}\n");
+    script
+}
+
+fn apply_proxy_pref(context: &cef::RequestContext, state: &ProxyState) {
+    use cef::{ImplDictionaryValue, ImplPreferenceManager, ImplValue};
     let Some(mut dict) = cef::dictionary_value_create() else {
         return;
     };
-    let mode = if normalized.is_some() {
-        "fixed_servers"
-    } else {
-        "direct"
-    };
-    dict.set_string(
-        Some(&cef::CefString::from("mode")),
-        Some(&mut cef::CefString::from(mode)),
-    );
-    if let Some(proxy) = normalized {
-        let server = if proxy.contains("://") {
-            proxy
+    let mut mode = "direct";
+    let mut server = None;
+    let mut pac = None;
+    if !state.rules.is_empty() {
+        // Build a PAC only when at least one rule has a usable proxy; otherwise stay direct.
+        let usable: Vec<ProxyRule> = state
+            .rules
+            .iter()
+            .filter(|r| pac_proxy_value(&r.proxy).is_some())
+            .cloned()
+            .collect();
+        if usable.is_empty() {
+            mode = "direct";
+        } else {
+            mode = "pac_script";
+            let script = build_pac(&usable);
+            let encoded = base64(script.as_bytes());
+            pac = Some(format!(
+                "data:application/x-ns-proxy-autoconfig;base64,{encoded}"
+            ));
+        }
+    } else if let Some(proxy) = state.fallback.as_ref() {
+        mode = "fixed_servers";
+        server = Some(if proxy.contains("://") {
+            proxy.clone()
         } else {
             format!("http://{proxy}")
-        };
+        });
+    }
+    dict.set_string(
+        Some(&CefString::from("mode")),
+        Some(&mut CefString::from(mode)),
+    );
+    if let Some(server) = server {
         dict.set_string(
-            Some(&cef::CefString::from("server")),
-            Some(&mut cef::CefString::from(server.as_str())),
+            Some(&CefString::from("server")),
+            Some(&mut CefString::from(server.as_str())),
         );
     }
-    let Some(mut value) = cef::value_create() else {
+    if let Some(pac) = pac {
+        dict.set_string(
+            Some(&CefString::from("pac_url")),
+            Some(&mut CefString::from(pac.as_str())),
+        );
+    }
+    let Some(mut value) = value_create() else {
         return;
     };
-    value.set_dictionary(Some(&mut dict));
-    let name = cef::CefString::from("proxy");
-    let mut error = cef::CefString::default();
+    let set_ok = value.set_dictionary(Some(&mut dict));
+    let name = CefString::from("proxy");
+    let mut error = CefString::from("init");
     let ok = context.set_preference(Some(&name), Some(&mut value), Some(&mut error));
-    if ok == 0 {
-        eprintln!("[proxy] preference update refused: {error}");
+    if ok == 0 || set_ok == 0 {
+        eprintln!("[proxy] preference update failed (set={set_ok}): {error}");
     }
 }
 
@@ -123,14 +300,8 @@ impl MainArgs {
         // CEF switches a caller wants appended go here — children inherit them, because a child is
         // this binary re-executed with its own `--type=…`.
         //
-        // The proxy comes from the daemon's merged config (the `browserProxy` store setting): it is
-        // applied as a request-context preference after initialisation and used here as the
-        // launch-time switch, so the first page sees it even before the preference write lands.
-        // Chromium does not read `http_proxy`; the translation is explicit.
-        if let Some(proxy) = proxy_now() {
-            let switch = format!("--proxy-server={proxy}");
-            strings.push(CString::new(switch).unwrap_or_default());
-        }
+        // No `--proxy-server` switch: that is a command-line preference and locks it read-only. The
+        // proxy lives on the dedicated request context's `proxy` preference instead.
         let mut pointers: Vec<*mut c_char> =
             strings.iter().map(|s| s.as_ptr().cast_mut()).collect();
         let main = cef::MainArgs {

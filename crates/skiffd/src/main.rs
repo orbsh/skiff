@@ -273,6 +273,7 @@ fn collect(url: &str, out: &Path, scripts: bool) -> Result<(), String> {
         }
     }
     skiff_window::set_proxy(store_proxy().as_deref());
+    skiff_window::set_proxy_rules(store_proxy_rules());
     let cache = profile_dir()?;
     let answer = skiff_window::collect(&cache, url, out, scripts)?;
     println!("{answer}");

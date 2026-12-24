@@ -4048,6 +4048,9 @@ wrap_browser_process_handler! {
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
+            // Apply the proxy preference before any browser exists so the first navigation uses it
+            // (the preference write works now that the error string is a writable CefString).
+            crate::apply_proxy_settings();
             // The scheme handler comes after registration and after the context exists; the browser can
             // only load `skiff://` once this has run.
             let mut factory = panel::factory();
@@ -4718,12 +4721,25 @@ pub fn flash(text: &str) {
 /// chrome re-reads the numbers it draws (rail, scrollbar, hints, omnibar, keymap).
 pub fn config_changed(config: Value) {
     set_keybindings(&config);
-    crate::apply_proxy(
-        config
-            .get("browserProxy")
-            .and_then(Value::as_str)
-            .map(str::trim),
-    );
+    let proxy = config
+        .get("browserProxy")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let rules: Vec<(String, String)> = config
+        .get("proxyRules")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|r| r.get("enabled").and_then(Value::as_u64).unwrap_or(1) != 0)
+                .filter_map(|r| {
+                    let domain = r.get("domain").and_then(Value::as_str)?.trim().to_string();
+                    let proxy = r.get("proxy").and_then(Value::as_str)?.trim().to_string();
+                    (!proxy.is_empty()).then_some((domain, proxy))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::set_proxy_config(proxy, rules);
     let payload = config.to_string();
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
