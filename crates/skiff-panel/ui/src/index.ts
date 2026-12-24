@@ -1,4 +1,4 @@
-// The page surface: the index tree with its header, rows, rank fuses, tag capsules and pickers.
+// The index surface: the page tree with its header, rows, rank fuses, tag capsules and pickers.
 // This is the console's main view (a solid-port of lib.rs's page tree on the same DOM helper
 // contract as the other surfaces).
 
@@ -19,7 +19,7 @@ interface RowCtx {
 const PAGE_BATCH = 30;
 const STORE_KEY = "skiff.console.ui";
 const SCROLL_KEY = "skiff.console.page.scroll";
-// Survives the page view unmounting and remounting (app switches surfaces) and page reloads via
+// Survives the index surface unmounting and remounting (app switches surfaces) and page reloads via
 // sessionStorage; a hidden CEF tab that resets its scroller to 0 must not erase the reader's place.
 let rememberedScroll: number | null = null;
 
@@ -106,7 +106,6 @@ export function mount(scope: Scope): View {
   let logEl: HTMLElement | null = null;
   let commentEl: HTMLElement | null = null;
   let ctxMenu: HTMLElement | null = null;
-  let treeLimitTimer = 0;
   let disposals: (() => void)[] = [];
   let userScrollAt = 0;
   let activeEnsureTimer = 0;
@@ -369,12 +368,24 @@ export function mount(scope: Scope): View {
     class: "tree page-tree",
     onScroll: () => {
       rememberScroll();
-      if (tree.scrollTop + tree.clientHeight + 240 >= tree.scrollHeight) {
-        const total = flattenCount();
-        if (limit < total) { limit += PAGE_BATCH; renderTree(); }
-      }
     },
   });
+  // Bottom sentinel: when it enters the tree's viewport (with 240 px of lead) the next batch is
+  // rendered. An observer instead of a scroll-event check — it fires when the console was mounted
+  // hidden (zero height) and is shown later, when the window grows, and when a short first batch
+  // cannot scroll at all.
+  const treeMore = el("div", { class: "tree-more", "aria-hidden": "true" });
+  treeMore.style.height = "1px";
+  const moreObserver = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        if (limit >= flattenCount()) return;
+        limit += PAGE_BATCH;
+        renderTree();
+      }
+    }, { root: tree, rootMargin: "0px 0px 240px 0px" })
+    : null;
   for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) {
     tree.addEventListener(ev, () => { userScrollAt = Date.now(); }, { passive: true });
   }
@@ -920,6 +931,9 @@ export function mount(scope: Scope): View {
       searchSel = 0;
       selectedHitId = 0;
     }
+    // Reset the batch before rendering rows, so a filter/sort change renders with the fresh limit.
+    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${typeFilter}|${[...filters].join(",")}|${qrun}`;
+    if (shape !== lastListShape) { lastListShape = shape; limit = PAGE_BATCH; }
     const rows = flatten(lastTree, limit);
     for (const d of disposals) d();
     disposals = [];
@@ -931,15 +945,13 @@ export function mount(scope: Scope): View {
     tree.scrollTop = keepScroll;
     searchCount.textContent = qrun ? `${searchHits.length ? searchSel + 1 : 0}/${searchHits.length}` : "";
     updateHeader();
-    // Fill the viewport without waiting for a scroll: a short first batch still needs a next one.
-    const shape = `${sortBy}|${sortDesc}|${thrImp}|${thrUrg}|${pageFilter}|${typeFilter}|${[...filters].join(",")}|${qrun}`;
-    if (shape !== lastListShape) { lastListShape = shape; limit = PAGE_BATCH; }
-    if (tree.clientHeight > 0 && tree.scrollHeight <= tree.clientHeight + 240) {
-      const total = flattenCount();
-      if (limit < total) {
-        if (treeLimitTimer) clearTimeout(treeLimitTimer);
-        treeLimitTimer = window.setTimeout(() => { limit += PAGE_BATCH; renderTree(); }, 16);
-      }
+    // Re-arm the bottom sentinel when more rows remain. The observer fires right away if it is
+    // already inside the viewport, so a short first batch (or a hidden-then-shown console) keeps
+    // filling until the viewport has content; when it is below the fold it fires near the bottom.
+    moreObserver?.disconnect();
+    if (limit < flattenCount()) {
+      tree.appendChild(treeMore);
+      moreObserver?.observe(treeMore);
     }
   };
 
@@ -1133,7 +1145,7 @@ export function mount(scope: Scope): View {
         delete (window as any).__skiff_console_search;
       }
       hideLog(); hideShot(); hideComment(); hideCtxMenu();
-      if (treeLimitTimer) clearTimeout(treeLimitTimer);
+      moreObserver?.disconnect();
       if (activeEnsureTimer) clearTimeout(activeEnsureTimer);
       if (returnTimer) clearTimeout(returnTimer);
       document.removeEventListener("contextmenu", onContextMenu);

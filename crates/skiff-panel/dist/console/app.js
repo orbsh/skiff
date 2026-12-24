@@ -3,7 +3,7 @@
 import { el } from "./dom.js";
 import { makeScope, installPush, loadInitialConfig, configNow, request } from "./api.js";
 import { setUiLanguage } from "./i18n.js";
-import * as page from "./page.js";
+import * as index from "./index.js";
 import * as tag from "./tag.js";
 import * as event from "./event.js";
 import * as extractor from "./extractor.js";
@@ -14,7 +14,7 @@ import * as proxy from "./proxy.js";
 import * as hook from "./hook.js";
 import * as setting from "./setting.js";
 import * as about from "./about.js";
-const BANDS = ["page", "tag", "event", "extractor", "adblock", "modifier", "profile", "proxy", "hook", "setting", "about"];
+const BANDS = ["index", "tag", "event", "extractor", "adblock", "modifier", "profile", "proxy", "hook", "setting", "about"];
 // The console chip alternates the console's page background and card/popover background per
 // surface instead of giving each surface its own colour. The theme owns both colours; the shipped
 // defaults stand in only when the config read failed.
@@ -27,7 +27,7 @@ const sectionList = () => {
     return BANDS.map((name, i) => ({ name, colour: tones[i % 2] }));
 };
 const MODULES = {
-    page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about,
+    index, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about,
 };
 async function main() {
     installPush();
@@ -36,7 +36,7 @@ async function main() {
     const panel = el("div", { class: "panel", style: `--indent: ${Number(configNow().indent) || 1.4}em` });
     document.body.appendChild(panel);
     const rootScope = makeScope();
-    let currentName = "page";
+    let currentName = "index";
     let currentView = null;
     let currentScope = null;
     const publish = (name) => {
@@ -120,8 +120,8 @@ async function main() {
     };
     window.__skiff_sections = sectionList();
     window.__skiff_view = currentName;
-    publish("page");
-    show("page");
+    publish("index");
+    show("index");
 }
 main().catch((e) => {
     console.error(e);

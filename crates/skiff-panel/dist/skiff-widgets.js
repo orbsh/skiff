@@ -1,5 +1,5 @@
 (() => {
-  // crates/skiff-panel/ui/src/i18n.ts
+  // src/i18n.ts
   var lang = "en";
   var ZH = {
     // ---- shared / module chrome ----
@@ -55,7 +55,7 @@
     "\uFF0B new proxy": "\uFF0B \u65B0\u5EFA\u4EE3\u7406\u89C4\u5219",
     "page profiles": "\u9875\u9762\u914D\u7F6E",
     "proxy rules": "\u4EE3\u7406\u89C4\u5219",
-    // ---- page view ----
+    // ---- index view ----
     "filter titles \u2014 Tab/\u2193 selects, Enter opens": "\u7B5B\u9009\u6807\u9898 \u2014 Tab/\u2193 \u9009\u62E9\uFF0CEnter \u6253\u5F00",
     "close search (Esc)": "\u5173\u95ED\u641C\u7D22\uFF08Esc\uFF09",
     "close search": "\u5173\u95ED\u641C\u7D22",
@@ -360,7 +360,7 @@
     return text;
   }
 
-  // crates/skiff-panel/ui/src/dom.ts
+  // src/dom.ts
   var S = window.__skiff_solid;
   var createSignal = S.createSignal;
   var createEffect = S.createEffect;
@@ -471,7 +471,7 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  // crates/skiff-panel/ui/src/widgets.ts
+  // src/widgets.ts
   var FLAME_VIEWBOX = "-6.5 -19 288 288";
   var STAR = "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z";
   var HEART = "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5z";
@@ -1015,7 +1015,7 @@
     return { el: host, setRows, setChosen, close, keep, leave };
   }
 
-  // crates/skiff-panel/ui/page-widgets.ts
+  // page-widgets.ts
   window.SkiffWidgets = {
     Mark,
     Pin,

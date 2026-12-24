@@ -324,7 +324,7 @@ pub(crate) fn browser_command(request: &str, browser: Option<&Browser>) -> Optio
             let view = value
                 .get("view")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("page");
+                .unwrap_or("index");
             Some(crate::app::console_view(browser, view))
         }
         // The page the reader is looking at in this window: the console asks once when its panel

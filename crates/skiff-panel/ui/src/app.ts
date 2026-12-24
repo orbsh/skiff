@@ -5,7 +5,7 @@ import { el } from "./dom.js";
 import { makeScope, installPush, loadInitialConfig, configNow, request, type Scope } from "./api.js";
 import { setUiLanguage } from "./i18n.js";
 import type { View } from "./view.js";
-import * as page from "./page.js";
+import * as index from "./index.js";
 import * as tag from "./tag.js";
 import * as event from "./event.js";
 import * as extractor from "./extractor.js";
@@ -17,7 +17,7 @@ import * as hook from "./hook.js";
 import * as setting from "./setting.js";
 import * as about from "./about.js";
 
-const BANDS = ["page", "tag", "event", "extractor", "adblock", "modifier", "profile", "proxy", "hook", "setting", "about"];
+const BANDS = ["index", "tag", "event", "extractor", "adblock", "modifier", "profile", "proxy", "hook", "setting", "about"];
 
 // The console chip alternates the console's page background and card/popover background per
 // surface instead of giving each surface its own colour. The theme owns both colours; the shipped
@@ -32,7 +32,7 @@ const sectionList = () => {
 };
 
 const MODULES: Record<string, { mount: (scope: Scope) => View }> = {
-  page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about,
+  index, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about,
 };
 
 async function main() {
@@ -44,7 +44,7 @@ async function main() {
 
   const rootScope = makeScope();
 
-  let currentName = "page";
+  let currentName = "index";
   let currentView: View | null = null;
   let currentScope: Scope | null = null;
 
@@ -113,8 +113,8 @@ async function main() {
   };
   (window as any).__skiff_sections = sectionList();
   (window as any).__skiff_view = currentName;
-  publish("page");
-  show("page");
+  publish("index");
+  show("index");
 }
 
 main().catch((e) => {

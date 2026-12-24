@@ -7,9 +7,9 @@ one chip; the console is a **group** whose internal surfaces share one chip. Ame
 
 ## The window
 
-A window holds a **strip** of tabs. A tab is a browser view: its own browser, its own history, its own
-scroll position. Switching tabs hides one view and shows another — nothing reloads, because a tab that
-reloads is a bookmark.
+A window holds a **strip** of tabs. A **page** is the store row; a **view** is that page running in
+the window — what a tab holds: its own browser, its own history, its own scroll position. Switching
+tabs hides one view and shows another — nothing reloads, because a tab that reloads is a bookmark.
 
 The **console is a tab like any other**, at the internal address `skiff://panel/`. It is not a special
 window, not a side panel, not a modal: it can be closed, reopened, and found again from any page. Two
@@ -19,7 +19,7 @@ things follow, and both are the point:
   can open the console;
 - a key that finds the console is a tab lookup, not a mode switch.
 
-The console's `PAGE` view keeps showing **every row**, not only the open ones. It is the archive with a
+The console's **index** surface keeps showing **every row**, not only the open ones. It is the archive with a
 marker on what happens to be open; hiding closed rows would make it a task switcher, which is not what
 it is for. One row is the active page — the visible tab of the focused window (a window instance,
 see ADR-0011) — and it wears the console's selection mark (chip colour + amber edge), not a row
@@ -31,10 +31,10 @@ main is not told what a sidecar is showing.
 
 Pages opened from the console or a hint land in the strip of the window they were opened in, the
 console included. Every window is a **window instance** (ADR-0011): `0` is main and `N` is sidecar N;
-each has its own strip, and a page opened in another instance appears in the console's `PAGE` view
+each has its own strip, and a page opened in another instance appears in the console's **index** surface
 and the `p` list marked with that instance (square for main, numbered four corners for sidecar N).
 
-A tab is one browser view: tiling inside a tab (ADR-0009) was withdrawn with ADR-0011; side-by-side
+A tab holds one view: tiling inside a tab (ADR-0009) was withdrawn with ADR-0011; side-by-side
 pages are separate window instances that the WM arranges.
 
 ## The rail

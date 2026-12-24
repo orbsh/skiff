@@ -75,7 +75,7 @@ const ZH = {
     "＋ new proxy": "＋ 新建代理规则",
     "page profiles": "页面配置",
     "proxy rules": "代理规则",
-    // ---- page view ----
+    // ---- index view ----
     "filter titles — Tab/↓ selects, Enter opens": "筛选标题 — Tab/↓ 选择，Enter 打开",
     "close search (Esc)": "关闭搜索（Esc）",
     "close search": "关闭搜索",

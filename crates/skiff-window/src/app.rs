@@ -771,7 +771,7 @@ impl Strip {
 
     /// The console's tab, made if this strip has none. Bare `a` is the reason it exists as a function:
     /// the console is not a special window, so finding it is a tab lookup — and `a` goes to the
-    /// **index** surface (`page`), not wherever the console was left (setting/hook/…).
+    /// **index** surface (`index`), not wherever the console was left (setting/hook/…).
     fn console(&self) {
         if let Some(index) = self
             .tabs
@@ -2112,10 +2112,10 @@ fn console(browser: Option<&mut Browser>) -> bool {
     }
 }
 
-/// `a` lands on the index (the console's first surface, `page`), even when the console tab was last
+/// `a` lands on the index (the console's first surface, `index`), even when the console tab was last
 /// left on another surface such as settings. If the console is still loading, its default surface is
-/// already `page`, so the guard only has to avoid throwing before it renders.
-const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"page\")";
+/// already `index`, so the guard only has to avoid throwing before it renders.
+const INDEX_CALL: &str = "window.__skiff_set_view && window.__skiff_set_view(\"index\")";
 
 /// `Alt+a`: the console's surfaces as a prefilled `console ` line in the omnibar, from whatever page
 /// the reader is on. Nothing here knows their names — the console is the one thing that does.
@@ -5166,7 +5166,7 @@ pub fn console_view(browser: Option<&Browser>, view: &str) -> String {
         .position(|tab| tab.url().starts_with(CONSOLE));
     let Some(index) = found else {
         strip.open(CONSOLE, true, 0);
-        return json!({ "ok": true, "opened": true, "view": "page" }).to_string();
+        return json!({ "ok": true, "opened": true, "view": "index" }).to_string();
     };
     strip.show(index);
     let frame = strip.tabs.borrow()[index]
