@@ -701,6 +701,46 @@ const TITLE_JS: &str = r#"
 })()
 "#;
 
+// The page-side decide-before-extract half: enabled profiles are matched in the same order the
+// markdown reader uses (suffix > /regex/ > *, selector/text conditions on the live DOM), and only
+// the best match's `generate_md` flag decides whether capture writes pages/<id>/index.md.
+const MD_RULE_JS: &str = r#"
+window.__skiff_md_wanted = function () {
+  const host = (location.hostname || '').toLowerCase();
+  const profiles = Array.isArray(window.__skiff_profiles) ? window.__skiff_profiles : [];
+  const isRe = (s) => { const t = String(s || '').trim(); return t.length >= 2 && t.startsWith('/') && t.endsWith('/'); };
+  const textOk = (pat, hay) => {
+    const t = String(pat || '');
+    if (!t) return true;
+    if (isRe(t)) { try { return new RegExp(t.slice(1, -1)).test(String(hay || '')); } catch (_) { return false; } }
+    return String(hay || '').includes(t);
+  };
+  let best = null, bestScore = -1;
+  for (const p of profiles) {
+    if (Number(p.enabled) !== 1) continue;
+    const d = String(p.domain || '').trim();
+    let score;
+    if (!d || d === '*') score = 0;
+    else if (isRe(d)) { try { score = new RegExp(d.slice(1, -1)).test(host) ? 100 : -1; } catch (_) { score = -1; } }
+    else {
+      const suf = d.replace(/^\./, '').toLowerCase();
+      score = host === suf || host.endsWith('.' + suf) ? 1000 + suf.length : -1;
+    }
+    if (score < 0) continue;
+    const sel = String(p.selector || '').trim();
+    const txt = String(p.text || '');
+    if (sel) {
+      let node = null;
+      try { node = document.querySelector(sel); } catch (_) { node = null; }
+      if (!node) continue;
+      if (txt && !textOk(txt, node.textContent || '')) continue;
+    } else if (txt && !textOk(txt, (document.body && document.body.innerText) || '')) continue;
+    if (score >= bestScore) { best = p; bestScore = score; }
+  }
+  return !!(best && Number(best.generate_md) === 1);
+};
+"#;
+
 // Ask the load-end page for its markdown once: rules from the daemon in this process, markdown.js
 // compiled in, then the page's own `__skiff_capture_now()` sends the payload to the daemon
 // (`/page_md_capture`), which stores it under pages/<id>/index.md.
@@ -733,6 +773,11 @@ wrap_task! {
                 .ok()
                 .and_then(|v| v.get("rules").cloned())
                 .unwrap_or_else(|| serde_json::json!({}));
+            let profiles_answer = crate::ipc::daemon(r#"{"verb":"/profile_list"}"#);
+            let profiles_value = serde_json::from_str::<serde_json::Value>(&profiles_answer)
+                .ok()
+                .and_then(|v| v.get("profiles").cloned())
+                .unwrap_or_else(|| serde_json::json!([]));
             let page_id = JOBS.with(|jobs| {
                 jobs.borrow().get(&self.job).map(|job| job.page_id).unwrap_or(0)
             });
@@ -740,11 +785,16 @@ wrap_task! {
                 "window.__skiff_capture = {{job: {}, page_id: {page_id}}}",
                 self.job
             );
+            let profile_setup = format!(
+                "window.__skiff_profiles = {profiles_value};{}",
+                MD_RULE_JS
+            );
             for script in [
                 crate::ipc::MARKDOWN.to_string(),
                 setup,
+                profile_setup,
                 format!("window.__skiff_rules && window.__skiff_rules({rules_value})"),
-                "window.__skiff_capture_now && window.__skiff_capture_now()".to_string(),
+                "window.__skiff_md_wanted && window.__skiff_md_wanted() && window.__skiff_capture_now && window.__skiff_capture_now()".to_string(),
             ] {
                 frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
             }

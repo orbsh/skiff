@@ -46,9 +46,12 @@
   let tagsEl = null
   let leftEl = null
   let prefixEl = null
+  let proxyEl = null
   let scrollEl = null
   let ui = null
   let tagUi = null
+  let proxyRules = []
+  let browserProxy = ''
   let sig = ''
   let hint = ''
   let link = ''
@@ -62,6 +65,7 @@
   let consoleBar = null
   let consoleMsgEl = null
   let consolePrefixEl = null
+  let consoleProxyEl = null
   let consoleScrollEl = null
   let consoleHint = ''
   let prefix = ''
@@ -218,8 +222,69 @@
     for (const k of Object.keys(DEFAULTS)) {
       if (c[k] !== undefined && c[k] !== null) cfg[k] = c[k]
     }
+    if (Array.isArray(c.proxyRules)) proxyRules = c.proxyRules
+    if (c.browserProxy !== undefined && c.browserProxy !== null) browserProxy = String(c.browserProxy || '')
     inject()
+    paintProxy()
   }
+
+  // Which proxy applies to `host`? Proxy rules carry the same shape as page profiles: `*`/empty,
+  // a host suffix or /regex/. With rules present, no match is DIRECT; without rules a legacy
+  // browserProxy setting is the single-proxy fallback.
+  function isRegexRule(s) {
+    const t = String(s || '').trim()
+    return t.length >= 2 && t.startsWith('/') && t.endsWith('/')
+  }
+  function effectiveProxy(host) {
+    const h = String(host || '').toLowerCase()
+    const rules = proxyRules.filter((r) => r && Number(r.enabled) !== 0 && String(r.proxy || '').trim())
+    if (!rules.length) {
+      const p = String(browserProxy || '').trim()
+      if (!p || p === 'none' || p === 'off') return null
+      return { proxy: p, rule: 'browserProxy', domain: '*' }
+    }
+    let best = null
+    let bestScore = -1
+    for (const r of rules) {
+      const d = String(r.domain || '').trim()
+      let score
+      if (!d || d === '*') score = 0
+      else if (isRegexRule(d)) {
+        try { score = new RegExp(d.slice(1, -1)).test(h) ? 100 : -1 } catch (_) { score = -1 }
+      } else {
+        const suf = d.replace(/^\./, '').toLowerCase()
+        score = h && (h === suf || h.endsWith('.' + suf)) ? 1000 + suf.length : -1
+      }
+      if (score < 0) continue
+      if (score >= bestScore) {
+        best = { proxy: String(r.proxy).trim(), rule: r.name || '', domain: d || '*' }
+        bestScore = score
+      }
+    }
+    return best
+  }
+  function proxyTitle(p, host) {
+    const lines = [`proxy: ${p.proxy}`, `rule: ${p.rule || '(unnamed)'} · ${p.domain}`]
+    if (host) lines.push(`host: ${host}`)
+    return lines.join('\n')
+  }
+  function paintProxy() {
+    const set = (el, host) => {
+      if (!el) return
+      const p = effectiveProxy(host)
+      if (!p) {
+        el.style.display = 'none'
+        el.title = ''
+        return
+      }
+      el.style.display = 'inline-flex'
+      el.title = proxyTitle(p, host)
+      el.setAttribute('aria-label', `proxy ${p.proxy}`)
+    }
+    set(proxyEl, location.hostname)
+    set(consoleProxyEl, location.hostname)
+  }
+  const PROXY_ICON = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true" style="display:block"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-2.7a15.5 15.5 0 0 0-1.4-3.4A8.1 8.1 0 0 1 18.9 8zM12 4c.7 1 1.3 2.4 1.7 4h-3.4C10.7 6.4 11.3 5 12 4zM4.3 14a8.2 8.2 0 0 1 0-4h3.1a16 16 0 0 0 0 4H4.3zm.8 2h2.7c.3 1.2.8 2.3 1.4 3.4A8.1 8.1 0 0 1 5.1 16zm2.7-8H5.1a8.1 8.1 0 0 1 4.1-3.4A15.5 15.5 0 0 0 7.8 8zM12 20c-.7-1-1.3-2.4-1.7-4h3.4c-.4 1.6-1 3-1.7 4zm2.3-6H9.7a14 14 0 0 1 0-4h4.6a14 14 0 0 1 0 4zm.5 5.4c.6-1.1 1.1-2.2 1.4-3.4h2.7a8.1 8.1 0 0 1-4.1 3.4zm1.8-5.4a16 16 0 0 0 0-4h3.1a8.2 8.2 0 0 1 0 4h-3.1z"/></svg>'
   async function loadConfig() {
     const r = await ask('/config')
     if (r && r.config) applyConfig(r.config)
@@ -249,10 +314,14 @@
     const prefixNode = document.createElement('span')
     prefixNode.id = 'skiff-bar-prefix'
     prefixNode.style.cssText = 'display:none;flex:0 0 auto;padding:0 4px;border-radius:2px;font-weight:600;background:var(--skiff-prefix-bg);color:var(--skiff-prefix-fg)'
+    const proxy = document.createElement('span')
+    proxy.id = 'skiff-bar-proxy'
+    proxy.style.cssText = 'display:none;flex:0 0 auto;align-items:center;opacity:0.8;pointer-events:auto;cursor:default'
+    proxy.innerHTML = PROXY_ICON
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-scroll'
     scroll.style.cssText = 'flex:0 0 auto;min-width:3.2em;text-align:right;opacity:0.8'
-    b.append(title, msg, tagsNode, left, prefixNode, scroll)
+    b.append(title, msg, tagsNode, left, prefixNode, proxy, scroll)
     root.appendChild(b)
 
     el = root
@@ -262,7 +331,9 @@
     tagsEl = tagsNode
     leftEl = left
     prefixEl = prefixNode
+    proxyEl = proxy
     scrollEl = scroll
+    paintProxy()
 
     b.addEventListener('mouseover', (e) => {
       const t = e.target.closest ? e.target.closest('[data-hint]') : null
@@ -439,12 +510,13 @@
     }
     if (consoleScrollEl) consoleScrollEl.textContent = pos
     paintPrefix()
+    paintProxy()
     const text = message || consoleHint || ''
     if (consoleMsgEl) {
       consoleMsgEl.textContent = text
       consoleMsgEl.style.display = text ? '' : 'none'
     }
-    consoleBar.style.display = text || pos || prefix ? 'inline-flex' : 'none'
+    consoleBar.style.display = text || pos || prefix || effectiveProxy(location.hostname) ? 'inline-flex' : 'none'
   }
 
   function mountConsole() {
@@ -466,14 +538,19 @@
     const prefixNode = document.createElement('span')
     prefixNode.id = 'skiff-bar-console-prefix'
     prefixNode.style.cssText = 'display:none;flex:0 0 auto;padding:0 4px;border-radius:2px;font-weight:600;background:var(--skiff-prefix-bg);color:var(--skiff-prefix-fg)'
+    const proxy = document.createElement('span')
+    proxy.id = 'skiff-bar-console-proxy'
+    proxy.style.cssText = 'display:none;flex:0 0 auto;align-items:center;opacity:0.8;pointer-events:auto;cursor:default'
+    proxy.innerHTML = PROXY_ICON
     const scroll = document.createElement('span')
     scroll.id = 'skiff-bar-console-scroll'
     scroll.style.cssText = 'flex:0 0 auto;opacity:0.8'
-    b.append(msg, prefixNode, scroll)
+    b.append(msg, prefixNode, proxy, scroll)
     root.appendChild(b)
     consoleBar = b
     consoleMsgEl = msg
     consolePrefixEl = prefixNode
+    consoleProxyEl = proxy
     consoleScrollEl = scroll
     const hoverHint = (event) => {
       const node = event.target && event.target.closest ? event.target : null

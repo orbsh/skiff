@@ -171,7 +171,7 @@ html[data-reader="md"] #reader-root {
   width: 100%;
   max-width: none;
   margin: 0;
-  padding: 3em clamp(0.5em, 1.2vw, 1.25em) 5em;
+  padding: 3em var(--md-margin-x, clamp(0.5em, 1.2vw, 1.25em)) 5em;
   background: var(--md-bg);
   color: var(--md-fg);
   box-shadow: none;

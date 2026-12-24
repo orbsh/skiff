@@ -78,7 +78,7 @@ export async function bootMd(ctx) {
   let scrollScheduled = false
   let lastSaved = ''
   let activeProfile = null
-  let mdFormat = { theme: 'anthropic', style: 'web', font_size: 0 }
+  let mdFormat = { theme: 'anthropic', style: 'web', font_size: 0, margin: 0 }
   const docBase = String(meta.url || location.href).split('#')[0]
 
   // ------------------------------ format / profiles ------------------------------
@@ -137,7 +137,7 @@ export async function bootMd(ctx) {
     return score
   }
 
-  function applyMdFormat(themeId, styleId, fontSize) {
+  function applyMdFormat(themeId, styleId, fontSize, marginPx) {
     const theme = MD_THEMES[themeId] || MD_THEMES.anthropic
     const chosenTheme = MD_THEMES[themeId] ? themeId : 'anthropic'
     const style = MD_STYLES[styleId] ? styleId : 'web'
@@ -155,11 +155,16 @@ export async function bootMd(ctx) {
     s.setProperty('--md-rule', theme.rule)
     s.setProperty('--md-code', theme.code)
     s.setProperty('--md-accent', theme.accent)
+    const margin = Number(marginPx) > 0 && Number.isFinite(Number(marginPx))
+      ? Math.round(Math.min(480, Math.max(0, Number(marginPx))))
+      : 0
+    if (margin > 0) s.setProperty('--md-margin-x', margin + 'px')
+    else s.removeProperty('--md-margin-x')
     applyFont()
   }
 
   // Apply the default immediately so the document never flashes the old card/white palette.
-  applyMdFormat('anthropic', 'web', 0)
+  applyMdFormat('anthropic', 'web', 0, 0)
 
   const safeDecode = (text) => {
     try {
@@ -421,6 +426,7 @@ export async function bootMd(ctx) {
   let menuTheme = null
   let menuStyle = null
   let menuSize = null
+  let menuMargin = null
 
   const profileRuleSummary = (p) => {
     if (!p) return 'default (built-in)'
@@ -435,6 +441,7 @@ export async function bootMd(ctx) {
     if (menuTheme) menuTheme.value = mdFormat.theme
     if (menuStyle) menuStyle.value = mdFormat.style
     if (menuSize) menuSize.value = mdFormat.font_size ? String(mdFormat.font_size) : ''
+    if (menuMargin) menuMargin.value = mdFormat.margin ? String(mdFormat.margin) : ''
   }
 
   const saveActiveProfile = async () => {
@@ -451,6 +458,8 @@ export async function bootMd(ctx) {
       theme: mdFormat.theme,
       style: mdFormat.style,
       font_size: mdFormat.font_size || 0,
+      margin: mdFormat.margin || 0,
+      generate_md: activeProfile ? activeProfile.generate_md || 0 : 0,
     }
     const answer = await ask('/profile_set', body).catch(() => null)
     if (answer && answer.ok) {
@@ -463,7 +472,7 @@ export async function bootMd(ctx) {
 
   const changeFormat = (patch) => {
     mdFormat = { ...mdFormat, ...patch }
-    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size)
+    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size, mdFormat.margin)
     saveActiveProfile()
   }
 
@@ -534,7 +543,25 @@ export async function bootMd(ctx) {
       menuSize.value = size ? String(size) : ''
       changeFormat({ font_size: size })
     })
-    panel.append(title, whoEl, row('theme', menuTheme), row('style', menuStyle), row('size px', menuSize))
+    menuMargin = document.createElement('input')
+    menuMargin.className = 'md-fab-in md-fab-size'
+    menuMargin.type = 'number'
+    menuMargin.min = '0'
+    menuMargin.max = '480'
+    menuMargin.step = '1'
+    menuMargin.placeholder = 'auto'
+    menuMargin.addEventListener('change', () => {
+      const raw = menuMargin.value.trim()
+      const n = raw === '' ? 0 : Number(raw)
+      if (!Number.isFinite(n)) {
+        syncMenu()
+        return
+      }
+      const margin = n <= 0 ? 0 : Math.round(Math.min(480, Math.max(0, n)))
+      menuMargin.value = margin ? String(margin) : ''
+      changeFormat({ margin })
+    })
+    panel.append(title, whoEl, row('theme', menuTheme), row('style', menuStyle), row('size px', menuSize), row('margin px', menuMargin))
     fab.append(btn, panel)
     document.body.appendChild(fab)
     syncMenu()
@@ -559,8 +586,9 @@ export async function bootMd(ctx) {
       theme: best && MD_THEMES[best.theme] ? best.theme : 'anthropic',
       style: best && MD_STYLES[best.style] ? best.style : 'web',
       font_size: best && Number(best.font_size) > 0 ? Number(best.font_size) : 0,
+      margin: best && Number(best.margin) > 0 ? Number(best.margin) : 0,
     }
-    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size)
+    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size, mdFormat.margin)
   } catch (_) {}
   buildMenu()
 

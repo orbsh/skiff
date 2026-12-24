@@ -218,6 +218,75 @@ impl MatchRule {
     }
 }
 
+/// The profile row's full stored rule: the shared match condition plus markdown-only settings
+/// (`margin`, `generate_md`). Existing rows without the extra keys decode with zero defaults, so
+/// the Profile table layout does not change (no layout cutover).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileRule {
+    pub rule: MatchRule,
+    pub margin: u64,
+    pub generate_md: u8,
+}
+
+pub fn parse_profile_matches(text: &str) -> Result<ProfileRule, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(ProfileRule::default());
+    }
+    let value: Value = serde_json::from_str(t).map_err(|e| format!("bad profile rule: {e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "bad profile rule: expected an object".to_string())?;
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "domain" | "selector" | "text" | "margin" | "generate_md"
+        ) {
+            return Err(format!("bad profile rule: unknown field {key:?}"));
+        }
+    }
+    let s = |k: &str| -> Result<String, String> {
+        match obj.get(k) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(v)) => Ok(v.clone()),
+            Some(_) => Err(format!("bad profile rule: {k} must be a string")),
+        }
+    };
+    let margin = match obj.get("margin") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| "bad profile rule: margin must be a non-negative integer".to_string())?,
+        Some(_) => return Err("bad profile rule: margin must be a non-negative integer".into()),
+    };
+    let generate_md = match obj.get("generate_md") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Bool(b)) => u8::from(*b),
+        Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(0),
+        Some(_) => return Err("bad profile rule: generate_md must be a bool".into()),
+    };
+    Ok(ProfileRule {
+        rule: MatchRule {
+            domain: s("domain")?,
+            selector: s("selector")?,
+            text: s("text")?,
+        },
+        margin,
+        generate_md,
+    })
+}
+
+pub fn profile_matches_json(rule: &MatchRule, margin: u64, generate_md: u8) -> String {
+    json!({
+        "domain": rule.domain,
+        "selector": rule.selector,
+        "text": rule.text,
+        "margin": margin,
+        "generate_md": generate_md != 0,
+    })
+    .to_string()
+}
+
 /// `/pattern/` → `Some("pattern")`; anything else is not a regex.
 fn regex_body(s: &str) -> Option<&str> {
     let t = s.trim();

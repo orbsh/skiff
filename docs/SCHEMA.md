@@ -171,8 +171,11 @@ declaration were removed from the code, and the ns stays retired (not reused for
 
 - key: `id: u64` (auto-increment via the `profile_id` counter).
 - payload: `name` (handle + upsert identity), `matches` (the shared rule condition JSON
-  `{domain, selector, text}`), `theme` (palette preset), `style` (typography preset), `font_size`
-  (px; 0 = inherit the `reader.fontSize` setting), `enabled` (u8 0/1), `updated_at`.
+  `{domain, selector, text, margin?, generate_md?}`: `margin` is the left/right page margin in px
+  (0 = built-in small gutter) and `generate_md` (bool) says whether a matching page's capture
+  writes `pages/<id>/index.md`; absent keys default to 0/false so old rows need no layout cutover),
+  `theme` (palette preset), `style` (typography preset), `font_size` (px; 0 = inherit the
+  `reader.fontSize` setting), `enabled` (u8 0/1), `updated_at`.
 - access method: `by_name` func index on `name`; verbs `/profile_set` / `/profile_list` /
   `/profile_delete`, edited by the console's own `profile` surface (immediately after `modifier`);
   `/config_export` / `/config_import` include `profile { }` blocks.
@@ -186,7 +189,11 @@ declaration were removed from the code, and the ns stays retired (not reused for
   evaluated against the rendered markdown article; an absent selector or failed text does not
   match. No profiles at all = built-in Anthropic beige + web style. The top-left gear in the reader
   edits the active profile (or creates `default` with `domain "*"` when none matched), saving
-  through `/profile_set`.
+  through `/profile_set`; the console editor groups theme/style/size/margin and `generate_md` under
+  a **Markdown** group. Markdown capture is gated page-side by the same profile matching: default is
+  no `index.md`; one-shot seeded defaults enable it for `mp.weixin.qq.com` (`wechat`) and pages with
+  an `article:not(.md-doc)` node (`blog`), both ordinary editable/deletable rows. The gear menu
+  also edits `margin`.
 
 ### ProxyRule (ns 20)
 
@@ -201,9 +208,11 @@ declaration were removed from the code, and the ns stays retired (not reused for
   `proxyRules`; the browser compiles them into one PAC script (`mode: pac_script`, data URL) and
   writes the global request context's `proxy` preference, so rule edits apply without a restart.
   Specificity: host suffix (longest first) > `/regex/` > `*`; no match = DIRECT. A `*` rule routes
-  all unmatched traffic to one proxy. When no rules exist, `browserProxy` in Setting is the legacy
-  single-proxy fallback (`fixed_servers`, absent = direct). `skiffd::rules::validate_proxy_domain`
-  / `validate_proxy` own validation.
+  all unmatched traffic to one proxy. At startup a legacy non-empty `browserProxy` setting is
+  migrated once into a `*` rule named `default` and cleared, so the proxy page always shows what
+  routes traffic; with no rules and no legacy setting the browser is DIRECT. `skiffd::rules::validate_proxy_domain`
+  / `validate_proxy` own validation. The status bar shows a globe icon left of the scroll percentage
+  whenever the current host has an effective proxy, with the proxy/rule/host in its hover title.
 
 ### AdRule (ns 10)
 
@@ -248,7 +257,7 @@ declaration were removed from the code, and the ns stays retired (not reused for
   store ← `default.kdl` ← `config.kdl`. A table rather than one JSON blob: the console saves one key
   at a time, and a blob would make each save a read-modify-write of the whole set. Verbs:
   `/setting_set`, `/setting_reset` (by group or key), `/setting_ls`. `browserProxy` has no default
-  value (absent = direct). `/config_export` renders this table's overrides (sparse) — with the other
+  value (absent = direct) and is legacy: startup migrates it into a `*` proxy rule and clears it. `/config_export` renders this table's overrides (sparse) — with the other
   config tables — as KDL; `/config_import {kdl, mode: merge|overwrite}` validates then applies it.
   Launch-time bootstrap (`paths.data`, `server.port`) stays in `config.kdl` and never enters the
   store.

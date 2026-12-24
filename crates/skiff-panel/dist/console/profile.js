@@ -20,7 +20,14 @@ const PROFILE_STYLES = [
     ["mono", "Mono"],
 ];
 function profileSummary(p) {
-    return `${p.theme || "anthropic"} · ${p.style || "web"} · ${p.font_size ? `${p.font_size}px` : "default size"}`;
+    const parts = [
+        `${p.theme || "anthropic"} · ${p.style || "web"} · ${p.font_size ? `${p.font_size}px` : "default size"}`,
+    ];
+    if (p.margin)
+        parts.push(`margin ${p.margin}px`);
+    if (p.generate_md)
+        parts.push("generate md");
+    return parts.join(" · ");
 }
 function ruleSummary(p) {
     const parts = [];
@@ -45,6 +52,8 @@ export function mount(scope) {
         theme: "anthropic",
         style: "web",
         font_size: "",
+        margin: "",
+        generate_md: false,
     };
     let pullAt = 0;
     const pull = () => {
@@ -84,6 +93,8 @@ export function mount(scope) {
             theme: p.theme || "anthropic",
             style: p.style || "web",
             font_size: p.font_size ? String(p.font_size) : "",
+            margin: p.margin ? String(p.margin) : "",
+            generate_md: p.generate_md === 1,
         };
         setOpen(true);
     };
@@ -97,6 +108,8 @@ export function mount(scope) {
             theme: "anthropic",
             style: "web",
             font_size: "",
+            margin: "",
+            generate_md: false,
         };
         setOpen(true);
     };
@@ -112,6 +125,11 @@ export function mount(scope) {
             setErr("font size must be 0 (inherit) or 1..48");
             return;
         }
+        const margin = d.margin.trim() === "" ? 0 : Number(d.margin);
+        if (!Number.isFinite(margin) || margin < 0 || margin > 480 || !Number.isInteger(margin)) {
+            setErr("left/right margin must be 0 (built-in gutter) or 1..480 px");
+            return;
+        }
         post("/profile_set", {
             name,
             domain: d.domain,
@@ -120,6 +138,8 @@ export function mount(scope) {
             theme: d.theme,
             style: d.style,
             font_size: size,
+            margin,
+            generate_md: d.generate_md ? 1 : 0,
         });
         setOpen(false);
     };
@@ -139,7 +159,11 @@ export function mount(scope) {
         const nameField = d.fresh
             ? input("name", d.name, (v) => { draft.name = v; })
             : el("span", { class: "hk-name", title: "the upsert identity" }, d.name);
-        return el("div", { class: "hk-edit pf-edit" }, el("div", { class: "hk-f" }, nameField), el("div", { class: "hk-f" }, input("domain: * or empty = all, suffix example.com, or /regex/", d.domain, (v) => { draft.domain = v; })), el("div", { class: "hk-f" }, input("selector: optional CSS selector (existence; with text, matches its node text)", d.selector, (v) => { draft.selector = v; })), el("div", { class: "hk-f" }, input("text: optional literal or /regex/ (page text, or the selector's node text)", d.text, (v) => { draft.text = v; })), el("div", { class: "hk-f" }, el("span", { class: "pf-lbl" }, "theme"), select(PROFILE_THEMES, d.theme, (v) => { draft.theme = v; }), el("span", { class: "pf-lbl" }, "style"), select(PROFILE_STYLES, d.style, (v) => { draft.style = v; })), el("div", { class: "hk-f" }, el("span", { class: "pf-lbl" }, "text size px (empty = inherit)"), input("16", d.font_size, (v) => { draft.font_size = v; })), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: save }, "save"), el("button", { class: "b", onClick: () => setOpen(false) }, "cancel")));
+        return el("div", { class: "hk-edit pf-edit" }, el("div", { class: "hk-f" }, nameField), el("div", { class: "hk-f" }, input("domain: * or empty = all, suffix example.com, or /regex/", d.domain, (v) => { draft.domain = v; })), el("div", { class: "hk-f" }, input("selector: optional CSS selector (existence; with text, matches its node text)", d.selector, (v) => { draft.selector = v; })), el("div", { class: "hk-f" }, el("span", { class: "pf-lbl" }, "text: optional literal or /regex/ (page text, or the selector's node text)"), input("text: optional literal or /regex/", d.text, (v) => { draft.text = v; })), el("div", { class: "pf-group" }, "Markdown"), el("div", { class: "hk-f" }, el("span", { class: "pf-lbl" }, "theme"), select(PROFILE_THEMES, d.theme, (v) => { draft.theme = v; }), el("span", { class: "pf-lbl" }, "style"), select(PROFILE_STYLES, d.style, (v) => { draft.style = v; })), el("div", { class: "hk-f" }, el("span", { class: "pf-lbl" }, "text size px (empty = inherit)"), input("16", d.font_size, (v) => { draft.font_size = v; }), el("span", { class: "pf-lbl" }, "left/right margin px (empty = built-in gutter)"), input("0", d.margin, (v) => { draft.margin = v; })), el("div", { class: "hk-f" }, el("label", { class: "pf-check", title: "when a matching page is opened/captured, write pages/<id>/index.md" }, el("input", {
+            type: "checkbox",
+            checked: d.generate_md ? "checked" : undefined,
+            onChange: (ev) => { draft.generate_md = ev.target.checked; },
+        }), el("span", { class: "pf-lbl" }, "generate markdown when a matching page is captured"))), el("div", { class: "hk-f" }, el("button", { class: "b", onClick: save }, "save"), el("button", { class: "b", onClick: () => setOpen(false) }, "cancel")));
     };
     const row = (p) => {
         const on = p.enabled === 1;

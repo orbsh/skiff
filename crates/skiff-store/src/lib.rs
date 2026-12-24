@@ -314,6 +314,8 @@ pub mod state {
     pub const PROFILE_ID: u8 = 20;
     /// Proxy-rule rows (ns 20): per-domain proxy selection.
     pub const PROXY_ID: u8 = 21;
+    /// One-shot marker for the built-in page-profile defaults (blog/WeChat markdown rules).
+    pub const PROFILE_SEEDED: u8 = 22;
     /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
     /// by `/session_hold` and read by `/session` alone.
     ///
@@ -415,7 +417,8 @@ fn profile_name(p: &Profile) -> [String; 1] {
 /// One page profile: reader formatting (theme, typography style, text size) selected by the shared
 /// rule condition (`matches` JSON `{domain, selector, text}`). The markdown reader evaluates the
 /// rule in-page because it owns the rendered DOM; the daemon owns validation and the CRUD surface
-/// (console `modifier` surface, its "page profiles" section). `name` is the upsert identity.
+/// (console `profile` surface; `matches` also carries optional `margin` / `generate_md`). `name` is
+/// the upsert identity.
 #[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
 #[ok_ref(ProfileKey)]
 #[ok_ns(19)]

@@ -32,6 +32,8 @@ struct ProfileRow {
     theme: String,
     style: String,
     font_size: u64,
+    margin: u64,
+    generate_md: u8,
     enabled: u8,
 }
 
@@ -159,7 +161,8 @@ pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
     }
 
     for (_, p) in store.profiles_all().map_err(|e| e.to_string())? {
-        let rule = MatchRule::parse(&p.matches).unwrap_or_default();
+        let parsed = crate::rules::parse_profile_matches(&p.matches).unwrap_or_default();
+        let rule = parsed.rule;
         out.push_str("\nprofile {\n");
         out.push_str(&format!("    name {}\n", q(&p.name)));
         out.push_str(&format!("    domain {}\n", q(&rule.domain)));
@@ -168,6 +171,8 @@ pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
         out.push_str(&format!("    theme {}\n", q(&p.theme)));
         out.push_str(&format!("    style {}\n", q(&p.style)));
         out.push_str(&format!("    font_size {}\n", p.font_size));
+        out.push_str(&format!("    margin {}\n", parsed.margin));
+        out.push_str(&format!("    generate_md {}\n", parsed.generate_md != 0));
         out.push_str(&format!("    enabled {}\n", p.enabled != 0));
         out.push_str("}\n");
     }
@@ -354,12 +359,24 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                 if font_size > 48 {
                     return Err(format!("profile {name}: font_size must be 0..=48"));
                 }
+                let margin = match child_str(node, "margin") {
+                    Some(v) => v
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| format!("profile {name}: margin must be a non-negative integer"))?,
+                    None => 0,
+                };
+                if margin > 480 {
+                    return Err(format!("profile {name}: margin must be 0..=480"));
+                }
                 Ok(ProfileRow {
                     name,
                     rule,
                     theme: theme.to_string(),
                     style: style.to_string(),
                     font_size,
+                    margin,
+                    generate_md: u8::from(child_bool(node, "generate_md").unwrap_or(false)),
                     enabled: u8::from(child_bool(node, "enabled").unwrap_or(true)),
                 })
             })();
@@ -597,10 +614,11 @@ pub fn import(
             .map_err(|e| e.to_string())?;
     }
     for p in &plan.profiles {
+        let matches = crate::rules::profile_matches_json(&p.rule, p.margin, p.generate_md);
         store
             .profile_upsert(
                 &p.name,
-                &p.rule.to_json(),
+                &matches,
                 &p.theme,
                 &p.style,
                 p.font_size,

@@ -71,7 +71,88 @@ impl Verbs {
         // Store overrides are part of the config, not a second view of it: apply them before the
         // first request so `/config` and every reader agree from the start.
         verbs.reload_config();
+        verbs.migrate_legacy_proxy();
+        verbs.seed_profile_defaults();
         verbs
+    }
+
+    /// The browser's proxy rules are now the explicit source of truth. A legacy
+    /// `browserProxy` setting (the old single-proxy fallback) migrates once to a `*` rule, so the
+    /// proxy page reflects what actually routes traffic.
+    fn migrate_legacy_proxy(&mut self) {
+        let empty = self
+            .store
+            .proxy_rules_all()
+            .map(|rows| rows.is_empty())
+            .unwrap_or(false);
+        if !empty {
+            return;
+        }
+        let legacy = self
+            .config
+            .get("browserProxy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !matches!(*p, "none" | "off"))
+            .map(str::to_string);
+        let Some(proxy) = legacy else {
+            return;
+        };
+        let Ok(proxy) = crate::rules::validate_proxy(&proxy) else {
+            return;
+        };
+        if self
+            .store
+            .proxy_rule_upsert("default", "*", &proxy, 1, now_ms())
+            .is_ok()
+        {
+            let _ = self.store.setting_delete("browserProxy");
+            self.reload_config();
+        }
+    }
+
+    /// Built-in page profiles that turn on markdown capture for blog-like pages and WeChat official
+    /// accounts. Seeded once (state slot `PROFILE_SEEDED`); the rows are ordinary editable profiles.
+    fn seed_profile_defaults(&mut self) {
+        if self
+            .store
+            .state_text(skiff_store::state::PROFILE_SEEDED)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let defaults = [
+            (
+                "wechat",
+                "{\"domain\":\"mp.weixin.qq.com\",\"selector\":\"\",\"text\":\"\",\"margin\":0,\"generate_md\":true}",
+            ),
+            (
+                "blog",
+                "{\"domain\":\"*\",\"selector\":\"article:not(.md-doc)\",\"text\":\"\",\"margin\":0,\"generate_md\":true}",
+            ),
+        ];
+        for (name, matches) in defaults {
+            if self
+                .store
+                .profile_by_name(name)
+                .map(|row| row.is_none())
+                .unwrap_or(false)
+            {
+                let _ = self.store.profile_upsert(
+                    name,
+                    matches,
+                    "anthropic",
+                    "web",
+                    0,
+                    1,
+                    now_ms(),
+                );
+            }
+        }
+        let _ = self
+            .store
+            .put_state_text(skiff_store::state::PROFILE_SEEDED, "1");
     }
 
     /// Refold the store's setting overrides over the file layers. Called at startup and after
@@ -1147,7 +1228,24 @@ impl Verbs {
             .profile_by_name(name)
             .map_err(err)?
             .map(|(_, p)| p);
-        let (rule, matches) = Self::rule_from_req(req, existing.as_ref().map(|p| p.matches.as_str()))?;
+        let parsed = existing
+            .as_ref()
+            .map(|p| crate::rules::parse_profile_matches(&p.matches).unwrap_or_default())
+            .unwrap_or_default();
+        let mut rule = parsed.rule.clone();
+        for (field, slot) in [
+            ("domain", &mut rule.domain),
+            ("selector", &mut rule.selector),
+            ("text", &mut rule.text),
+        ] {
+            match req.get(field) {
+                None => {}
+                Some(Value::Null) => slot.clear(),
+                Some(Value::String(v)) => *slot = v.clone(),
+                Some(_) => return Err(format!("{field} must be a string")),
+            }
+        }
+        rule.validate()?;
         let theme_raw = match req.get("theme") {
             Some(Value::Null) => "",
             Some(Value::String(s)) => s.as_str(),
@@ -1170,12 +1268,27 @@ impl Verbs {
         if font_size > 48 {
             return Err("font_size must be 0 (inherit) or at most 48".into());
         }
+        let margin = match req.get("margin") {
+            Some(Value::Null) => 0,
+            Some(v) => v.as_u64().ok_or("margin must be a non-negative integer")?,
+            None => parsed.margin,
+        };
+        if margin > 480 {
+            return Err("margin must be 0 (built-in gutter) or at most 480 px".into());
+        }
+        let generate_md = match req.get("generate_md") {
+            Some(Value::Bool(b)) => u8::from(*b),
+            Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(0),
+            None => parsed.generate_md,
+            Some(_) => return Err("generate_md must be a bool".into()),
+        };
         let enabled = match req.get("enabled") {
             Some(Value::Bool(b)) => u8::from(*b),
             Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(1),
             None => existing.as_ref().map(|p| p.enabled).unwrap_or(1),
             Some(_) => return Err("enabled must be a bool".into()),
         };
+        let matches = crate::rules::profile_matches_json(&rule, margin, generate_md);
         let (id, created) = self
             .store
             .profile_upsert(name, &matches, theme, style, font_size, enabled, now_ms())
@@ -1183,7 +1296,8 @@ impl Verbs {
         Ok(json!({
             "id": id, "created": created, "name": name,
             "domain": rule.domain, "selector": rule.selector, "text": rule.text,
-            "theme": theme, "style": style, "font_size": font_size, "enabled": enabled,
+            "theme": theme, "style": style, "font_size": font_size, "margin": margin,
+            "generate_md": generate_md, "enabled": enabled,
         }))
     }
 
@@ -2079,12 +2193,27 @@ impl Verbs {
     }
 
     fn rss_proxy(&self) -> Option<String> {
-        self.config
+        if let Some(proxy) = self
+            .config
             .get("browserProxy")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && !matches!(*s, "none" | "off"))
-            .map(str::to_string)
+        {
+            return Some(proxy.to_string());
+        }
+        // Feeds take the wildcard proxy rule when no legacy browserProxy setting remains.
+        self.store
+            .proxy_rules_all()
+            .ok()?
+            .into_iter()
+            .filter(|(_, r)| r.enabled != 0)
+            .find(|(_, r)| {
+                let d = r.domain.trim();
+                d.is_empty() || d == "*"
+            })
+            .map(|(_, r)| r.proxy)
+            .filter(|s| !s.is_empty() && !matches!(s.as_str(), "none" | "off"))
     }
 
     fn apply_feed(
@@ -2593,9 +2722,10 @@ impl Verbs {
     /// doing it on the row's activation (and on save, and via `/shot` on hover) keeps a new page's
     /// appearance from starting a headless process by itself.
     fn kick_capture(&self, page_id: u64, url: &str, fill_title: bool) {
-        if crate::pages::captured(&self.data_dir, page_id)
-            && crate::pages::md_ready(&self.data_dir, page_id, url)
-        {
+        // One capture per page: the hidden render decides both thumbnail and whether the page's
+        // page-profile rule asks for markdown. A captured row without index.md is a page whose
+        // rule said no md; reopening must not re-render it every time.
+        if crate::pages::captured(&self.data_dir, page_id) {
             return;
         }
         let Ok(mut running) = self.capturing.lock() else {
@@ -3087,7 +3217,8 @@ impl Verbs {
             .map_err(err)?
             .into_iter()
             .map(|(k, p)| {
-                let rule = crate::rules::MatchRule::parse(&p.matches).unwrap_or_default();
+                let parsed = crate::rules::parse_profile_matches(&p.matches).unwrap_or_default();
+                let rule = parsed.rule;
                 json!({
                     "id": k.id,
                     "name": p.name,
@@ -3097,6 +3228,8 @@ impl Verbs {
                     "theme": p.theme,
                     "style": p.style,
                     "font_size": p.font_size,
+                    "margin": parsed.margin,
+                    "generate_md": parsed.generate_md,
                     "enabled": p.enabled,
                     "updated_at": p.updated_at,
                 })
