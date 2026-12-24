@@ -648,14 +648,33 @@ export function mount(scope) {
             return "rss";
         return "web";
     };
-    const hit = (p) => {
+    // The subtree the pin filter keeps: a pinned row brings its children with it (a book's chapters
+    // and window views, an opened child page) — they are what the pin is of, not separate pins.
+    const pinnedSubtree = () => {
+        const keep = new Set();
+        for (const p of pages)
+            if (p.pinned)
+                keep.add(p.id);
+        let grew = true;
+        while (grew) {
+            grew = false;
+            for (const p of pages) {
+                if (!keep.has(p.id) && p.parent_id && keep.has(p.parent_id)) {
+                    keep.add(p.id);
+                    grew = true;
+                }
+            }
+        }
+        return keep;
+    };
+    const hit = (p, pinKeep) => {
         // Every window's current page is never filtered out of the index: it is the row the reader may
         // need to scroll back to, and the rule outranks a transient filter.
         if (isActive(p.id))
             return true;
         if (pageFilter === "unread" && p.read)
             return false;
-        if (pageFilter === "pin" && !p.pinned)
+        if (pageFilter === "pin" && !p.pinned && !pinKeep.has(p.id))
             return false;
         if (typeFilter !== "all" && pageType(p) !== typeFilter)
             return false;
@@ -670,7 +689,8 @@ export function mount(scope) {
             : sortBy === "aversion" ? (p.aversion || 0)
                 : shownAt(p);
     const buildTree = () => {
-        const visible = new Set(pages.filter(hit).map((p) => p.id));
+        const pinKeep = pageFilter === "pin" ? pinnedSubtree() : new Set();
+        const visible = new Set(pages.filter((p) => hit(p, pinKeep)).map((p) => p.id));
         const byParent = new Map();
         for (const p of pages) {
             if (!visible.has(p.id))
