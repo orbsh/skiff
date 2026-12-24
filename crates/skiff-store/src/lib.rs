@@ -98,6 +98,12 @@ pub struct ExtensionKey {
     pub id: u64,
 }
 
+/// Page-profile identity: surrogate id, `name` is the upsert identity.
+#[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
+pub struct ProfileKey {
+    pub id: u64,
+}
+
 /// Ad-filter identity: surrogate id, `filter` is the upsert identity
 /// (indexed) — same discipline as `ModifierKey`.
 #[derive(KeyEncode, Clone, PartialEq, Eq, Debug, Default)]
@@ -298,6 +304,8 @@ pub mod state {
     pub const SETTING_ID: u8 = 17;
     /// Extension-hook rows (ns 18): the config block moved out of config.kdl.
     pub const EXTENSION_ID: u8 = 19;
+    /// Page-profile rows (ns 19): reader format rules by page/domain.
+    pub const PROFILE_ID: u8 = 20;
     /// The pages the browser process says are on screen: JSON `{"pages":[{"id","url","title"}…]}`, written
     /// by `/session_hold` and read by `/session` alone.
     ///
@@ -389,6 +397,28 @@ pub struct Extension {
     pub resident: u8,
     pub enabled: u8,
     pub condition: String,
+    pub updated_at: u64,
+}
+
+fn profile_name(p: &Profile) -> [String; 1] {
+    [p.name.clone()]
+}
+
+/// One page profile: reader formatting (theme, typography style, text size) selected by the shared
+/// rule condition (`matches` JSON `{domain, selector, text}`). The markdown reader evaluates the
+/// rule in-page because it owns the rendered DOM; the daemon owns validation and the CRUD surface
+/// (console `modifier` surface, its "page profiles" section). `name` is the upsert identity.
+#[derive(DocumentEncode, Clone, PartialEq, Eq, Debug, Default)]
+#[ok_ref(ProfileKey)]
+#[ok_ns(19)]
+#[ok_index(by_name { func(profile_name) })]
+pub struct Profile {
+    pub name: String,
+    pub matches: String,
+    pub theme: String,
+    pub style: String,
+    pub font_size: u64,
+    pub enabled: u8,
     pub updated_at: u64,
 }
 
@@ -815,6 +845,7 @@ pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
 pub use __OkmIndex_Extension_by_name as ByExtensionName;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Modifier_by_name as ByModifierName;
+pub use __OkmIndex_Profile_by_name as ByProfileName;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
@@ -903,6 +934,7 @@ pub struct SkiffStore {
     pub events: Collection<FjallStore, EventKey, Event>,
     pub modifiers: Collection<FjallStore, ModifierKey, Modifier>,
     pub extensions: Collection<FjallStore, ExtensionKey, Extension>,
+    pub profiles: Collection<FjallStore, ProfileKey, Profile>,
     pub ad_rules: Collection<FjallStore, AdRuleKey, AdRule>,
     pub extract_rules: Collection<FjallStore, ExtractRuleKey, ExtractRule>,
     pub settings: Collection<FjallStore, SettingKey, Setting>,
@@ -939,6 +971,7 @@ impl SkiffStore {
             events: Collection::open(store.clone())?,
             modifiers: Collection::open(store.clone())?,
             extensions: Collection::open(store.clone())?,
+            profiles: Collection::open(store.clone())?,
             ad_rules: Collection::open(store.clone())?,
             extract_rules: Collection::open(store.clone())?,
             settings: Collection::open(store.clone())?,
@@ -978,6 +1011,7 @@ impl SkiffStore {
         heal(&self.events)?;
         heal(&self.modifiers)?;
         heal(&self.extensions)?;
+        heal(&self.profiles)?;
         heal(&self.ad_rules)?;
         heal(&self.extract_rules)?;
         heal(&self.settings)?;
@@ -1743,6 +1777,75 @@ impl SkiffStore {
     pub fn extension_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
         match self.extension_by_name(name)? {
             Some((k, _)) => self.extensions.purge(&k),
+            None => Ok(false),
+        }
+    }
+
+    // ---- page profiles (ns 19): reader format rules ---------------------
+
+    /// One profile by its upsert identity (`name`).
+    pub fn profile_by_name(&self, name: &str) -> StoreResult<Option<(ProfileKey, Profile)>> {
+        Ok(self
+            .profiles
+            .scan::<ByProfileName>(name.as_bytes())
+            .collect::<okm_core::error::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(_, pk, row)| row.map(|p| (pk.decoded, p)))
+            .next())
+    }
+
+    /// Idempotent upsert on `name`; returns `(id, created)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn profile_upsert(
+        &mut self,
+        name: &str,
+        matches: &str,
+        theme: &str,
+        style: &str,
+        font_size: u64,
+        enabled: u8,
+        at: u64,
+    ) -> StoreResult<(u64, bool)> {
+        let row = Profile {
+            name: name.to_string(),
+            matches: matches.to_string(),
+            theme: theme.to_string(),
+            style: style.to_string(),
+            font_size,
+            enabled,
+            updated_at: at,
+        };
+        match self.profile_by_name(name)? {
+            Some((k, _)) => {
+                self.profiles.put(&k, &row)?;
+                Ok((k.id, false))
+            }
+            None => {
+                let k = ProfileKey {
+                    id: self.next_id(state::PROFILE_ID)?,
+                };
+                self.profiles.put(&k, &row)?;
+                Ok((k.id, true))
+            }
+        }
+    }
+
+    /// Every profile, id order.
+    pub fn profiles_all(&self) -> StoreResult<Vec<(ProfileKey, Profile)>> {
+        let mut rows: Vec<(ProfileKey, Profile)> = Vec::new();
+        for k in all_keys(&self.profiles)? {
+            if let Some(p) = self.profiles.get_row(&k)? {
+                rows.push((k, p));
+            }
+        }
+        rows.sort_by_key(|(k, _)| k.id);
+        Ok(rows)
+    }
+
+    /// Delete by name; `false` when there was nothing to delete.
+    pub fn profile_delete_by_name(&mut self, name: &str) -> StoreResult<bool> {
+        match self.profile_by_name(name)? {
+            Some((k, _)) => self.profiles.purge(&k),
             None => Ok(false),
         }
     }

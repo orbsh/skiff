@@ -105,7 +105,7 @@ multi-select = multiple rows; within-tree single-select is an app-layer constrai
   - `history_id` (slot 12) — **retired** 2026-12-22 with the History table (see ns 7); slot kept
     reserved (ids are append-only).
   - `page_id` / `tag_id` / `instance_id` / `site_width_id` / `panel_pid` / `event_id`
-    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
+    / `hook_id` (ns 9 modifiers) / `ad_rule_id` / `extension_id` / `profile_id` / `extract_rule_id` / `setting_id` — per-table auto-increment counters
     (u64), and `panel_pid` from the copied layout.
   - `session` (slot 18) — the pages the browser process says are on screen:
     `{"pages":[{"id","url","title"}…]}`. Written by `/session_hold`, read by `/session` alone. A state
@@ -166,6 +166,27 @@ declaration were removed from the code, and the ns stays retired (not reused for
   whose declaration disappears/changes ends its session). The daemon evaluates the domain half of
   `condition` when delivering events (an event with no URL fails open); the content half needs page
   DOM and belongs to the page-side consumer.
+
+### Profile (ns 19)
+
+- key: `id: u64` (auto-increment via the `profile_id` counter).
+- payload: `name` (handle + upsert identity), `matches` (the shared rule condition JSON
+  `{domain, selector, text}`), `theme` (palette preset), `style` (typography preset), `font_size`
+  (px; 0 = inherit the `reader.fontSize` setting), `enabled` (u8 0/1), `updated_at`.
+- access method: `by_name` func index on `name`; verbs `/profile_set` / `/profile_list` /
+  `/profile_delete`, edited by the console's `modifier` surface in its "页面级配置 · page profiles"
+  section; `/config_export` / `/config_import` include `profile { }` blocks.
+- semantics: **page-level reader format rules** — the markdown reader owns its rendered DOM and
+  applies the selected profile in-page, no injection. Themes (`anthropic` default warm beige,
+  `gruvbox-light`, `gruvbox-dark`, `flexoki-light`, `github-light`, `solarized-light`,
+  `tokyo-night`, `dracula`) and styles (`web` default full-bleed sans, `serif`, `compact`, `mono`)
+  live in `reader/md.js`; `skiffd::rules::PROFILE_THEMES` / `PROFILE_STYLES` validate the names.
+  Selection among enabled matching profiles: wildcard (`*`/empty) last, `/regex/` after suffix
+  matches, longest host-suffix wins; ties go to the later row. Selector/text conditions are
+  evaluated against the rendered markdown article; an absent selector or failed text does not
+  match. No profiles at all = built-in Anthropic beige + web style. The top-left gear in the reader
+  edits the active profile (or creates `default` with `domain "*"` when none matched), saving
+  through `/profile_set`.
 
 ### AdRule (ns 10)
 

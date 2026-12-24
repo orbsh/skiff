@@ -215,6 +215,8 @@ impl Verbs {
             "/tag_move" => self.tag_move(req),
             "/modifier_set" => self.modifier_set(req),
             "/modifier_delete" => self.modifier_delete(req),
+            "/profile_set" => self.profile_set(req),
+            "/profile_delete" => self.profile_delete(req),
             "/hook_set" => self.hook_set(req),
             "/hook_delete" => self.hook_delete(req),
             "/extract_rule_set" => self.extract_rule_set(req),
@@ -272,6 +274,7 @@ impl Verbs {
             // the config keys. Same shapes mudrad answered with, which is why those views never changed.
             "/events" => self.events(req),
             "/modifier_list" => self.modifier_list(),
+            "/profile_list" => self.profile_list(),
             "/hook_list" => self.hook_list(),
             "/adblock_list" => self.adblock_list(),
             "/keymap" => self.keymap(),
@@ -1092,6 +1095,75 @@ impl Verbs {
             return Err("modifier name required".into());
         }
         let deleted = self.store.modifier_delete_by_name(name).map_err(err)?;
+        Ok(json!({ "deleted": deleted, "name": name }))
+    }
+
+    // --- page profiles (SCHEMA ns 19): reader format rules by page/domain ---
+
+    fn profile_set(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("profile name required".into());
+        }
+        let existing = self
+            .store
+            .profile_by_name(name)
+            .map_err(err)?
+            .map(|(_, p)| p);
+        let (rule, matches) = Self::rule_from_req(req, existing.as_ref().map(|p| p.matches.as_str()))?;
+        let theme_raw = match req.get("theme") {
+            Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("theme must be a string".into()),
+            None => existing.as_ref().map(|p| p.theme.as_str()).unwrap_or(""),
+        };
+        let theme = crate::rules::profile_theme(theme_raw)?;
+        let style_raw = match req.get("style") {
+            Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("style must be a string".into()),
+            None => existing.as_ref().map(|p| p.style.as_str()).unwrap_or(""),
+        };
+        let style = crate::rules::profile_style(style_raw)?;
+        let font_size = match req.get("font_size") {
+            Some(Value::Null) => 0,
+            Some(v) => v.as_u64().ok_or("font_size must be a non-negative integer")?,
+            None => existing.as_ref().map(|p| p.font_size).unwrap_or(0),
+        };
+        if font_size > 48 {
+            return Err("font_size must be 0 (inherit) or at most 48".into());
+        }
+        let enabled = match req.get("enabled") {
+            Some(Value::Bool(b)) => u8::from(*b),
+            Some(Value::Number(n)) => n.as_u64().map(|v| v.min(1) as u8).unwrap_or(1),
+            None => existing.as_ref().map(|p| p.enabled).unwrap_or(1),
+            Some(_) => return Err("enabled must be a bool".into()),
+        };
+        let (id, created) = self
+            .store
+            .profile_upsert(name, &matches, theme, style, font_size, enabled, now_ms())
+            .map_err(err)?;
+        Ok(json!({
+            "id": id, "created": created, "name": name,
+            "domain": rule.domain, "selector": rule.selector, "text": rule.text,
+            "theme": theme, "style": style, "font_size": font_size, "enabled": enabled,
+        }))
+    }
+
+    fn profile_delete(&mut self, req: &Value) -> Result<Value, String> {
+        let name = req
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Err("profile name required".into());
+        }
+        let deleted = self.store.profile_delete_by_name(name).map_err(err)?;
         Ok(json!({ "deleted": deleted, "name": name }))
     }
 
@@ -2912,6 +2984,31 @@ impl Verbs {
             })
             .collect();
         Ok(json!({ "modifiers": modifiers }))
+    }
+
+    fn profile_list(&self) -> Result<Value, String> {
+        let profiles: Vec<Value> = self
+            .store
+            .profiles_all()
+            .map_err(err)?
+            .into_iter()
+            .map(|(k, p)| {
+                let rule = crate::rules::MatchRule::parse(&p.matches).unwrap_or_default();
+                json!({
+                    "id": k.id,
+                    "name": p.name,
+                    "domain": rule.domain,
+                    "selector": rule.selector,
+                    "text": rule.text,
+                    "theme": p.theme,
+                    "style": p.style,
+                    "font_size": p.font_size,
+                    "enabled": p.enabled,
+                    "updated_at": p.updated_at,
+                })
+            })
+            .collect();
+        Ok(json!({ "profiles": profiles }))
     }
 
     fn hook_list(&self) -> Result<Value, String> {

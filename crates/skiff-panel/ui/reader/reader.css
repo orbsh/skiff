@@ -139,31 +139,58 @@ html, body {
   background-color: rgb(180 0 170 / 0.25);
   border-radius: 4px;
 }
-/* Markdown: one card holding the rendered document, following the reader theme. */
+/* Markdown: a full-bleed reading surface, not a printed card. Theme/style presets are applied by
+   md.js on <html> (dataset.reader="md", data-md-theme/data-md-style, --md-* custom properties);
+   the palette vars below are the default Anthropic-beige fallback for the first paint. */
 :root {
-  --reader-md-bg: #ffffff;
-  --reader-md-fg: #1b1d21;
-  --reader-md-muted: rgba(27, 29, 33, 0.72);
-  --reader-md-rule: rgba(27, 29, 33, 0.18);
-  --reader-md-code: rgba(27, 29, 33, 0.07);
+  --md-bg: #f4f0e6;
+  --md-fg: #1f1e1d;
+  --md-muted: #5f5b53;
+  --md-rule: rgba(31, 30, 29, 0.16);
+  --md-code: rgba(31, 30, 29, 0.085);
+  --md-accent: #a94c2b;
+  --reader-md-bg: var(--md-bg);
+  --reader-md-fg: var(--md-fg);
+  --reader-md-muted: var(--md-muted);
+  --reader-md-rule: var(--md-rule);
+  --reader-md-code: var(--md-code);
 }
-html[data-theme="dark"] {
-  --reader-md-bg: #1e2024;
-  --reader-md-fg: #d7dae0;
-  --reader-md-muted: rgba(215, 218, 224, 0.72);
-  --reader-md-rule: rgba(215, 218, 224, 0.18);
-  --reader-md-code: rgba(215, 218, 224, 0.09);
+html[data-reader="md"],
+html[data-reader="md"] body {
+  background: var(--md-bg);
+  min-height: 100%;
+}
+html[data-reader="md"] #reader-root {
+  width: 100%;
+  padding: 0;
+  display: block;
+  min-height: 100vh;
 }
 .md-doc {
-  flex: 0 0 auto;
   box-sizing: border-box;
-  width: min(100%, var(--reader-line-width, 760px));
-  padding: 2.5em clamp(1.25em, 4vw, 3em) 5em;
-  background: var(--reader-md-bg);
-  color: var(--reader-md-fg);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
-  font: var(--md-font-size, var(--reader-font-size, 16px))/1.66 system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 3em clamp(0.5em, 1.2vw, 1.25em) 5em;
+  background: var(--md-bg);
+  color: var(--md-fg);
+  box-shadow: none;
+  font-family: system-ui, -apple-system, "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  font-size: var(--md-font-size, var(--reader-font-size, 16px));
+  line-height: 1.68;
   overflow-wrap: anywhere;
+}
+html[data-md-style="serif"] .md-doc {
+  font-family: Georgia, "Noto Serif CJK SC", "Source Han Serif SC", "Times New Roman", serif;
+  line-height: 1.78;
+}
+html[data-md-style="compact"] .md-doc {
+  line-height: 1.5;
+  padding-top: 0.5em;
+}
+html[data-md-style="mono"] .md-doc {
+  font-family: ui-monospace, "JetBrains Mono", "Noto Sans Mono CJK SC", monospace;
+  line-height: 1.6;
 }
 .md-doc > :first-child {
   margin-top: 0;
@@ -172,30 +199,37 @@ html[data-theme="dark"] {
   line-height: 1.28;
   margin: 1.7em 0 0.55em;
 }
+html[data-md-style="compact"] .md-doc h1,
+html[data-md-style="compact"] .md-doc h2,
+html[data-md-style="compact"] .md-doc h3,
+html[data-md-style="compact"] .md-doc h4 {
+  margin: 1.1em 0 0.4em;
+}
 .md-doc h1 { font-size: 1.62em; }
 .md-doc h2 { font-size: 1.3em; }
 .md-doc h3 { font-size: 1.1em; }
 .md-doc p { margin: 0 0 1em; }
+html[data-md-style="compact"] .md-doc p { margin-bottom: 0.55em; }
 .md-doc img { max-width: 100%; height: auto; border-radius: 3px; }
 .md-doc pre {
   overflow-x: auto;
   padding: 0.8em 1em;
   border-radius: 6px;
-  background: var(--reader-md-code);
+  background: var(--md-code);
 }
 .md-doc code {
-  font: 0.9em/1.45 ui-monospace, "JetBrains Mono", monospace;
+  font: 0.9em/1.45 ui-monospace, "JetBrains Mono", "Noto Sans Mono CJK SC", monospace;
 }
 .md-doc :not(pre) > code {
   padding: 0.12em 0.38em;
   border-radius: 4px;
-  background: var(--reader-md-code);
+  background: var(--md-code);
 }
 .md-doc blockquote {
   margin: 0 0 1em;
   padding-left: 1em;
-  border-left: 3px solid var(--reader-md-rule);
-  color: var(--reader-md-muted);
+  border-left: 3px solid var(--md-rule);
+  color: var(--md-muted);
 }
 .md-doc table {
   border-collapse: collapse;
@@ -203,15 +237,98 @@ html[data-theme="dark"] {
 }
 .md-doc th, .md-doc td {
   padding: 0.35em 0.6em;
-  border: 1px solid var(--reader-md-rule);
+  border: 1px solid var(--md-rule);
 }
 .md-doc a {
-  color: inherit;
+  color: var(--md-accent);
   text-underline-offset: 2px;
   text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
 }
 .md-doc hr {
   border: 0;
-  border-top: 1px solid var(--reader-md-rule);
+  border-top: 1px solid var(--md-rule);
   margin: 2em 0;
+}
+
+/* Floating format control: translucent gear at the top-left, menu on hover/focus. */
+.md-fab {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  font-family: system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+}
+.md-fab-btn {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in oklab, var(--md-rule) 80%, transparent);
+  background: color-mix(in oklab, var(--md-bg) 72%, transparent);
+  color: var(--md-fg);
+  opacity: 0.5;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  transition: opacity 0.15s;
+}
+.md-fab:hover .md-fab-btn,
+.md-fab:focus-within .md-fab-btn {
+  opacity: 0.95;
+}
+.md-fab-menu {
+  display: none;
+  margin-left: 6px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 230px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--md-rule) 80%, transparent);
+  background: color-mix(in oklab, var(--md-bg) 88%, transparent);
+  color: var(--md-fg);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(14px);
+  font-size: 12px;
+}
+.md-fab:hover .md-fab-menu,
+.md-fab:focus-within .md-fab-menu {
+  display: flex;
+}
+.md-fab-title {
+  font-weight: 600;
+}
+.md-fab-who {
+  color: var(--md-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-fab-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.md-fab-row > span {
+  color: var(--md-muted);
+  flex: 0 0 52px;
+  font-size: 11px;
+}
+.md-fab-in {
+  flex: 1;
+  min-width: 0;
+  background: color-mix(in oklab, var(--md-bg) 80%, transparent);
+  color: var(--md-fg);
+  border: 1px solid var(--md-rule);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font: inherit;
+}
+.md-fab-size {
+  flex: 0 0 68px;
 }

@@ -21,6 +21,47 @@
 use regex::Regex;
 use serde_json::{Value, json};
 
+/// Built-in reader palette presets (md.js owns the colours; this is the validator and the
+/// export/import whitelist). `anthropic` is the warm-beige default; `gruvbox-light` /
+/// `gruvbox-dark` match the terminal, `flexoki-light` the desktop alternate.
+pub const PROFILE_THEMES: &[&str] = &[
+    "anthropic",
+    "gruvbox-light",
+    "gruvbox-dark",
+    "flexoki-light",
+    "github-light",
+    "solarized-light",
+    "tokyo-night",
+    "dracula",
+];
+
+/// Built-in reader typography presets (md.js owns the declarations).
+pub const PROFILE_STYLES: &[&str] = &["web", "serif", "compact", "mono"];
+
+pub fn profile_theme(theme: &str) -> Result<&str, String> {
+    let t = theme.trim();
+    if t.is_empty() {
+        return Ok("anthropic");
+    }
+    PROFILE_THEMES
+        .iter()
+        .find(|v| **v == t)
+        .copied()
+        .ok_or_else(|| format!("unknown profile theme {t:?} (one of {})", PROFILE_THEMES.join(", ")))
+}
+
+pub fn profile_style(style: &str) -> Result<&str, String> {
+    let s = style.trim();
+    if s.is_empty() {
+        return Ok("web");
+    }
+    PROFILE_STYLES
+        .iter()
+        .find(|v| **v == s)
+        .copied()
+        .ok_or_else(|| format!("unknown profile style {s:?} (one of {})", PROFILE_STYLES.join(", ")))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MatchRule {
     pub domain: String,

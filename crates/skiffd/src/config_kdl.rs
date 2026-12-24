@@ -19,9 +19,19 @@ use crate::rules::MatchRule;
 struct Plan {
     settings: Vec<(String, String)>,
     modifiers: Vec<ModifierRow>,
+    profiles: Vec<ProfileRow>,
     hooks: Vec<HookRow>,
     adblocks: Vec<AdRow>,
     extracts: Vec<skiff_store::ExtractRule>,
+}
+
+struct ProfileRow {
+    name: String,
+    rule: MatchRule,
+    theme: String,
+    style: String,
+    font_size: u64,
+    enabled: u8,
 }
 
 struct ModifierRow {
@@ -137,6 +147,20 @@ pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
         out.push_str(&format!("    text {}\n", q(&rule.text)));
         out.push_str(&format!("    enabled {}\n", m.enabled != 0));
         out.push_str(&format!("    code {}\n", q(&m.code)));
+        out.push_str("}\n");
+    }
+
+    for (_, p) in store.profiles_all().map_err(|e| e.to_string())? {
+        let rule = MatchRule::parse(&p.matches).unwrap_or_default();
+        out.push_str("\nprofile {\n");
+        out.push_str(&format!("    name {}\n", q(&p.name)));
+        out.push_str(&format!("    domain {}\n", q(&rule.domain)));
+        out.push_str(&format!("    selector {}\n", q(&rule.selector)));
+        out.push_str(&format!("    text {}\n", q(&rule.text)));
+        out.push_str(&format!("    theme {}\n", q(&p.theme)));
+        out.push_str(&format!("    style {}\n", q(&p.style)));
+        out.push_str(&format!("    font_size {}\n", p.font_size));
+        out.push_str(&format!("    enabled {}\n", p.enabled != 0));
         out.push_str("}\n");
     }
 
@@ -281,6 +305,49 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
             })();
             match row {
                 Ok(r) => plan.modifiers.push(r),
+                Err(e) => errors.push(e),
+            }
+            continue;
+        }
+        if name == "profile" {
+            let row = (|| -> Result<ProfileRow, String> {
+                let name = child_str(node, "name").unwrap_or_default();
+                if name.trim().is_empty() {
+                    return Err("profile: name required".into());
+                }
+                let rule = MatchRule {
+                    domain: child_str(node, "domain").unwrap_or_default(),
+                    selector: child_str(node, "selector").unwrap_or_default(),
+                    text: child_str(node, "text").unwrap_or_default(),
+                };
+                rule.validate().map_err(|e| format!("profile {name}: {e}"))?;
+                let theme_raw = child_str(node, "theme").unwrap_or_default();
+                let theme = crate::rules::profile_theme(&theme_raw)
+                    .map_err(|e| format!("profile {name}: {e}"))?;
+                let style_raw = child_str(node, "style").unwrap_or_default();
+                let style = crate::rules::profile_style(&style_raw)
+                    .map_err(|e| format!("profile {name}: {e}"))?;
+                let font_size = match child_str(node, "font_size") {
+                    Some(v) => v
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| format!("profile {name}: font_size must be a non-negative integer"))?,
+                    None => 0,
+                };
+                if font_size > 48 {
+                    return Err(format!("profile {name}: font_size must be 0..=48"));
+                }
+                Ok(ProfileRow {
+                    name,
+                    rule,
+                    theme: theme.to_string(),
+                    style: style.to_string(),
+                    font_size,
+                    enabled: u8::from(child_bool(node, "enabled").unwrap_or(true)),
+                })
+            })();
+            match row {
+                Ok(r) => plan.profiles.push(r),
                 Err(e) => errors.push(e),
             }
             continue;
@@ -464,6 +531,9 @@ pub fn import(
         for (_, e) in store.extensions_all().map_err(|e| e.to_string())? {
             store.extension_delete_by_name(&e.name).map_err(|e| e.to_string())?;
         }
+        for (_, p) in store.profiles_all().map_err(|e| e.to_string())? {
+            store.profile_delete_by_name(&p.name).map_err(|e| e.to_string())?;
+        }
         for (_, a) in store.ad_rules_all().map_err(|e| e.to_string())? {
             store.ad_rule_delete_by_filter(&a.filter).map_err(|e| e.to_string())?;
         }
@@ -477,6 +547,19 @@ pub fn import(
     for m in &plan.modifiers {
         store
             .modifier_upsert(&m.name, &m.rule.to_json(), &m.code, m.enabled, ts)
+            .map_err(|e| e.to_string())?;
+    }
+    for p in &plan.profiles {
+        store
+            .profile_upsert(
+                &p.name,
+                &p.rule.to_json(),
+                &p.theme,
+                &p.style,
+                p.font_size,
+                p.enabled,
+                ts,
+            )
             .map_err(|e| e.to_string())?;
     }
     for h in &plan.hooks {
@@ -507,6 +590,7 @@ pub fn import(
         "mode": mode,
         "settings": plan.settings.len(),
         "modifiers": plan.modifiers.len(),
+        "profiles": plan.profiles.len(),
         "hooks": plan.hooks.len(),
         "adblock": plan.adblocks.len(),
     }))
@@ -529,6 +613,17 @@ mod tests {
         store
             .extension_upsert("h", "~/bin/guest", "", "", 0, 1, 1, &MatchRule::default().to_json(), 1)
             .unwrap();
+        store
+            .profile_upsert(
+                "site",
+                &MatchRule { domain: "example.com".into(), selector: "".into(), text: "".into() }.to_json(),
+                "gruvbox-light",
+                "serif",
+                18,
+                1,
+                1,
+            )
+            .unwrap();
         store.ad_rule_upsert("||ads.example^", "note", 1, 1).unwrap();
         store
             .extract_rule_put(&skiff_store::ExtractRule {
@@ -547,8 +642,13 @@ mod tests {
         let mut other = skiff_store::SkiffStore::open(dir2.path()).expect("store2");
         let n = import(&mut other, &text, "merge").unwrap();
         assert_eq!(n["settings"], json!(4));
+        assert_eq!(n["profiles"], json!(1));
         assert_eq!(other.setting_by_key("statusHeight").unwrap().unwrap().1.value, "20");
         assert_eq!(other.modifier_by_name("m").unwrap().unwrap().1.matches.contains("example.com"), true);
+        let p = other.profile_by_name("site").unwrap().unwrap().1;
+        assert_eq!(p.theme, "gruvbox-light");
+        assert_eq!(p.style, "serif");
+        assert_eq!(p.font_size, 18);
         assert_eq!(other.ad_rules_all().unwrap().len(), 1);
         assert_eq!(other.extract_rules_all().unwrap().len(), 1);
         let err = import(&mut other, "bogus { x 1 }", "merge").unwrap_err();

@@ -7,11 +7,69 @@
 // the page looked like. Headings become the outline: `t` lists them, `[`/`]` step between them, a
 // bookmark is nested by heading level, and the reading position is `md:<heading>:<fraction>`.
 
+// Reader format presets. Theme = palette; style = typography/spacing. `anthropic` is the default
+// warm-beige eye-care look; the gruvbox pair matches the terminal, flexoki the desktop alternate.
+// The Rust side (`skiffd::rules::PROFILE_THEMES` / `PROFILE_STYLES`) validates the same names.
+const MD_THEMES = {
+  anthropic: {
+    label: 'Anthropic beige',
+    bg: '#f4f0e6', fg: '#1f1e1d', muted: '#5f5b53',
+    rule: 'rgba(31,30,29,0.16)', code: 'rgba(31,30,29,0.085)', accent: '#a94c2b',
+  },
+  'gruvbox-light': {
+    label: 'Gruvbox Light',
+    bg: '#fbf1c7', fg: '#3c3836', muted: '#7c6f64',
+    rule: 'rgba(60,56,54,0.18)', code: 'rgba(60,56,54,0.09)', accent: '#b57614',
+  },
+  'gruvbox-dark': {
+    label: 'Gruvbox Dark',
+    bg: '#282828', fg: '#ebdbb2', muted: '#a89984',
+    rule: 'rgba(235,219,178,0.18)', code: 'rgba(235,219,178,0.10)', accent: '#fabd2f',
+  },
+  'flexoki-light': {
+    label: 'Flexoki Light',
+    bg: '#fffcf0', fg: '#100f0f', muted: '#6f6e69',
+    rule: 'rgba(16,15,15,0.18)', code: '#f2f0e5', accent: '#bc5215',
+  },
+  'github-light': {
+    label: 'GitHub Light',
+    bg: '#ffffff', fg: '#1f2328', muted: '#656d76',
+    rule: '#d0d7de', code: '#f6f8fa', accent: '#0969da',
+  },
+  'solarized-light': {
+    label: 'Solarized Light',
+    bg: '#fdf6e3', fg: '#586e75', muted: '#839496',
+    rule: '#eee8d5', code: '#eee8d5', accent: '#268bd2',
+  },
+  'tokyo-night': {
+    label: 'Tokyo Night',
+    bg: '#1a1b26', fg: '#c0caf5', muted: '#9aa5ce',
+    rule: 'rgba(192,202,245,0.18)', code: '#24283b', accent: '#7aa2f7',
+  },
+  dracula: {
+    label: 'Dracula',
+    bg: '#282a36', fg: '#f8f8f2', muted: '#a7b0ce',
+    rule: 'rgba(248,248,242,0.16)', code: '#44475a', accent: '#ff79c6',
+  },
+}
+
+const MD_STYLES = {
+  web: { label: 'Web' },
+  serif: { label: 'Serif' },
+  compact: { label: 'Compact' },
+  mono: { label: 'Mono' },
+}
+
+const isRegexRule = (s) => {
+  const t = String(s || '').trim()
+  return t.length >= 2 && t.startsWith('/') && t.endsWith('/')
+}
+
 export async function bootMd(ctx) {
   const { docId, meta, pageId, progressPageId, saved, root, setStatus, ask, config } = ctx
 
   let bookTitle = meta.title || ''
-  const baseFontSize = Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
+  let baseFontSize = Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
   let zoom = Math.min(4, Math.max(0.25, Number(config && config.zoom) || 1))
   let outline = []
   let mdSource = ''
@@ -19,7 +77,89 @@ export async function bootMd(ctx) {
   let saveTimer = 0
   let scrollScheduled = false
   let lastSaved = ''
+  let activeProfile = null
+  let mdFormat = { theme: 'anthropic', style: 'web', font_size: 0 }
   const docBase = String(meta.url || location.href).split('#')[0]
+
+  // ------------------------------ format / profiles ------------------------------
+
+  const hostOf = (url) => {
+    try {
+      return new URL(String(url || ''), docBase).hostname.toLowerCase()
+    } catch (_) {
+      return ''
+    }
+  }
+
+  const ruleText = (text, hay) => {
+    const t = String(text || '')
+    if (!t) return true
+    if (isRegexRule(t)) {
+      try {
+        return new RegExp(t.slice(1, -1)).test(hay)
+      } catch (_) {
+        return false
+      }
+    }
+    return String(hay).includes(t)
+  }
+
+  const domainScore = (domain, host) => {
+    const d = String(domain || '').trim()
+    if (!d || d === '*') return 0
+    if (isRegexRule(d)) {
+      try {
+        return new RegExp(d.slice(1, -1)).test(host) ? 100 : -1
+      } catch (_) {
+        return -1
+      }
+    }
+    const suffix = d.replace(/^\./, '').toLowerCase()
+    if (!host) return -1
+    return host === suffix || host.endsWith('.' + suffix) ? 1000 + suffix.length : -1
+  }
+
+  const profileMatches = (p, host, article) => {
+    const score = domainScore(p.domain, host)
+    if (score < 0) return -1
+    const hasSelector = String(p.selector || '').trim() !== ''
+    const hasText = String(p.text || '') !== ''
+    if (hasSelector) {
+      let node = null
+      try {
+        node = article.matches(p.selector) ? article : article.querySelector(p.selector)
+      } catch (_) {
+        return -1
+      }
+      if (!node) return -1
+      if (hasText && !ruleText(p.text, node.textContent || '')) return -1
+    } else if (hasText && !ruleText(p.text, article.textContent || '')) return -1
+    return score
+  }
+
+  function applyMdFormat(themeId, styleId, fontSize) {
+    const theme = MD_THEMES[themeId] || MD_THEMES.anthropic
+    const chosenTheme = MD_THEMES[themeId] ? themeId : 'anthropic'
+    const style = MD_STYLES[styleId] ? styleId : 'web'
+    const size = Number(fontSize) > 0 && Number.isFinite(Number(fontSize))
+      ? Number(fontSize)
+      : Math.min(32, Math.max(10, Number(config && config.fontSize) || 16))
+    baseFontSize = Math.min(48, Math.max(10, size))
+    document.documentElement.dataset.reader = 'md'
+    document.documentElement.dataset.mdTheme = chosenTheme
+    document.documentElement.dataset.mdStyle = style
+    const s = document.documentElement.style
+    s.setProperty('--md-bg', theme.bg)
+    s.setProperty('--md-fg', theme.fg)
+    s.setProperty('--md-muted', theme.muted)
+    s.setProperty('--md-rule', theme.rule)
+    s.setProperty('--md-code', theme.code)
+    s.setProperty('--md-accent', theme.accent)
+    applyFont()
+  }
+
+  // Apply the default immediately so the document never flashes the old card/white palette.
+  applyMdFormat('anthropic', 'web', 0)
 
   const safeDecode = (text) => {
     try {
@@ -274,6 +414,155 @@ export async function bootMd(ctx) {
     const abs = resolveUrl(rawSrc, docBase)
     if (abs) img.setAttribute('src', abs)
   }
+
+  // ------------------------------ profiles + format menu ------------------------------
+
+  let whoEl = null
+  let menuTheme = null
+  let menuStyle = null
+  let menuSize = null
+
+  const profileRuleSummary = (p) => {
+    if (!p) return 'default (built-in)'
+    const parts = [(p.domain || '*').trim() || '*']
+    if (p.selector) parts.push(`sel ${p.selector}`)
+    if (p.text) parts.push(`txt ${p.text}`)
+    return `${p.name} · ${parts.join(' · ')}`
+  }
+
+  const syncMenu = () => {
+    if (whoEl) whoEl.textContent = activeProfile ? `profile: ${profileRuleSummary(activeProfile)}` : 'default (built-in)'
+    if (menuTheme) menuTheme.value = mdFormat.theme
+    if (menuStyle) menuStyle.value = mdFormat.style
+    if (menuSize) menuSize.value = mdFormat.font_size ? String(mdFormat.font_size) : ''
+  }
+
+  const saveActiveProfile = async () => {
+    const source = activeProfile
+      ? {
+          name: activeProfile.name,
+          domain: activeProfile.domain || '',
+          selector: activeProfile.selector || '',
+          text: activeProfile.text || '',
+        }
+      : { name: 'default', domain: '*', selector: '', text: '' }
+    const body = {
+      ...source,
+      theme: mdFormat.theme,
+      style: mdFormat.style,
+      font_size: mdFormat.font_size || 0,
+    }
+    const answer = await ask('/profile_set', body).catch(() => null)
+    if (answer && answer.ok) {
+      activeProfile = { ...(activeProfile || {}), ...body, id: answer.id, enabled: 1, updated_at: Date.now() }
+      syncMenu()
+    } else if (window.__skiff_message) {
+      window.__skiff_message('profile save failed: ' + ((answer && answer.err) || 'no channel'))
+    }
+  }
+
+  const changeFormat = (patch) => {
+    mdFormat = { ...mdFormat, ...patch }
+    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size)
+    saveActiveProfile()
+  }
+
+  const buildMenu = () => {
+    if (document.querySelector('.md-fab')) return
+    const fab = document.createElement('div')
+    fab.className = 'md-fab'
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'md-fab-btn'
+    btn.title = 'reading format'
+    btn.setAttribute('aria-label', 'reading format')
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94a7.43 7.43 0 0 0 .05-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.44 2h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.2 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0 0 1.88L2.32 14.16a.5.5 0 0 0-.12.64l1.92 3.32c.13.23.4.32.65.21l2.39-.96c.5.38 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7.3 7.3 0 0 0 1.63-.94l2.39.96c.25.11.52.02.65-.21l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.62zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>'
+    const panel = document.createElement('div')
+    panel.className = 'md-fab-menu'
+    const title = document.createElement('div')
+    title.className = 'md-fab-title'
+    title.textContent = 'reading format'
+    whoEl = document.createElement('div')
+    whoEl.className = 'md-fab-who'
+    const makeSelect = (options, current, onChange) => {
+      const sel = document.createElement('select')
+      sel.className = 'md-fab-in'
+      for (const [id, label] of options) {
+        const opt = document.createElement('option')
+        opt.value = id
+        opt.textContent = label
+        sel.appendChild(opt)
+      }
+      sel.value = current
+      sel.addEventListener('change', () => onChange(sel.value))
+      return sel
+    }
+    const row = (label, control) => {
+      const r = document.createElement('label')
+      r.className = 'md-fab-row'
+      const span = document.createElement('span')
+      span.textContent = label
+      r.append(span, control)
+      return r
+    }
+    menuTheme = makeSelect(
+      Object.entries(MD_THEMES).map(([id, t]) => [id, t.label]),
+      mdFormat.theme,
+      (v) => changeFormat({ theme: v }),
+    )
+    menuStyle = makeSelect(
+      Object.entries(MD_STYLES).map(([id, s]) => [id, s.label]),
+      mdFormat.style,
+      (v) => changeFormat({ style: v }),
+    )
+    menuSize = document.createElement('input')
+    menuSize.className = 'md-fab-in md-fab-size'
+    menuSize.type = 'number'
+    menuSize.min = '10'
+    menuSize.max = '48'
+    menuSize.step = '1'
+    menuSize.placeholder = 'inherit'
+    menuSize.addEventListener('change', () => {
+      const raw = menuSize.value.trim()
+      const n = raw === '' ? 0 : Number(raw)
+      if (!Number.isFinite(n)) {
+        syncMenu()
+        return
+      }
+      const size = n <= 0 ? 0 : Math.round(Math.min(48, Math.max(10, n)))
+      menuSize.value = size ? String(size) : ''
+      changeFormat({ font_size: size })
+    })
+    panel.append(title, whoEl, row('theme', menuTheme), row('style', menuStyle), row('size px', menuSize))
+    fab.append(btn, panel)
+    document.body.appendChild(fab)
+    syncMenu()
+  }
+
+  try {
+    const ans = await ask('/profile_list').catch(() => null)
+    const rows = Array.isArray(ans && ans.profiles) ? ans.profiles : []
+    const host = hostOf(mdSource || docBase) || hostOf(location.href)
+    let best = null
+    let bestScore = -1
+    for (const p of rows) {
+      if (Number(p.enabled) !== 1) continue
+      const score = profileMatches(p, host, article)
+      if (score >= 0 && score >= bestScore) {
+        best = p
+        bestScore = score
+      }
+    }
+    activeProfile = best
+    mdFormat = {
+      theme: best && MD_THEMES[best.theme] ? best.theme : 'anthropic',
+      style: best && MD_STYLES[best.style] ? best.style : 'web',
+      font_size: best && Number(best.font_size) > 0 ? Number(best.font_size) : 0,
+    }
+    applyMdFormat(mdFormat.theme, mdFormat.style, mdFormat.font_size)
+  } catch (_) {}
+  buildMenu()
 
   const absTop = (el) => el.getBoundingClientRect().top + window.scrollY
 

@@ -529,6 +529,10 @@ body { background: var(--bg); color: var(--fg); font-family: "Noto Sans CJK SC",
 .hk-f { display: flex; align-items: center; gap: 6px; }
 .hk-in { flex: 1; background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-family: inherit; font-size: 12px; }
 .hk-code-in { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 120px; font-family: monospace; font-size: 12px; resize: vertical; }
+.pf-sec-hdr { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 10px 0 4px; border-top: 1px solid var(--line); }
+.pf-sec-hdr .count { flex: 1; }
+.pf-lbl { color: var(--muted); font-size: 11px; white-space: nowrap; }
+select.hk-in { flex: 1; min-width: 0; }
 
 /* ---- tags: the forest as a left-to-right tree ---- */
 /* Nodes are absolutely placed and the edges are one SVG behind them: a tag
