@@ -19,6 +19,19 @@ Design premises (locked in `docs/mudra/ADR-rust-fullstack.md`, not reopened here
   every key of a table and is a store rebuild, not an in-place edit; the hex-lock tests pin both the
   version and the header bytes so a bump cannot land by accident.
 
+## Modeling conventions
+
+Rules a new table or a schema edit follows — the practice the Collections below already keep, stated once so a new one does not have to infer it from examples.
+
+- **Namespaces are append-only.** A new table takes the next free ns in declaration order; a retired ns stays a hole and is never reused for another declaration (7 History, 11 an early build's hole, 13 ExportRule before it moved to 15). A rename is a new declaration and refuses the old namespace; it opens only because the old namespace never held a row.
+- **Keys carry identity; rows carry dimensions.** Key segments are fixed width, big-endian, no separators, usually a surrogate id dispensed by a State counter (ids are append-only, never reused). A business dimension is a payload column with a declared face, never key material: a variable-width `site` is indexed rather than keyed (`SiteWidth`). A relation table keys the pair itself (`page_tag`) and reads the reverse direction through a lead face over the same bytes (okm ADR-0051/0054).
+- **Field types are okm's declared whitelist, and acc owns their wire.** There is no `bool` and no payload `Option`: flags are `u8` 0/1 and an absent timestamp is the `0` sentinel. `Bytes` is an acc variable `bytes` cell, `[u8; N]` an acc `fixed_bytes(N)` cell, `String` an acc `str` cell, and `Vector<T>` stays an okm frame inside an opaque acc `bytes` cell (okm MODELING "Payload field types and wrappers").
+- **Evolution inside a fixed shape.** Adding a field to an existing table appends it with a default or the zero sentinel so old rows decode; when a record changes shape faster than its table does, it is one versioned `Bytes` blob whose first byte is the version (`PageStateBlob` v1–v5) — a reader refuses what it does not know, old versions keep decoding, and the table schema stays put.
+- **A side record is a side table, never a second slot.** Per-page marks, comments and reading progress live in `PageState` (ns 12) keyed by the page id rather than a second slot on `Page`; splitting one document across slots is rejected (okm ADR-0093).
+- **One face per reader, and faces are append-only.** No covering (`includes`): fetch-back after a prefix scan is the cheap operation. Removing a face leaves its entries as dead bytes until `/compact`; adding one is healed on open (`faces_status` / `rebuild_faces(512)`), so a new index is one declaration plus the open-time rebuild, not a store wipe.
+- **Removing a table is a retirement, not a hole repair.** Export what has value first (History → `history.parquet`), purge the rows, leave the ns and its counter slot retired, and record it in place above.
+- **One writer.** `skiffd run` owns the store and every other process reaches it over the socket, so no row has two writers and no constraint has to live in the database.
+
 ## Collections
 
 Namespaces are assigned in declaration order.
