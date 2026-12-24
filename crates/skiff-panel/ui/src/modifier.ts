@@ -31,52 +31,6 @@ interface Draft {
   code: string;
 }
 
-interface ProfileRow {
-  id: number;
-  name: string;
-  domain: string;
-  selector: string;
-  text: string;
-  theme: string;
-  style: string;
-  font_size: number;
-  enabled: number;
-  updated_at: number;
-}
-
-interface ProfileDraft {
-  name: string;
-  fresh: boolean;
-  domain: string;
-  selector: string;
-  text: string;
-  theme: string;
-  style: string;
-  font_size: string;
-}
-
-const PROFILE_THEMES: [string, string][] = [
-  ["anthropic", "Anthropic beige"],
-  ["gruvbox-light", "Gruvbox Light"],
-  ["gruvbox-dark", "Gruvbox Dark"],
-  ["flexoki-light", "Flexoki Light"],
-  ["github-light", "GitHub Light"],
-  ["solarized-light", "Solarized Light"],
-  ["tokyo-night", "Tokyo Night"],
-  ["dracula", "Dracula"],
-];
-
-const PROFILE_STYLES: [string, string][] = [
-  ["web", "Web"],
-  ["serif", "Serif"],
-  ["compact", "Compact"],
-  ["mono", "Mono"],
-];
-
-function profileSummary(p: ProfileRow): string {
-  return `${p.theme || "anthropic"} · ${p.style || "web"} · ${p.font_size ? `${p.font_size}px` : "default size"}`;
-}
-
 function ruleSummary(m: { domain: string; selector: string; text: string }): string {
   const parts: string[] = [];
   parts.push((m.domain || "*").trim() || "*");
@@ -87,23 +41,10 @@ function ruleSummary(m: { domain: string; selector: string; text: string }): str
 
 export function mount(scope: Scope): View {
   const [rows, setRows]: [() => ModifierRow[], (v?: any) => any] = createSignal([]);
-  const [profiles, setProfiles]: [() => ProfileRow[], (v?: any) => any] = createSignal([]);
   const [err, setErr] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const [pErr, setPErr] = createSignal("");
-  const [pOpen, setPOpen] = createSignal(false);
   const [seq, setSeq] = createSignal(0);
   let draft: Draft = { name: "", fresh: false, domain: "", selector: "", text: "", code: "" };
-  let pDraft: ProfileDraft = {
-    name: "",
-    fresh: false,
-    domain: "",
-    selector: "",
-    text: "",
-    theme: "anthropic",
-    style: "web",
-    font_size: "",
-  };
 
   let pullAt = 0;
   const pull = () => {
@@ -116,13 +57,6 @@ export function mount(scope: Scope): View {
           setErr("");
         },
         (e: any) => setErr(String(e?.message ?? e)),
-      );
-      scope.request("/profile_list", {}).then(
-        (r: any) => {
-          setProfiles(Array.isArray(r?.profiles) ? r.profiles : []);
-          setPErr("");
-        },
-        (e: any) => setPErr(String(e?.message ?? e)),
       );
     }, 150);
   };
@@ -180,83 +114,6 @@ export function mount(scope: Scope): View {
     });
     setOpen(false);
   };
-
-  const postP = (path: string, body: any) => {
-    scope.verb(path, body).then(
-      () => setPErr(""),
-      (e: any) => setPErr(String(e?.message ?? e)),
-    ).finally(() => setSeq((g) => g + 1));
-  };
-
-  const toggleP = (p: ProfileRow) => {
-    postP("/profile_set", { name: p.name, enabled: p.enabled === 1 ? 0 : 1 });
-  };
-  const removeP = (p: ProfileRow) => {
-    if (window.confirm(`delete profile ${JSON.stringify(p.name)}?`)) {
-      postP("/profile_delete", { name: p.name });
-    }
-  };
-  const editP = (p: ProfileRow) => {
-    pDraft = {
-      name: p.name,
-      fresh: false,
-      domain: p.domain || "",
-      selector: p.selector || "",
-      text: p.text || "",
-      theme: p.theme || "anthropic",
-      style: p.style || "web",
-      font_size: p.font_size ? String(p.font_size) : "",
-    };
-    setPOpen(true);
-  };
-  const newProfile = () => {
-    pDraft = {
-      name: "",
-      fresh: true,
-      domain: "",
-      selector: "",
-      text: "",
-      theme: "anthropic",
-      style: "web",
-      font_size: "",
-    };
-    setPOpen(true);
-  };
-  const saveP = () => {
-    const d = { ...pDraft };
-    const name = d.name.trim();
-    if (!name) {
-      setPErr("a profile needs a name");
-      return;
-    }
-    const size = d.font_size.trim() === "" ? 0 : Number(d.font_size);
-    if (!Number.isFinite(size) || size < 0 || size > 48 || !Number.isInteger(size)) {
-      setPErr("font size must be 0 (inherit) or 1..48");
-      return;
-    }
-    postP("/profile_set", {
-      name,
-      domain: d.domain,
-      selector: d.selector,
-      text: d.text,
-      theme: d.theme,
-      style: d.style,
-      font_size: size,
-    });
-    setPOpen(false);
-  };
-
-  const select = (options: [string, string][], value: string, set: (v: string) => void) =>
-    el(
-      "select",
-      {
-        class: "hk-in",
-        onChange: (ev: Event) => set((ev.target as HTMLSelectElement).value),
-      },
-      ...options.map(([id, label]) =>
-        el("option", { value: id, selected: id === value ? "selected" : undefined }, label),
-      ),
-    );
 
   const input = (placeholder: string, value: string, set: (v: string) => void) =>
     el("input", {
@@ -346,81 +203,6 @@ export function mount(scope: Scope): View {
     );
   };
 
-  const profileEditor = (): Node => {
-    const d = pDraft;
-    const nameField = d.fresh
-      ? input("name", d.name, (v) => { pDraft.name = v; })
-      : el("span", { class: "hk-name", title: "the upsert identity" }, d.name);
-    return el(
-      "div",
-      { class: "hk-edit pf-edit" },
-      el("div", { class: "hk-f" }, nameField),
-      el("div", { class: "hk-f" }, input(
-        "domain: * or empty = all, suffix example.com, or /regex/",
-        d.domain,
-        (v) => { pDraft.domain = v; },
-      )),
-      el("div", { class: "hk-f" }, input(
-        "selector: optional CSS selector (existence; with text, matches its node text)",
-        d.selector,
-        (v) => { pDraft.selector = v; },
-      )),
-      el("div", { class: "hk-f" }, input(
-        "text: optional literal or /regex/ (page text, or the selector's node text)",
-        d.text,
-        (v) => { pDraft.text = v; },
-      )),
-      el(
-        "div",
-        { class: "hk-f" },
-        el("span", { class: "pf-lbl" }, "theme"),
-        select(PROFILE_THEMES, d.theme, (v) => { pDraft.theme = v; }),
-        el("span", { class: "pf-lbl" }, "style"),
-        select(PROFILE_STYLES, d.style, (v) => { pDraft.style = v; }),
-      ),
-      el(
-        "div",
-        { class: "hk-f" },
-        el("span", { class: "pf-lbl" }, "text size px (empty = inherit)"),
-        input("16", d.font_size, (v) => { pDraft.font_size = v; }),
-      ),
-      el(
-        "div",
-        { class: "hk-f" },
-        el("button", { class: "b", onClick: saveP }, "save"),
-        el("button", { class: "b", onClick: () => setPOpen(false) }, "cancel"),
-      ),
-    );
-  };
-
-  const profileRow = (p: ProfileRow): Node => {
-    const on = p.enabled === 1;
-    return el(
-      "div",
-      { class: "ncard hk" },
-      el(
-        "div",
-        { class: "row1" },
-        el(
-          "button",
-          {
-            class: on ? "b hk-on" : "b",
-            title: "enabled: applied to matching markdown documents",
-            onClick: () => toggleP(p),
-          },
-          on ? "on" : "off",
-        ),
-        el("span", { class: "hk-name" }, p.name),
-        el("span", { class: "hk-match", title: ruleSummary(p) }, ruleSummary(p)),
-        el("span", { class: "hk-match" }, profileSummary(p)),
-        el("span", { class: "meta" }, timeAgo(p.updated_at || 0)),
-        el("span", { class: "spacer" }),
-        el("button", { class: "b", onClick: () => editP(p) }, "edit"),
-        el("button", { class: "act del", title: "Delete", onClick: () => removeP(p) }, "🗑"),
-      ),
-    );
-  };
-
   const root = el(
     "div",
     { class: "hks col" },
@@ -442,34 +224,6 @@ export function mount(scope: Scope): View {
             () => rows(),
             (m) => [m.id, m.enabled, m.updated_at, m.domain, m.selector, m.text, m.code].join("\u0002"),
             (m) => modifierRow(m),
-          ),
-      ),
-      el(
-        "div",
-        { class: "pf-sec-hdr" },
-        el("span", { class: "count" }, txt(() => `页面级配置 · page profiles (${profiles().length})`)),
-        el("button", { class: "b", onClick: newProfile }, "＋ new profile"),
-      ),
-      show(() => pErr() !== "", () => el("div", { class: "err" }, txt(pErr))),
-      show(() => pOpen(), () => profileEditor()),
-      show(
-        () => profiles().length > 0,
-        () =>
-          list(
-            () => profiles(),
-            (p) =>
-              [
-                p.id,
-                p.enabled,
-                p.updated_at,
-                p.domain,
-                p.selector,
-                p.text,
-                p.theme,
-                p.style,
-                p.font_size,
-              ].join("\u0002"),
-            (p) => profileRow(p),
           ),
       ),
     ),

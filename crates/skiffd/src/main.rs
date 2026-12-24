@@ -159,7 +159,7 @@ enum Cmd {
     },
     /// Switch the console tab to one of its surfaces
     ///
-    /// Surfaces: page, tag, event, extractor, adblock, modifier, hook, setting, about.
+    /// Surfaces: page, tag, event, extractor, adblock, modifier, profile, hook, setting, about.
     Ui {
         view: String,
         #[arg(long)]
@@ -738,7 +738,7 @@ fn open_verb(url: &str, page_id: Option<u64>, socket: Option<&Path>) -> Result<(
 fn ui_verb(view: &str, socket: Option<&Path>) -> Result<(), String> {
     let view = view.trim();
     if view.is_empty() {
-        return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, hook, setting, about".into());
+        return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, profile, hook, setting, about".into());
     }
     println!("{}", daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?);
     Ok(())
