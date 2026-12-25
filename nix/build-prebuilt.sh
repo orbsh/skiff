@@ -13,7 +13,7 @@ base="${MIRROR_BASE:-http://box.d/nixos}"
 
 if [ ! -x target/release/skiffd ]; then
   [ -r "$HOME/.cache/skiff/env" ] && . "$HOME/.cache/skiff/env"
-  CARGO_BUILD_BUILD_DIR="$root/target/.build" cargo build -p skiffd --features window --release
+  cargo build -p skiffd --features window --release
 fi
 
 cef_root="${CEF_PATH:-$HOME/.local/share/cef}"

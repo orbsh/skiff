@@ -49,7 +49,6 @@
           # libcef.so itself, then its runtime deps. The distribution dir is found by globbing the
           # version CEF_PATH holds, the same way skiff-window finds it.
           export LD_LIBRARY_PATH="$(ls -d "$CEF_PATH"/*/cef_linux_* 2>/dev/null | tail -1):${pkgs.lib.makeLibraryPath cefRuntime}:$LD_LIBRARY_PATH"
-          export CARGO_BUILD_BUILD_DIR="$PWD/target/.build"
           echo "skiff dev shell — CEF at $CEF_PATH (run: skiffd cef --features window)"
         '';
       };
