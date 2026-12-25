@@ -182,8 +182,9 @@ pub fn url_base(url: &str) -> &str {
 
 /// Whether `url` names a document skiff reads (`.pdf` / `.epub` / `.md`, query and fragment ignored).
 ///
-/// Documents are not ordinary pages: one root per document, one view row per pane (ADR-0012), so
-/// the page URL identity in [`SkiffStore::page_by_url`] leaves them alone.
+/// Documents are not ordinary pages: one root per document, one view row per pane (ADR-0012). The
+/// URL identity in [`SkiffStore::page_by_url`] answers the root for them; the reader forks the
+/// open into a view row.
 pub fn is_document_url(url: &str) -> bool {
     let base = url_base(url);
     let path = base.split('?').next().unwrap_or(base);
@@ -1433,28 +1434,37 @@ impl SkiffStore {
             .collect())
     }
 
-    /// The row `url` is already in the list under (fragment ignored), if any: a live row first,
-    /// else the newest closed id.
+    /// The row `url` already has in context `instance_id` (fragment ignored): one url is one row,
+    /// whatever its pin, and a document's row is its root.
     ///
-    /// This is the URL identity the open door resolves before minting a row: a link the list
-    /// already holds is focused or revived under its own id, not copied (docs/SCHEMA.md, "Page
-    /// URL identity"). Soft-deleted rows never answer — delete means "not this", ingesting the url
-    /// again is a new intent — and document urls answer `None`, because a document keeps its own
-    /// rule (one root per document, one view row per pane, ADR-0012).
-    pub fn page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
+    /// This is the URL identity every door resolves before making a row: the save door
+    /// (`collect_page`), the open door (`/page_for_url`) and a navigation landing (`/page_open`).
+    /// A live row answers first (it is open in a tab — the navigation redirect goes there); else
+    /// the newest closed id (the door revives it under its own id instead of copying the link).
+    /// A document answers its root row (`doc_root_by_url`): the root is the one identity row, its
+    /// view rows are panes and its chapter rows outline entries (ADR-0012). Soft-deleted rows
+    /// never answer — delete means "not this", ingesting the url again is a new intent.
+    pub fn page_by_url(&self, instance_id: u32, url: &str) -> StoreResult<Option<PageKey>> {
         if is_document_url(url) {
-            return Ok(None);
+            return Ok(self
+                .doc_root_by_url(instance_id, url_base(url))?
+                .map(|(k, _)| k));
         }
+        let mut live: Option<PageKey> = None;
         let mut closed: Option<PageKey> = None;
         for (k, p) in self.pages_at_url(url)? {
-            if p.closed_at == 0 {
-                return Ok(Some(k));
+            if p.instance_id != instance_id {
+                continue;
             }
-            if closed.as_ref().is_none_or(|c| k.id > c.id) {
+            if p.closed_at == 0 {
+                if live.as_ref().is_none_or(|c| k.id < c.id) {
+                    live = Some(k);
+                }
+            } else if closed.as_ref().is_none_or(|c| k.id > c.id) {
                 closed = Some(k);
             }
         }
-        Ok(closed)
+        Ok(live.or(closed))
     }
 
     /// The open page at `url`, if there is one — the extension's close path
@@ -1465,26 +1475,6 @@ impl SkiffStore {
             .into_iter()
             .find(|(_, p)| p.closed_at == 0 && p.url == url)
             .map(|(k, _)| k))
-    }
-
-    /// The pinned page at `url` (fragments ignored), preferring a live row over a closed one and the
-    /// newest id among equals. A pinned page is never opened twice: the browser asks this before
-    /// minting a row so opening the link again goes to the page the reader kept instead, and a
-    /// navigation that names one is redirected there instead of leaving the pinned page.
-    pub fn pinned_page_by_url(&self, url: &str) -> StoreResult<Option<PageKey>> {
-        let mut closed: Option<PageKey> = None;
-        for (k, p) in self.pages_at_url(url)? {
-            if !self.page_state(k.id)?.is_pinned() {
-                continue;
-            }
-            if p.closed_at == 0 {
-                return Ok(Some(k));
-            }
-            if closed.as_ref().is_none_or(|c| k.id > c.id) {
-                closed = Some(k);
-            }
-        }
-        Ok(closed)
     }
 
     /// A page was opened (a new window, or a closed one revived): append the

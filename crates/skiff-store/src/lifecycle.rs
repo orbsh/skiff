@@ -592,15 +592,11 @@ impl SkiffStore {
     /// row whose target is empty).
     ///
     /// One row per url in the context: collecting what is already there says
-    /// "I want this", not "another copy of it". The lookup is the `by_url` face on the base url,
-    /// so a `#fragment` variant of a row that is already there is the same link.
+    /// "I want this", not "another copy of it". The lookup is the URL identity (`page_by_url`):
+    /// the `by_url` face on the base url, so a `#fragment` variant of a row that is already there
+    /// is the same link, and a document's saved link reuses its root.
     pub fn collect_page(&mut self, instance_id: u32, url: &str, ts: u64) -> StoreResult<u64> {
-        if let Some((k, _)) = self
-            .pages_at_url(url)?
-            .into_iter()
-            .filter(|(_, p)| p.instance_id == instance_id)
-            .min_by_key(|(k, _)| k.id)
-        {
+        if let Some(k) = self.page_by_url(instance_id, url)? {
             return Ok(k.id);
         }
         let position = self
@@ -630,14 +626,21 @@ impl SkiffStore {
         Ok(k.id)
     }
 
-    /// The document root row at `base_url`: the one non-deleted row with an empty target id and
-    /// no parent (a document's main entry; ADR-0012). Chapter/bookmark rows also have empty
-    /// targets but carry a parent, and view rows carry a browser target.
-    pub fn doc_root_by_url(&self, base_url: &str) -> StoreResult<Option<(PageKey, Page)>> {
+    /// The document root row at `base_url` in context `instance_id`: the one non-deleted row with an
+    /// empty target id and no parent (a document's main entry; ADR-0012). Chapter/bookmark rows
+    /// also have empty targets but carry a parent, and view rows carry a browser target. The base
+    /// url is the identity: a fragment on a saved link does not make a second root.
+    pub fn doc_root_by_url(
+        &self,
+        instance_id: u32,
+        base_url: &str,
+    ) -> StoreResult<Option<(PageKey, Page)>> {
         Ok(self
             .pages_at_url(base_url)?
             .into_iter()
-            .find(|(_, p)| p.target_id.is_empty() && p.parent_id == 0 && p.url == base_url))
+            .find(|(_, p)| {
+                p.instance_id == instance_id && p.target_id.is_empty() && p.parent_id == 0
+            }))
     }
 
     /// Create a document's root row. It has no browser target and no pin: it is the index entry the

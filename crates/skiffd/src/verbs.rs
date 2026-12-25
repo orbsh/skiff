@@ -345,7 +345,6 @@ impl Verbs {
             "/set_progress" => self.set_progress(req),
             "/bookmark" => self.bookmark(req),
             "/page_get" => self.page_get(req),
-            "/pinned_page" => self.pinned_page(req),
             "/page_for_url" => self.page_for_url(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
@@ -1833,33 +1832,41 @@ impl Verbs {
         }))
     }
 
-    /// The pinned page at `url`, if any: opening a link that is already pinned goes to that page
-    /// instead of making a second copy. (A navigation that names a pinned page is redirected there;
-    /// the pinned rule is pinned-only.)
-    fn pinned_page(&self, req: &Value) -> Result<Value, String> {
-        let url = req.get("url").and_then(Value::as_str).unwrap_or("");
-        if url.is_empty() {
-            return Ok(json!({ "ok": true, "page_id": null }));
-        }
-        let page_id = self
+    /// The instance row of the store's current context, if the context has one. A context with no
+    /// row yet has no pages either, so "no instance" and "no row" are the same answer.
+    fn current_instance(&self) -> Result<Option<u32>, String> {
+        let ctx = ctx_name(&self.store)?;
+        Ok(self
             .store
-            .pinned_page_by_url(url)
+            .instance_for_context(&ctx)
             .map_err(err)?
-            .map(|k| k.id);
-        Ok(json!({ "ok": true, "page_id": page_id }))
+            .map(|(k, _)| k.id))
     }
 
-    /// The row `url` is already in the list under (fragment ignored), any row: a live one first, else
-    /// the newest closed id. The open door asks this before making a tab, so a link that is already
-    /// in the list is focused or revived under its own id instead of copied (same question as
-    /// `/pinned_page`, without the pin test; document urls answer null and keep ADR-0012's rule).
+    /// The row `url` already has in the current context (fragment ignored): one url is one row,
+    /// whatever its pin, and a document answers its root (`page_by_url`). The open doors ask this
+    /// before making a tab, so a link the list already holds is focused (a live row's tab) or
+    /// revived under its own id instead of copied. `live` tells a navigation redirect whether a tab
+    /// holds the row: a closed row is not redirected, the landing `/page_open` revives it in place.
     fn page_for_url(&self, req: &Value) -> Result<Value, String> {
         let url = req.get("url").and_then(Value::as_str).unwrap_or("");
         if url.is_empty() {
-            return Ok(json!({ "ok": true, "page_id": null }));
+            return Ok(json!({ "ok": true, "page_id": null, "live": false }));
         }
-        let page_id = self.store.page_by_url(url).map_err(err)?.map(|k| k.id);
-        Ok(json!({ "ok": true, "page_id": page_id }))
+        let row = match self.current_instance()? {
+            Some(inst) => self.store.page_by_url(inst, url).map_err(err)?,
+            None => None,
+        };
+        let live = match &row {
+            Some(k) => self
+                .store
+                .pages
+                .get_row(k)
+                .map_err(err)?
+                .is_some_and(|p| p.closed_at == 0),
+            None => false,
+        };
+        Ok(json!({ "ok": true, "page_id": row.map(|k| k.id), "live": live }))
     }
 
     /// Reclaim the store's dead bytes (fjall major compaction) and make that durable.
@@ -3046,7 +3053,8 @@ impl Verbs {
             .to_string();
         if page_id.is_none()
             && !url.is_empty()
-            && let Some(key) = self.store.page_by_url(&url).map_err(err)?
+            && let Some(inst) = self.current_instance()?
+            && let Some(key) = self.store.page_by_url(inst, &url).map_err(err)?
         {
             page_id = Some(key.id);
         }
@@ -3712,7 +3720,7 @@ impl Verbs {
             // live view, and not a pin. The reader keeps the root single itself (`doc_root_by_url`),
             // so the row is an ordinary index entry: live while a view of the document is open,
             // closed with the last view, closable and deletable like any other row.
-            let root = match self.store.doc_root_by_url(&base).map_err(err)? {
+            let root = match self.store.doc_root_by_url(inst, &base).map_err(err)? {
                 Some((k, mut p)) => {
                     // A root the old auto-pin left pinned is released here: the pin was the dedupe
                     // identity and nothing in the UI could set a pin on a root, so a pinned root is
@@ -3794,6 +3802,46 @@ impl Verbs {
             }));
         }
 
+        // One url is one row in this context, whatever its pin: a landing on a url whose identity
+        // row is closed takes that row over — the tab's previous row closes (the tab left it) and
+        // the existing row revives under its own id. A live row elsewhere is the browser's
+        // navigation redirect (`on_before_browse` focuses that tab); one that still reaches here on
+        // another target keeps its own row, a row belongs to one pane at a time. A row named by the
+        // same url (`/reopen`, a reload) stays the named row; the click's row wins.
+        let ts = now_ms();
+        if let Some(id) = self.store.page_by_url(inst, &url).map_err(err)? {
+            let same_identity = prefer == Some(id.id);
+            let prefer_same_url = match prefer {
+                Some(pid) => self
+                    .store
+                    .pages
+                    .get_row(&PageKey { id: pid })
+                    .map_err(err)?
+                    .is_some_and(|p| url_base(&p.url) == base),
+                None => false,
+            };
+            let target_closed = self
+                .store
+                .pages
+                .get_row(&id)
+                .map_err(err)?
+                .is_some_and(|p| p.closed_at != 0);
+            if !same_identity && !prefer_same_url && (target_closed || prefer.is_none()) {
+                if let Some(pid) = prefer
+                    && let Some(previous) =
+                        self.store.pages.get_row(&PageKey { id: pid }).map_err(err)?
+                    && previous.deleted_at == 0
+                    && previous.closed_at == 0
+                {
+                    self.store
+                        .close_page_unread(&PageKey { id: pid }, ts)
+                        .map_err(err)?;
+                    self.close_doc_root_if_idle(previous.parent_id, pid)?;
+                }
+                prefer = Some(id.id);
+            }
+        }
+
         // The page a window was *told* to open (`/reopen`): the arriving target belongs to that row, so
         // it revives rather than becoming a second row for the same url. `prefer` outranks a url match
         // inside the store, which is what makes the click's row the one that lights up.
@@ -3805,7 +3853,7 @@ impl Verbs {
         };
         let (k, mode) = self
             .store
-            .upsert_target(inst, &info, now_ms(), true, prefer)
+            .upsert_target(inst, &info, ts, true, prefer)
             .map_err(err)?;
         // A row that used to be a document view and has navigated to a normal page leaves the book
         // subtree (the root stays; this tab is no longer showing the book). A book whose last view

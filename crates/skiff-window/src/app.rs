@@ -1247,32 +1247,25 @@ fn cannot_navigate(browser: &Browser) -> bool {
     !showing_error_page(browser) && page_is_pinned(browser)
 }
 
-/// The pinned page at `url`, if the store already keeps one. Opening a link that is pinned goes to
-/// that page rather than making a second copy: a pinned page is never open twice. A navigation that
-/// names a pinned page is redirected there; the open doors ask [`page_for_url`] instead, which is
-/// the same question without the pin test.
-fn pinned_page_for_url(url: &str) -> Option<u64> {
-    if url.is_empty() {
-        return None;
-    }
-    let answer = crate::ipc::daemon(&json!({ "verb": "/pinned_page", "url": url }).to_string());
-    serde_json::from_str::<Value>(&answer)
-        .ok()
-        .and_then(|v| v.get("page_id")?.as_u64())
-}
-
-/// The row `url` is already in the list under (fragment ignored), any row: a live one first, else
-/// the newest closed id. The open doors ask this before making a tab, so a link the list already
-/// holds is focused (live) or revived under its own id (closed), never copied into a second row.
-/// Document urls answer `None` here — a document keeps ADR-0012's one-root-per-pane-view rule.
-fn page_for_url(url: &str) -> Option<u64> {
+/// The row `url` already has in this context (fragment ignored), from `/page_for_url`: its id and
+/// whether it is live (a tab holds it). One url is one row whatever its pin; a document answers
+/// its root row (ADR-0012). The open doors use the id — a link the list already holds is focused
+/// (live) or revived under its own id (closed), never copied into a second row; a navigation
+/// redirect uses `live` — a closed row is not redirected, the landing `/page_open` takes it over.
+fn row_for_url(url: &str) -> Option<(u64, bool)> {
     if url.is_empty() {
         return None;
     }
     let answer = crate::ipc::daemon(&json!({ "verb": "/page_for_url", "url": url }).to_string());
-    serde_json::from_str::<Value>(&answer)
-        .ok()
-        .and_then(|v| v.get("page_id")?.as_u64())
+    let value: Value = serde_json::from_str(&answer).ok()?;
+    let id = value.get("page_id")?.as_u64()?;
+    let live = value.get("live").and_then(Value::as_bool).unwrap_or(false);
+    Some((id, live))
+}
+
+/// The identity row's id for `url`, if the list already holds one (the open doors' question).
+fn page_for_url(url: &str) -> Option<u64> {
+    row_for_url(url).map(|(id, _)| id)
 }
 
 /// Bring the live pane holding `page_id` to the front; false when no tab holds it.
@@ -3714,40 +3707,47 @@ wrap_request_handler! {
             }
             let url = crate::ipc::userfree_to_string(&request.url());
             let current = crate::ipc::userfree_to_string(&frame.url());
-            // A pinned page is never opened twice: a link that names one goes to that page instead of
-            // replacing the current tab or making another copy. Live pinned tabs are focused; a closed
-            // pinned row is revived under its own id.
+            // One url is one row in this context: a navigation that names a page already live in
+            // another tab goes to that tab instead of replacing this one or making another copy
+            // (the old pinned-only rule, now every row whatever its pin). A closed row is not
+            // redirected — the landing `/page_open` takes it over under its own id. Document urls
+            // keep the reader's rule: the open lands a view row under the one root (ADR-0012).
             let external = url.starts_with("http://")
                 || url.starts_with("https://")
                 || url.starts_with("file://");
-            // Returning to a pinned page's OWN address (the markdown view toggling back with `v`) stays
-            // in this tab: that is not navigating the page away, it is showing its original again.
+            // Returning to a page's OWN address (reload, a fragment jump, the markdown view toggling
+            // back with `v`) stays in this tab: that is not navigating the page away, it is showing
+            // its original again.
             let mut returns_to_own = false;
-            if external && !same_document(&current, &url)
+            if external
+                && !crate::reader::is_document_url(&url)
+                && !same_document(&current, &url)
                 && let Some(browser) = browser.as_deref()
-                    && let Some(pid) = pinned_page_for_url(&url) {
-                        let own = browser_page(browser).0;
-                        if pid == own && own != 0 {
-                            returns_to_own = true;
-                        } else {
-                            // The same tab showing an error page for this pinned URL must be allowed to
-                            // retry it; focusing it would cancel `f` and keep the error page forever.
-                            let same_error_tab = showing_error_page(browser)
-                                && live_page(pid).is_some_and(|(_, _, live)| {
-                                    live.identifier() == browser.identifier()
-                                });
-                            if !same_error_tab {
-                                if focus_live_page(pid) {
-                                    return 1;
-                                }
-                                if let Some(strip) = strip_of(browser) {
-                                    crate::trace(&format!("pinned target: {url} -> page {pid}"));
-                                    strip.open_with_opener(&url, true, pid, "");
-                                    return 1;
-                                }
-                            }
+                && let Some((pid, live)) = row_for_url(&url)
+                && live
+            {
+                let own = browser_page(browser).0;
+                if pid == own && own != 0 {
+                    returns_to_own = true;
+                } else {
+                    // The same tab showing an error page for this url must be allowed to retry it;
+                    // focusing it would cancel `f` and keep the error page forever.
+                    let same_error_tab = showing_error_page(browser)
+                        && live_page(pid).is_some_and(|(_, _, live)| {
+                            live.identifier() == browser.identifier()
+                        });
+                    if !same_error_tab {
+                        if focus_live_page(pid) {
+                            return 1;
+                        }
+                        if let Some(strip) = strip_of(browser) {
+                            crate::trace(&format!("url identity: {url} -> page {pid}"));
+                            strip.open_with_opener(&url, true, pid, "");
+                            return 1;
                         }
                     }
+                }
+            }
             // A pinned page does not navigate away (the same rule the console follows): clicking a
             // link or a script navigating the main frame opens a new tab beside it and leaves the
             // pinned page on its own URL. Reloads and in-page jumps stay in place.

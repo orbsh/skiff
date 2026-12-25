@@ -236,12 +236,15 @@ its own URL; a reload and a same-document `#fragment` jump stay in place. The pi
 store row's pin (`/page_get`), read at decision time so a pin toggled from the page bar or console
 applies immediately; `app.rs::cannot_navigate` is the single predicate.
 
-A pinned page is also **never opened twice**. Before any open path mints a row (new tab, popup, hint or
-omnibar destination, sidecar, CLI/external open), the browser asks the daemon's `/pinned_page { url }`
-(store `pinned_page_by_url`, fragments ignored). If the link names a pinned page, the live tab is focused
-and raised; if that row is closed, it is revived under its own id by the requesting window. A link clicked
-in an ordinary page is diverted the same way in `on_before_browse` instead of replacing the page. The
-opener is empty for these opens so the pinned row keeps its existing parent link.
+One url is one row in a context, whatever its pin. Before any open path mints a row (new tab, popup, hint or
+omnibar destination, sidecar, CLI/external open), the browser asks the daemon's `/page_for_url { url }`
+(store `page_by_url`, fragments ignored, same ctx; a document answers its root). If the link names a live
+row, the live tab is focused and raised; if that row is closed, it is revived under its own id by the
+requesting window. A top-level link clicked in another tab is diverted the same way in `on_before_browse`:
+it switches to the live tab instead of replacing the page. A closed row is not redirected — the landing
+`/page_open` takes it over under its own id and the tab's previous row closes. Pin plays no part in the
+lookup: it only marks the row and keeps the pinned page itself from navigating away. The opener is empty
+for these opens so an existing row keeps its parent link.
 
 ## The bottom status bar is page chrome
 

@@ -978,3 +978,94 @@ fn feed_add_keeps_entries_in_the_feed_view_and_opened_page_becomes_the_child_row
     assert_eq!(view["entries"].as_array().map(|a| a.len()), Some(2), "{view}");
     server.join().expect("feed server joins");
 }
+
+#[test]
+fn url_identity_is_one_row_per_url_in_the_context() {
+    let daemon = Daemon::start();
+    // Save door and open door resolve the same identity row: all rows, no pin test, no reader
+    // branch (a document answers its root, covered at the end).
+    let saved = filed(&daemon, "https://one.example/doc");
+    let lookup = daemon.call(
+        json!({"verb": "/page_for_url", "url": "https://one.example/doc#frag"}),
+    );
+    assert_eq!(lookup["page_id"], json!(saved), "{lookup}");
+    assert_eq!(lookup["live"], json!(false), "{lookup}");
+    let collect = daemon.call(json!({
+        "verb": "/collect",
+        "url": "https://one.example/doc#again",
+        "title": "T",
+        "no_thumb": true,
+    }));
+    assert_eq!(collect["page_id"], json!(saved), "{collect}");
+
+    // Opening it lands the saved row (revives under its own id), not a second row.
+    let opened = daemon.call(
+        json!({"verb": "/page_open", "target_id": "w1", "url": "https://one.example/doc"}),
+    );
+    assert_eq!(opened["page_id"], json!(saved), "{opened}");
+    let lookup = daemon.call(
+        json!({"verb": "/page_for_url", "url": "https://one.example/doc"}),
+    );
+    assert_eq!(lookup["page_id"], json!(saved), "{lookup}");
+    assert_eq!(lookup["live"], json!(true), "{lookup}");
+
+    // A tab landing on the live url again still resolves to the one row.
+    let again = daemon.call(
+        json!({"verb": "/page_open", "target_id": "w2", "url": "https://one.example/doc#top"}),
+    );
+    assert_eq!(again["page_id"], json!(saved), "{again}");
+    let all = daemon.call(json!({"verb": "/ctx_pages"}));
+    let same: Vec<&Value> = all["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .filter(|r| {
+            r["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("https://one.example/doc"))
+        })
+        .collect();
+    assert_eq!(same.len(), 1, "{all}");
+
+    // In-tab navigation landing on a closed row takes that row over: the tab's previous row
+    // closes (the tab left it), the closed row revives under its own id, no third row appears.
+    let other = filed(&daemon, "https://two.example/page");
+    let first = daemon.call(
+        json!({"verb": "/page_open", "target_id": "w3", "url": "https://three.example/x"}),
+    );
+    let previous = first["page_id"].as_u64().expect("previous row");
+    let landed = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w3",
+        "url": "https://two.example/page",
+        "page_id": previous,
+    }));
+    assert_eq!(landed["page_id"], json!(other), "{landed}");
+    let prev = daemon.call(json!({"verb": "/page_get", "page_id": previous}));
+    assert_eq!(prev["page"]["closed"], json!(true), "{prev}");
+    let got = daemon.call(json!({"verb": "/page_get", "page_id": other}));
+    assert_eq!(got["page"]["closed"], json!(false), "{got}");
+    assert_eq!(got["page"]["target_id"], json!("w3"), "{got}");
+    let all = daemon.call(json!({"verb": "/ctx_pages"}));
+    let dup: Vec<&Value> = all["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .filter(|r| r["url"] == json!("https://two.example/page"))
+        .collect();
+    assert_eq!(dup.len(), 1, "{all}");
+
+    // A document answers its root from the same lookup: the reader's rule is that the identity
+    // row is the root, not a separate exclusion.
+    let doc = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w4",
+        "url": "file:///home/reader/one.md",
+    }));
+    let root = doc["root_id"].as_u64().expect("doc root");
+    let lookup = daemon.call(json!({
+        "verb": "/page_for_url",
+        "url": "file:///home/reader/one.md#skiff=md:1:0",
+    }));
+    assert_eq!(lookup["page_id"], json!(root), "{lookup}");
+}

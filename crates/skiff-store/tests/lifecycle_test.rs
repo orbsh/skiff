@@ -991,19 +991,22 @@ fn every_page_and_tag_write_records_the_ids_it_touched() {
 #[test]
 fn url_identity_ignores_fragments_and_prefers_live_then_newest_closed() {
     // Contract: a page's url is identified by its base url — a fragment is a position inside the
-    // same document. page_by_url answers a live row first, else the newest closed id; the open
-    // door resolves a link through it before minting a row, and the save door dedupes the same way.
+    // same document. page_by_url answers the row in the context (same ctx only): a live row first,
+    // else the newest closed id; the open door resolves a link through it before minting a row,
+    // and the save door dedupes the same way.
     let (_d, mut s) = open_tmp();
     s.sync_targets(7, &[info("T1", "https://a.test/doc#one", "A", "")], 1000, true)
         .unwrap();
     let (k1, _) = s.page_by_target("T1").unwrap().unwrap();
 
     fn by_url(s: &SkiffStore, q: &str) -> Option<u64> {
-        s.page_by_url(q).unwrap().map(|k| k.id)
+        s.page_by_url(7, q).unwrap().map(|k| k.id)
     }
     assert_eq!(by_url(&s, "https://a.test/doc#two"), Some(k1.id));
     assert_eq!(by_url(&s, "https://a.test/doc"), Some(k1.id));
     assert_eq!(by_url(&s, "https://a.test/doc2"), None);
+    // Another context (instance) does not see this row: URL identity is per ctx.
+    assert_eq!(s.page_by_url(8, "https://a.test/doc").unwrap(), None);
 
     // the save door dedupes on the base url, fragment variant included
     assert_eq!(
@@ -1032,18 +1035,20 @@ fn url_identity_ignores_fragments_and_prefers_live_then_newest_closed() {
 }
 
 #[test]
-fn url_identity_never_answers_deleted_rows_or_document_urls() {
-    // Contract: soft-deleted rows never answer (re-ingesting a deleted url is a new intent), and
-    // document urls are excluded — a document keeps ADR-0012's one-root + per-pane-view rule.
+fn url_identity_never_answers_deleted_rows_and_documents_answer_their_root() {
+    // Contract: soft-deleted rows never answer (re-ingesting a deleted url is a new intent). A
+    // document's identity row is its root: a view row is a pane, not the identity, and the save
+    // door reuses the root for a fragment variant of the document url.
     let (_d, mut s) = open_tmp();
     s.sync_targets(7, &[info("T1", "https://a.test/gone", "G", "")], 1000, true)
         .unwrap();
     let (k, _) = s.page_by_target("T1").unwrap().unwrap();
     s.close_target(7, "T1", 1100).unwrap();
     s.delete_page(&k, 1200).unwrap();
-    assert_eq!(s.page_by_url("https://a.test/gone").unwrap(), None);
-    assert_eq!(s.page_by_url("https://a.test/gone#f").unwrap(), None);
+    assert_eq!(s.page_by_url(7, "https://a.test/gone").unwrap(), None);
+    assert_eq!(s.page_by_url(7, "https://a.test/gone#f").unwrap(), None);
 
+    // A document view row (browser target) is not the identity row.
     s.sync_targets(
         7,
         &[info("D1", "https://a.test/book.pdf", "Book", "")],
@@ -1051,8 +1056,25 @@ fn url_identity_never_answers_deleted_rows_or_document_urls() {
         true,
     )
     .unwrap();
-    assert_eq!(s.page_by_url("https://a.test/book.pdf").unwrap(), None);
-    assert_eq!(s.page_by_url("https://a.test/book.pdf#page=2").unwrap(), None);
+    assert_eq!(s.page_by_url(7, "https://a.test/book.pdf").unwrap(), None);
+    assert_eq!(s.page_by_url(7, "https://a.test/book.pdf#page=2").unwrap(), None);
+
+    // The root is: the open door finds it, and the save door reuses it for any fragment variant.
+    let root = s
+        .insert_doc_root(7, "https://a.test/book.pdf", "Book", 2500)
+        .unwrap();
+    assert_eq!(
+        s.page_by_url(7, "https://a.test/book.pdf#page=2")
+            .unwrap()
+            .map(|k| k.id),
+        Some(root.id)
+    );
+    assert_eq!(
+        s.collect_page(7, "https://a.test/book.pdf#page=4", 2600)
+            .unwrap(),
+        root.id
+    );
+    assert_eq!(s.pages_of_instance(7, false).unwrap().len(), 2);
 }
 
 #[test]
@@ -1065,7 +1087,7 @@ fn compact_keeps_the_rows_it_flushes() {
     s.close_target(7, "T1", 1100).unwrap();
     s.compact().unwrap();
     assert_eq!(
-        s.page_by_url("https://a.test").unwrap().map(|k| k.id),
+        s.page_by_url(7, "https://a.test").unwrap().map(|k| k.id),
         Some(k.id)
     );
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 0);

@@ -57,21 +57,24 @@ Namespaces are assigned in declaration order.
   - `by_target` func index on `target_id` — reverse lookup for `focus_page` / `reopen` and a
     window's path from its browser id; the URL fallback stays a fallback.
   - `by_url` func index on the base url (`url` without `#fragment`) — the URL identity lookup for
-    the save door (`collect_page`), the open door (`/page_for_url`) and `pinned_page_by_url`.
+    the save door (`collect_page`), the open door (`/page_for_url`), a navigation landing
+    (`/page_open`) and the reader's root (`doc_root_by_url`).
   - title lookup (`pages_by_title`): every whitespace-separated query token must be contained in the
     lowercased title; the address is not searched. No text index is declared (`by_text` was dropped;
     recall is containment, so posting lists had nothing to prune). Slots are declaration order (okm
     ADR-0005); the retired slot's entries stay as dead bytes, and re-seeding the store reclaims them.
 - **Page URL identity.** A page's url is identified by its base url: a `#fragment` is a position
-  inside the same document, not another page. In a context one URL is one row: `collect_page`
-  (save) returns the existing non-deleted row's id instead of adding another, and the open door
-  resolves a link through `page_by_url` (`/page_for_url`) before minting a row — a live row
-  focuses its tab, a closed row is revived under its own id (live first, else the newest closed).
-  Soft-deleted rows never answer (re-ingesting a deleted url is a new intent). Document urls
-  (`.pdf` / `.epub` / `.md`, `is_document_url`) are excluded from that lookup: a document keeps
-  ADR-0012's one-root + per-pane-view rule (`doc_root_by_url`). A navigation that names a pinned
-  page is still redirected there (`pinned_page_by_url`, pinned only). Rows that navigated in place
-  can leave their old `by_url` entry behind, so the scan filters on the row's own
+  inside the same document, not another page. In a context (instance) one url is one row, whatever
+  its pin: `page_by_url` is the one lookup and every door resolves through it — `collect_page`
+  (save) returns the existing row's id instead of adding another, the open door resolves a link
+  through it (`/page_for_url`) before minting a row, and a navigation landing (`/page_open`) takes
+  over a closed identity row (the tab's previous row closes) instead of overwriting its way into a
+  duplicate. A live row answers first (its tab is focused), else the newest closed id (revived
+  under its own id). Soft-deleted rows never answer (re-ingesting a deleted url is a new intent)
+  and another context's rows never answer. Document urls (`.pdf` / `.epub` / `.md`,
+  `is_document_url`) answer their root row (`doc_root_by_url`): the root is the identity row, view
+  rows are panes and chapter rows outline entries (ADR-0012). Rows that navigated in place can
+  leave their old `by_url` entry behind, so the scan filters on the row's own
   `url_base(&p.url) == base`; the index probe alone is never trusted.
 - `upsert_target`'s identity order keeps (instance, target) unique without a DB constraint: one
   writer, and a row is never inserted for a target that already has one.
