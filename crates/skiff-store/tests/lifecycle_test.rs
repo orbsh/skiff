@@ -1092,3 +1092,159 @@ fn compact_keeps_the_rows_it_flushes() {
     );
     assert_eq!(s.pages.get_row(&k).unwrap().unwrap().deleted_at, 0);
 }
+
+#[test]
+fn dedupe_urls_merges_duplicates_into_the_identity_row() {
+    // Contract: one url is one row per ctx. A store written before that rule can hold duplicate
+    // groups; dedupe_urls keeps the identity row page_by_url answers, folds the others' marks in
+    // (pin, read, comment, rank, tags, opens), moves their children, and soft-deletes them.
+    let (_d, mut s) = open_tmp();
+    let t1 = TagKey {
+        id: s.next_id(state::TAG_ID).unwrap() as u32,
+    };
+    let t2 = TagKey {
+        id: s.next_id(state::TAG_ID).unwrap() as u32,
+    };
+    s.tags
+        .put(
+            &t1,
+            &Tag {
+                name: "one".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.tags
+        .put(
+            &t2,
+            &Tag {
+                name: "two".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Two live rows for one url (the old tab-navigation path could mint the pair).
+    s.sync_targets(
+        7,
+        &[
+            info("T1", "https://dup.test/a", "A", ""),
+            info("T2", "https://dup.test/a", "A", ""),
+        ],
+        1000,
+        true,
+    )
+    .unwrap();
+    let mut rows = s.pages_of_instance(7, false).unwrap();
+    rows.sort_by_key(|(k, _)| k.id);
+    let (keep, _) = rows[0].clone();
+    let (loser, _) = rows[1].clone();
+
+    s.page_tag_toggle(&keep, &t1, 1050).unwrap();
+    s.set_page_rank(keep.id, RankAxis::Importance, 3).unwrap();
+    s.note_open(keep.id, 1100).unwrap();
+    s.note_open(loser.id, 1400).unwrap();
+    s.mark_done(loser.id, 1300).unwrap();
+    s.set_pinned(loser.id, true, 1450).unwrap();
+    s.set_page_comment(loser.id, "from the loser").unwrap();
+    s.page_tag_toggle(&loser, &t2, 1250).unwrap();
+    // A frozen (pinned) row takes no further opens; the merged log is still the union.
+    s.note_open(loser.id, 1500).unwrap();
+    // A child of the loser moves under the kept row.
+    let kid = s
+        .upsert_target(
+            7,
+            &info("T3", "https://dup.test/child", "Child", "T2"),
+            1600,
+            true,
+            None,
+        )
+        .unwrap()
+        .0
+        .id;
+    s.set_parent(kid, loser.id).unwrap();
+
+    let merged = s.dedupe_urls(2000).unwrap();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].0, keep.id);
+    assert_eq!(merged[0].1, vec![loser.id]);
+
+    let kept_row = s.pages.get_row(&keep).unwrap().unwrap();
+    assert_eq!(kept_row.deleted_at, 0);
+    assert_eq!(kept_row.closed_at, 0, "the live row is the identity row here");
+    let gone = s.pages.get_row(&loser).unwrap().unwrap();
+    assert_ne!(gone.deleted_at, 0);
+    assert_ne!(gone.closed_at, 0);
+
+    let state = s.page_state(keep.id).unwrap();
+    assert!(state.is_pinned(), "pin folded in");
+    assert!(state.read(), "read folded in");
+    assert_eq!(state.done, 1300);
+    assert_eq!(state.comment, "from the loser");
+    assert_eq!(state.importance, 3);
+    assert!(state.opens.iter().any(|t| t == 1100));
+    assert!(state.opens.iter().any(|t| t == 1400));
+
+    let tags: Vec<u32> = s
+        .tags_of_page(&keep)
+        .unwrap()
+        .into_iter()
+        .map(|k| k.id)
+        .collect();
+    assert!(tags.contains(&t1.id) && tags.contains(&t2.id), "{tags:?}");
+    assert!(s.tags_of_page(&loser).unwrap().is_empty());
+    assert_eq!(s.pages.get_row(&PageKey { id: kid }).unwrap().unwrap().parent_id, keep.id);
+    assert_eq!(
+        s.page_by_url(7, "https://dup.test/a").unwrap().map(|k| k.id),
+        Some(keep.id)
+    );
+    assert!(s.dedupe_urls(2100).unwrap().is_empty(), "a second pass is a no-op");
+
+    // Closed dups keep the newest closed row; document roots fold to one root and keep views.
+    s.sync_targets(
+        7,
+        &[
+            info("C1", "https://dup.test/b", "B", ""),
+            info("C2", "https://dup.test/b", "B", ""),
+        ],
+        3000,
+        true,
+    )
+    .unwrap();
+    let mut closed = s
+        .pages_of_instance(7, false)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, p)| p.url == "https://dup.test/b")
+        .collect::<Vec<_>>();
+    closed.sort_by_key(|(k, _)| k.id);
+    s.close_target(7, "C1", 3100).unwrap();
+    s.close_target(7, "C2", 3200).unwrap();
+    let merged = s.dedupe_urls(3300).unwrap();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].0, closed[1].0.id, "newest closed wins");
+    assert_eq!(merged[0].1, vec![closed[0].0.id]);
+    assert_eq!(
+        s.page_by_url(7, "https://dup.test/b").unwrap().map(|k| k.id),
+        Some(closed[1].0.id)
+    );
+
+    let r1 = s.insert_doc_root(7, "https://dup.test/book.pdf", "Book", 4000).unwrap();
+    let r2 = s.insert_doc_root(7, "https://dup.test/book.pdf", "Book", 4100).unwrap();
+    let view = s
+        .insert_doc_child(7, r1.id, "https://dup.test/book.pdf#skiff=pdf:2:0", "Chapter", 4200)
+        .unwrap();
+    let merged = s.dedupe_urls(4300).unwrap();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].0, r1.id, "live root, smallest id, is kept");
+    assert_eq!(merged[0].1, vec![r2.id]);
+    assert_eq!(
+        s.pages.get_row(&view).unwrap().unwrap().parent_id,
+        r1.id,
+        "the child hangs under the kept root"
+    );
+    assert_eq!(
+        s.page_by_url(7, "https://dup.test/book.pdf").unwrap().map(|k| k.id),
+        Some(r1.id)
+    );
+}

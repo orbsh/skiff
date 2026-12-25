@@ -344,6 +344,14 @@ declaration were removed from the code, and the ns stays retired (not reused for
   (okm ADR-0048/okm ADR-0093's neighbour): rows written before it carry no entry for the new face
   until it is rebuilt. `SkiffStore::open` asks each collection for its `faces_status()` and runs
   `rebuild_faces(512)` where it is not `Match`; a matching fingerprint is one point read per table.
+- **Duplicate url rows are merged at daemon startup.** The URL identity rule (`page_by_url`) is
+  enforced by the doors; a store written before it can hold duplicates (the old pinned-only open
+  door and tab navigation could mint them). `SkiffStore::dedupe_urls` folds each
+  `(instance, base url)` group into the identity row (`page_by_url`'s choice: live row, smallest
+  id, else newest closed; document roots fold as roots): tags, pin, read, comment, progress, rank
+  and the open log merge, children reparent to the kept row, and the losers are soft-deleted.
+  `skiffd run` calls it once before serving and `/dedupe_urls` does on demand; a captured
+  `pages/<id>` directory moves to the kept row when the kept row has none.
 - **Dead bytes: `/compact`.** Deletes and overwrites keep their bytes in the LSM until compaction
   runs. `/compact` (daemon side, on the one writer) runs fjall's `major_compact` and persists;
   offline maintenance opens the store and calls `SkiffStore::compact` with the daemon stopped.

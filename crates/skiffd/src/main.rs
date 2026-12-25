@@ -1084,6 +1084,20 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
             .with_inventory(Arc::clone(&inventory))
             .with_socket(path.clone()),
     ));
+    // One url is one row per context: a store written before that rule can hold duplicate rows
+    // (the old pinned-only open door and in-tab navigation could mint them). Merge them before
+    // any window reads the list.
+    if let Ok(mut v) = verbs.lock() {
+        let answer = v.dispatch(r#"{"verb":"/dedupe_urls"}"#);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&answer)
+            && let Some(merged) = value
+                .get("merged")
+                .and_then(serde_json::Value::as_array)
+            && !merged.is_empty()
+        {
+            println!("pages: merged {} duplicate url group(s)", merged.len());
+        }
+    }
     // `/exec_js` runs in a live page, not in the store's dispatcher: read/write pages may call back
     // into the daemon while evaluating, so the carrier answers it before taking `Verbs`' lock.
     let exec_js: Option<skiffd::exec::ExecJs> =

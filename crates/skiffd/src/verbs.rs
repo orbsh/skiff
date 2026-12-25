@@ -346,6 +346,7 @@ impl Verbs {
             "/bookmark" => self.bookmark(req),
             "/page_get" => self.page_get(req),
             "/page_for_url" => self.page_for_url(req),
+            "/dedupe_urls" => self.dedupe_urls(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
             "/delete" => self.delete_page(req),
@@ -1867,6 +1868,35 @@ impl Verbs {
             None => false,
         };
         Ok(json!({ "ok": true, "page_id": row.map(|k| k.id), "live": live }))
+    }
+
+    /// Fold duplicate URL rows in each context into their identity row (`dedupe_urls` in the store).
+    /// The daemon runs this once at startup so a store written before the global URL rule heals
+    /// before any window reads the list; the verb is the same call on demand. A captured page
+    /// directory moves to the kept row when the kept row has none (best effort).
+    fn dedupe_urls(&mut self, _req: &Value) -> Result<Value, String> {
+        let merges = self.store.dedupe_urls(now_ms()).map_err(err)?;
+        let mut rows = Vec::new();
+        for (kept, removed) in &merges {
+            let keep_dir = crate::pages::dir(&self.data_dir, *kept);
+            if !keep_dir.exists() {
+                for id in removed {
+                    let dir = crate::pages::dir(&self.data_dir, *id);
+                    if dir.exists() {
+                        if let Some(parent) = keep_dir.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::rename(&dir, &keep_dir);
+                        break;
+                    }
+                }
+            }
+            rows.push(json!({ "kept": kept, "removed": removed }));
+        }
+        if !merges.is_empty() {
+            self.publish_delta();
+        }
+        Ok(json!({ "ok": true, "merged": rows }))
     }
 
     /// Reclaim the store's dead bytes (fjall major compaction) and make that durable.

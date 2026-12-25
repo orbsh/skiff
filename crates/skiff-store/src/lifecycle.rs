@@ -698,6 +698,110 @@ impl SkiffStore {
         Ok(true)
     }
 
+    /// Fold duplicate URL rows into one per (context, base url): the store written before the URL
+    /// identity was global can hold groups the doors no longer make (a live pair from tab
+    /// navigation, a closed pair from the old save lookup). Each group keeps the identity row
+    /// `page_by_url` answers (a live row, smallest id, or else the newest closed), merges the others
+    /// into it (tags, pin, read, comment, progress, rank, opens; children reparent to the kept row),
+    /// and soft-deletes them. Document rows group only by root: view rows are panes of the root and
+    /// chapter rows outline entries (ADR-0012). Returns `(kept, [removed...])` per merged group.
+    pub fn dedupe_urls(&mut self, ts: u64) -> StoreResult<Vec<(u64, Vec<u64>)>> {
+        let mut groups: std::collections::BTreeMap<(u32, String), Vec<(PageKey, Page)>> =
+            std::collections::BTreeMap::new();
+        for (k, p) in self.live_pages()? {
+            let base = url_base(&p.url).to_string();
+            if is_document_url(&base) {
+                if p.target_id.is_empty() && p.parent_id == 0 {
+                    groups.entry((p.instance_id, base)).or_default().push((k, p));
+                }
+            } else {
+                groups.entry((p.instance_id, base)).or_default().push((k, p));
+            }
+        }
+        let mut merged = Vec::new();
+        for rows in groups.into_values() {
+            if rows.len() < 2 {
+                continue;
+            }
+            let keep_idx = match rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, p))| p.closed_at == 0)
+                .min_by_key(|(_, (k, _))| k.id)
+            {
+                Some((i, _)) => i,
+                None => rows
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, (k, _))| k.id)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0),
+            };
+            let keep = rows[keep_idx].0.clone();
+            let losers: Vec<(PageKey, Page)> = rows
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| *i != keep_idx)
+                .map(|(_, r)| r)
+                .collect();
+            let mut blob = self.page_state(keep.id)?;
+            let mut removed = Vec::new();
+            for (lk, lp) in losers {
+                for tag in self.tags_of_page(&lk)? {
+                    self.link_page_tag(&keep, &tag)?;
+                    self.unlink_page_tag(&lk, &tag)?;
+                }
+                let killed = self.page_state(lk.id)?;
+                blob.importance = blob.importance.max(killed.importance);
+                blob.urgency = blob.urgency.max(killed.urgency);
+                blob.aversion = blob.aversion.max(killed.aversion);
+                if blob.pinned == 0 {
+                    blob.pinned = killed.pinned;
+                } else if killed.pinned != 0 {
+                    blob.pinned = blob.pinned.min(killed.pinned);
+                }
+                if blob.done == 0 {
+                    blob.done = killed.done;
+                } else if killed.done != 0 && killed.done < blob.done {
+                    blob.done = killed.done;
+                }
+                if blob.comment.is_empty() {
+                    blob.comment = killed.comment.clone();
+                }
+                if blob.progress.is_empty() && !killed.progress.is_empty() {
+                    blob.progress = killed.progress.clone();
+                    blob.percent = killed.percent;
+                }
+                let mut opens: Vec<u64> =
+                    blob.opens.iter().chain(killed.opens.iter()).collect();
+                opens.sort_unstable();
+                opens.dedup();
+                let mut times = okm_core::okm_value::Times::default();
+                for instant in opens {
+                    times.push(instant);
+                }
+                blob.opens = times;
+                let kids = self.page_children(lk.id)?;
+                for (ck, cp) in kids {
+                    if cp.deleted_at == 0 {
+                        self.set_parent(ck.id, keep.id)?;
+                    }
+                }
+                let mut row = lp;
+                if row.closed_at == 0 {
+                    row.closed_at = ts;
+                }
+                row.deleted_at = ts;
+                self.pages.put(&lk, &row)?;
+                self.touch_page(lk.id);
+                removed.push(lk.id);
+            }
+            self.put_state(keep.id, &blob)?;
+            merged.push((keep.id, removed));
+        }
+        Ok(merged)
+    }
+
     /// Create a child row under a document (a chapter/bookmark entry): no browser target, live
     /// (not closed) so the index paints it as a normal row rather than a deleted one.
     pub fn insert_doc_child(
