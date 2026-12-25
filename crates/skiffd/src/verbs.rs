@@ -837,6 +837,13 @@ fn doc_title(url: &str) -> String {
     }
 }
 
+/// Whether `row` is a document's root row: a document url with no parent and no browser target.
+/// The root is the book's single index entry (ADR-0012); its view rows carry a browser target and
+/// its chapter rows carry a parent.
+fn is_doc_root(row: &Page) -> bool {
+    row.parent_id == 0 && row.target_id.is_empty() && is_document_url(&row.url)
+}
+
 fn held_page(value: &Value) -> Option<HeldPage> {
     let id = value
         .get("id")
@@ -1803,7 +1810,9 @@ impl Verbs {
     }
 
     /// The page's pin: `pinned: true|false`. Orthogonal to read/unread, so the console row and the
-    /// page's status bar can each own one axis without clearing the other.
+    /// page's status bar can each own one axis without clearing the other. Pin is a reader's mark on
+    /// any row, documents included: a document's root is not auto-pinned and there is no pin
+    /// identity to keep single (the reader dedupes its root by url).
     fn set_pin(&mut self, req: &Value) -> Result<Value, String> {
         let page_id = req
             .get("page_id")
@@ -1813,12 +1822,6 @@ impl Verbs {
             .get("pinned")
             .and_then(Value::as_bool)
             .ok_or("pinned (boolean) required")?;
-        // A document's children (chapters, window views) share its base url; pinning one would give
-        // the document two pinned identities (`pinned_page_by_url` matches the base url), so the pin
-        // belongs to the root and the pin view carries the subtree already.
-        if pinned && self.doc_child(page_id) {
-            return Err("pin the document root instead of its child".into());
-        }
         self.store
             .set_pinned(page_id, pinned, now_ms())
             .map_err(err)?;
@@ -2530,29 +2533,64 @@ impl Verbs {
     }
 
     /// Soft delete: the row stays, `deleted_at` is set. The store enforces the two rules (closed, and
-    /// not pinned) so no caller has to remember them.
+    /// not pinned) so no caller has to remember them. A document's root is the book's entry row and
+    /// its chapters and views are rows of the same book, so deleting a root deletes the subtree.
     fn delete_page(&mut self, req: &Value) -> Result<Value, String> {
         let page_id = req
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
+        let ts = now_ms();
+        let root = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?;
+        let subtree = match &root {
+            Some(row) if is_doc_root(row) => self.doc_subtree(page_id)?,
+            _ => Vec::new(),
+        };
         self.store
-            .delete_page(&PageKey { id: page_id }, now_ms())
+            .delete_page(&PageKey { id: page_id }, ts)
             .map_err(err)?;
         self.forget_held(page_id)?;
+        for (k, child) in subtree {
+            if child.deleted_at != 0 {
+                continue;
+            }
+            // Chapters are outline entries and stay live; the store's delete rule wants a closed
+            // row, so close first. A view still holding a tab closes its tab too.
+            if child.closed_at == 0 {
+                self.store.close_page_unread(&k, ts).map_err(err)?;
+                self.forget_held(k.id)?;
+            }
+            if !child.target_id.is_empty() {
+                self.tell_window_close(k.id);
+            }
+            self.store.delete_page(&k, ts).map_err(err)?;
+        }
         Ok(json!({ "page_id": page_id }))
     }
 
     /// Close the row. The window half is `/close`'s open end (PLAN P3): the store-side answer is
     /// "the row is closed", and the page in a window is closed by its own `z` key today.
+    ///
+    /// For a document the root row is the book's entry: closing the root closes its open views (and
+    /// their tabs) too, while closing a view closes the root when it was the book's last one.
     fn close_page(&mut self, req: &Value) -> Result<Value, String> {
         let page_id = req
             .get("page_id")
             .and_then(Value::as_u64)
             .ok_or("page_id required")?;
+        let ts = now_ms();
+        let before = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?;
         let target = self
             .store
-            .close_page(&PageKey { id: page_id }, now_ms())
+            .close_page(&PageKey { id: page_id }, ts)
             .map_err(err)?
             .ok_or(format!("page {page_id} is not open"))?;
         // Closing by name is closing the page: it leaves the session too, or the next start would bring
@@ -2561,6 +2599,32 @@ impl Verbs {
         // A row is not a tab: ask the window holding this page to close its browser too. The tab's
         // `do_close` updates the strip and clears the active mark; without this frame the page stayed
         // on screen (and `/active_page` kept naming the closed row).
+        self.tell_window_close(page_id);
+        if let Some(row) = &before {
+            if is_doc_root(row) {
+                let views: Vec<(PageKey, Page)> = self
+                    .store
+                    .page_children(page_id)
+                    .map_err(err)?
+                    .into_iter()
+                    .filter(|(_, p)| {
+                        p.deleted_at == 0 && p.closed_at == 0 && !p.target_id.is_empty()
+                    })
+                    .collect();
+                for (k, _) in views {
+                    self.store.close_page_unread(&k, ts).map_err(err)?;
+                    self.forget_held(k.id)?;
+                    self.tell_window_close(k.id);
+                }
+            } else {
+                self.close_doc_root_if_idle(row.parent_id, page_id)?;
+            }
+        }
+        Ok(json!({ "page_id": page_id, "target_id": target }))
+    }
+
+    /// Ask the window holding `page_id` to close its tab (`/close_page`).
+    fn tell_window_close(&self, page_id: u64) {
         if let Ok(inventory) = self.windows() {
             let inventory = inventory.clone();
             let holder = inventory.windows().into_iter().find_map(|w| {
@@ -2575,7 +2639,56 @@ impl Verbs {
                 let _ = inventory.deliver(&window, &frame.to_string());
             }
         }
-        Ok(json!({ "page_id": page_id, "target_id": target }))
+    }
+
+    /// Close a book's root row when no view of it is open any more. `left` is the row that just
+    /// closed or navigated out of the subtree; chapter rows carry no browser target and do not keep
+    /// the book open.
+    fn close_doc_root_if_idle(&mut self, root_id: u64, left: u64) -> Result<(), String> {
+        if root_id == 0 {
+            return Ok(());
+        }
+        let Some(root) = self
+            .store
+            .pages
+            .get_row(&PageKey { id: root_id })
+            .map_err(err)?
+        else {
+            return Ok(());
+        };
+        if root.deleted_at != 0 || !is_doc_root(&root) {
+            return Ok(());
+        }
+        let live_view = self
+            .store
+            .page_children(root_id)
+            .map_err(err)?
+            .into_iter()
+            .any(|(k, p)| {
+                k.id != left && p.deleted_at == 0 && p.closed_at == 0 && !p.target_id.is_empty()
+            });
+        if !live_view {
+            self.store
+                .close_page_unread(&PageKey { id: root_id }, now_ms())
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// Every descendant row of `root_id`, depth-first.
+    fn doc_subtree(&self, root_id: u64) -> Result<Vec<(PageKey, Page)>, String> {
+        let mut out = Vec::new();
+        let mut stack = vec![root_id];
+        while let Some(id) = stack.pop() {
+            for (k, p) in self.store.page_children(id).map_err(err)? {
+                if p.deleted_at != 0 {
+                    continue;
+                }
+                stack.push(k.id);
+                out.push((k, p));
+            }
+        }
+        Ok(out)
     }
 
     // --- the two verbs that need a window ---
@@ -2747,22 +2860,6 @@ impl Verbs {
             .clone()
             .or_else(|| crate::client::socket_path(&self.config, None).ok())?;
         Some(crate::exec::browser_socket(&daemon))
-    }
-
-    /// Whether this row hangs under a document root (a chapter or a door view of a book): it is
-    /// not itself the root. Walk `parent_id` to the top of the chain.
-    fn doc_child(&self, page_id: u64) -> bool {
-        let mut id = page_id;
-        for _ in 0..32 {
-            let Ok(Some(row)) = self.store.pages.get_row(&PageKey { id }) else {
-                return false;
-            };
-            if row.parent_id == 0 {
-                return id != page_id && row.target_id.is_empty() && is_document_url(&row.url);
-            }
-            id = row.parent_id;
-        }
-        false
     }
 
     /// Capture a page's thumbnail, palette and markdown once, off this thread, when absent.
@@ -3611,11 +3708,24 @@ impl Verbs {
             .to_string();
 
         if doc {
-            // The document root is one row per document (ADR-0012): pinned, no browser target, and
-            // never a live view. Every open lands a view row under it (one per pane); opening the
-            // same document in a sidecar lands a second view row, while the root stays single.
+            // The document root is one row per document (ADR-0012): no browser target, never a
+            // live view, and not a pin. The reader keeps the root single itself (`doc_root_by_url`),
+            // so the row is an ordinary index entry: live while a view of the document is open,
+            // closed with the last view, closable and deletable like any other row.
             let root = match self.store.doc_root_by_url(&base).map_err(err)? {
-                Some((k, p)) => (k, p),
+                Some((k, mut p)) => {
+                    // A root the old auto-pin left pinned is released here: the pin was the dedupe
+                    // identity and nothing in the UI could set a pin on a root, so a pinned root is
+                    // that leftover, not a reader's mark.
+                    if self.store.page_state(k.id).map_err(err)?.is_pinned() {
+                        self.store.set_pinned(k.id, false, now_ms()).map_err(err)?;
+                    }
+                    // The root closes with its last view; opening the document revives it.
+                    if self.store.reopen_doc_root(&k, now_ms()).map_err(err)? {
+                        p.closed_at = 0;
+                    }
+                    (k, p)
+                }
                 None => {
                     let title = if incoming_title.trim().is_empty() {
                         doc_title(&base)
@@ -3626,7 +3736,6 @@ impl Verbs {
                         .store
                         .insert_doc_root(inst, &base, &title, now_ms())
                         .map_err(err)?;
-                    self.store.set_pinned(k.id, true, now_ms()).map_err(err)?;
                     let p = self
                         .store
                         .pages
@@ -3699,7 +3808,8 @@ impl Verbs {
             .upsert_target(inst, &info, now_ms(), true, prefer)
             .map_err(err)?;
         // A row that used to be a document view and has navigated to a normal page leaves the book
-        // subtree (the root stays; this tab is no longer showing the book).
+        // subtree (the root stays; this tab is no longer showing the book). A book whose last view
+        // just left closes its root entry.
         if let Some(row) = self.store.pages.get_row(&k).map_err(err)?
             && row.parent_id != 0
             && let Some(parent) = self
@@ -3711,6 +3821,9 @@ impl Verbs {
             && is_document_url(&parent.url)
         {
             self.store.set_parent(k.id, 0).map_err(err)?;
+            if is_doc_root(&parent) {
+                self.close_doc_root_if_idle(row.parent_id, k.id)?;
+            }
         }
         // Child page: the page whose tab opened this one is its parent (the page-index tree's
         // `parent_id`). Set only once, so a row's existing parent never moves. Mudra got this from
@@ -3784,6 +3897,12 @@ impl Verbs {
         else {
             return Ok(json!({ "skipped": "no page id" }));
         };
+        let ts = now_ms();
+        let before = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?;
         // Capital Z closes, marks unread and goes back to the index; lowercase z/:q and the index
         // square report `mark_read: true`. A missing field (older browsers, on_before_close) leaves
         // the read mark as it was.
@@ -3798,17 +3917,17 @@ impl Verbs {
         let detach = req.get("detach").and_then(Value::as_bool).unwrap_or(false);
         let closed = if mark_read {
             self.store
-                .close_page(&PageKey { id: page_id }, now_ms())
+                .close_page(&PageKey { id: page_id }, ts)
                 .map_err(err)?
                 .is_some()
         } else if mark_unread {
             self.store
-                .close_page_as_unread(&PageKey { id: page_id }, now_ms())
+                .close_page_as_unread(&PageKey { id: page_id }, ts)
                 .map_err(err)?
                 .is_some()
         } else {
             self.store
-                .close_page_unread(&PageKey { id: page_id }, now_ms())
+                .close_page_unread(&PageKey { id: page_id }, ts)
                 .map_err(err)?
                 .is_some()
         };
@@ -3816,6 +3935,13 @@ impl Verbs {
             self.store
                 .clear_target_id(&PageKey { id: page_id })
                 .map_err(err)?;
+        }
+        // A book's view closed: when it was the last open view, the book's root row closes with it
+        // (`z` on the reader tab leaves a closed book entry, which the index can delete).
+        if closed
+            && let Some(row) = &before
+        {
+            self.close_doc_root_if_idle(row.parent_id, page_id)?;
         }
         Ok(json!({ "page_id": page_id, "closed": closed }))
     }

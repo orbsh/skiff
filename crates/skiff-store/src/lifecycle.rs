@@ -640,8 +640,9 @@ impl SkiffStore {
             .find(|(_, p)| p.target_id.is_empty() && p.parent_id == 0 && p.url == base_url))
     }
 
-    /// Create a document's root row (pinned by the caller). It has no browser target: it is the
-    /// index entry the book hangs under, not a tab.
+    /// Create a document's root row. It has no browser target and no pin: it is the index entry the
+    /// book hangs under, not a tab, and the reader dedupes by looking the root up by its url
+    /// (`doc_root_by_url`). The root is live while a view of the document is open.
     pub fn insert_doc_root(
         &mut self,
         instance_id: u32,
@@ -675,6 +676,23 @@ impl SkiffStore {
         )?;
         self.touch_page(k.id);
         Ok(k)
+    }
+
+    /// Revive a document's root row (`closed_at = 0`) when a view opens under a closed book. The
+    /// root closes with its last view, so opening the document again has to bring the entry back
+    /// before the new view lands under it.
+    pub fn reopen_doc_root(&mut self, page: &PageKey, ts: u64) -> StoreResult<bool> {
+        let Some(mut p) = self.pages.get_row(page)? else {
+            return Ok(false);
+        };
+        if p.deleted_at != 0 || p.closed_at == 0 {
+            return Ok(false);
+        }
+        p.closed_at = 0;
+        p.opened_at = ts;
+        self.pages.put(page, &p)?;
+        self.touch_page(page.id);
+        Ok(true)
     }
 
     /// Create a child row under a document (a chapter/bookmark entry): no browser target, live

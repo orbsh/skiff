@@ -556,7 +556,7 @@ fn set_progress_travels_in_page_reads() {
 }
 
 #[test]
-fn a_document_gets_one_pinned_root_and_view_rows_under_it() {
+fn a_document_gets_one_unpinned_root_and_view_rows_under_it() {
     let daemon = Daemon::start();
     let url = "file:///home/reader/paper.pdf";
     let first = daemon.call(json!({"verb": "/page_open", "target_id": "w1", "url": url}));
@@ -565,9 +565,10 @@ fn a_document_gets_one_pinned_root_and_view_rows_under_it() {
     let root = first["root_id"].as_u64().expect("root id");
     assert_ne!(view1, root, "{first}");
 
-    // The root is pinned, has no browser target, and its title is the file name; the view hangs under it.
+    // The root is an ordinary row: not pinned, no browser target, and its title is the file name;
+    // the view hangs under it.
     let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
-    assert_eq!(got_root["page"]["pinned"], json!(true), "{got_root}");
+    assert_eq!(got_root["page"]["pinned"], json!(false), "{got_root}");
     assert_eq!(got_root["page"]["url"], json!(url), "{got_root}");
     assert_eq!(got_root["page"]["title"], json!("paper.pdf"), "{got_root}");
     assert_eq!(got_root["page"]["target_id"], json!(""), "{got_root}");
@@ -663,7 +664,7 @@ fn a_markdown_document_is_an_ebook_like_the_other_readers() {
     let root = first["root_id"].as_u64().expect("root id");
     assert_ne!(view, root, "{first}");
     let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
-    assert_eq!(got_root["page"]["pinned"], json!(true), "{got_root}");
+    assert_eq!(got_root["page"]["pinned"], json!(false), "{got_root}");
     assert_eq!(got_root["page"]["url"], json!(url), "{got_root}");
     assert_eq!(got_root["page"]["title"], json!("brief.md"), "{got_root}");
 
@@ -678,6 +679,64 @@ fn a_markdown_document_is_an_ebook_like_the_other_readers() {
     let section = book["page_id"].as_u64().expect("bookmark id");
     let got = daemon.call(json!({"verb": "/page_get", "page_id": section}));
     assert_eq!(got["page"]["url"], json!(format!("{url}#skiff=md:2:0.2500")), "{got}");
+}
+
+#[test]
+fn a_document_root_is_an_ordinary_row_that_closes_and_deletes_with_its_views() {
+    let daemon = Daemon::start();
+    let url = "file:///home/reader/notes.md";
+    let first = daemon.call(json!({"verb": "/page_open", "target_id": "w1", "url": url}));
+    let view = first["page_id"].as_u64().expect("view id");
+    let root = first["root_id"].as_u64().expect("root id");
+
+    // Pin is a reader's mark on any row: the reader status bar pins a view row (a document child),
+    // and the root stays unpinned.
+    let pinned = daemon.call(json!({"verb": "/set_pin", "page_id": view, "pinned": true}));
+    assert_eq!(pinned["ok"], json!(true), "{pinned}");
+    assert_eq!(pinned["pinned"], json!(true), "{pinned}");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["pinned"], json!(false), "{got_root}");
+    let unpinned = daemon.call(json!({"verb": "/set_pin", "page_id": view, "pinned": false}));
+    assert_eq!(unpinned["ok"], json!(true), "{unpinned}");
+
+    // A chapter row under the root, so the subtree delete has one outline entry to remove.
+    let book = daemon.call(json!({
+        "verb": "/bookmark",
+        "page_id": view,
+        "path": ["Chapter 1"],
+        "locator": "md:1:0.0",
+    }));
+    assert_eq!(book["ok"], json!(true), "{book}");
+    let chapter = book["page_id"].as_u64().expect("chapter id");
+
+    // Closing the book's last view closes the root row with it.
+    let closed = daemon.call(json!({"verb": "/page_close", "page_id": view}));
+    assert_eq!(closed["closed"], json!(true), "{closed}");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["closed"], json!(true), "{got_root}");
+
+    // Opening the document again revives the same root (dedupe is by url, no pin involved).
+    let again = daemon.call(json!({"verb": "/page_open", "target_id": "w2", "url": url}));
+    assert_eq!(again["root_id"], json!(root), "{again}");
+    let view2 = again["page_id"].as_u64().expect("view id");
+    let got_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(got_root["page"]["closed"], json!(false), "{got_root}");
+
+    // Closing the root closes its open view row too (the book entry and its tabs go together).
+    let closed_root = daemon.call(json!({"verb": "/close", "page_id": root}));
+    assert_eq!(closed_root["ok"], json!(true), "{closed_root}");
+    let got_view = daemon.call(json!({"verb": "/page_get", "page_id": view2}));
+    assert_eq!(got_view["page"]["closed"], json!(true), "{got_view}");
+
+    // Deleting the root deletes the whole book: chapters and view rows go with the entry.
+    let deleted = daemon.call(json!({"verb": "/delete", "page_id": root}));
+    assert_eq!(deleted["ok"], json!(true), "{deleted}");
+    let gone_root = daemon.call(json!({"verb": "/page_get", "page_id": root}));
+    assert_eq!(gone_root["ok"], json!(false), "{gone_root}");
+    let gone_chapter = daemon.call(json!({"verb": "/page_get", "page_id": chapter}));
+    assert_eq!(gone_chapter["ok"], json!(false), "{gone_chapter}");
+    let gone_view = daemon.call(json!({"verb": "/page_get", "page_id": view2}));
+    assert_eq!(gone_view["ok"], json!(false), "{gone_view}");
 }
 
 #[test]

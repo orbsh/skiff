@@ -744,7 +744,11 @@ impl Strip {
         page_id: u64,
         opener_id: &str,
     ) -> Option<usize> {
-        let view_url = view_url_for(url, page_id);
+        // Every new tab (omnibar, hints, `/tab_open`, `/reopen`, restore, CLI) funnels through
+        // here, so a path-like address becomes a `file://` url before it is classified (a `.md`
+        // path is only a document url once it carries its scheme).
+        let url = resolve_url_if_local(url);
+        let view_url = view_url_for(&url, page_id);
         let (view, id) = make_view(&self.window, self.instance.clone(), &view_url)?;
         if let Some(window) = self.window.borrow().as_ref() {
             let mut child = View::from(&view);
@@ -752,7 +756,7 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab::new(view, url, id, page_id, opener_id.to_string()));
+        tabs.push(Tab::new(view, &url, id, page_id, opener_id.to_string()));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -2432,9 +2436,14 @@ wrap_task! {
 
 /// Open a window for a request from the control socket, from any thread: post to the UI thread and wait
 /// for its answer. Blocks the *calling* thread only, which is one connection's.
+///
+/// A path arrives here unresolved when the caller is an external program (`skiff <path>`, the
+/// desktop file opener): the browser process owns `$HOME`, so the local-path rule sits at this
+/// boundary for every window/tab a control request opens.
 pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
+    let url = resolve_url_if_local(url);
     let (reply, answer) = std::sync::mpsc::channel();
-    let mut task = Open::new(url.to_string(), page_id, tab, reply);
+    let mut task = Open::new(url.clone(), page_id, tab, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     match answer.recv_timeout(OPEN_TIMEOUT) {
         Ok(answer) => answer,
@@ -4093,13 +4102,14 @@ pub fn app() -> App {
 /// means there is nothing on screen, which the caller that promised a window must report instead of
 /// returning as if it had opened one.
 pub fn open_window(target: &str) -> bool {
-    if let Some(pid) = page_for_url(target) {
+    let target = resolve_url_if_local(target);
+    if let Some(pid) = page_for_url(&target) {
         if focus_live_page(pid) {
             return true;
         }
-        return open_window_for(target, Some(pid));
+        return open_window_for(&target, Some(pid));
     }
-    open_window_for(target, None)
+    open_window_for(&target, None)
 }
 
 /// One window holding `targets` as tabs, in order; the first is the one on screen.
