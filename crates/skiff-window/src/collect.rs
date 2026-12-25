@@ -137,7 +137,12 @@ pub fn start() -> bool {
 /// asking the browser process to run a hidden windowless browser is the only way a saved link or a
 /// hover thumbnail sees the cookies the reader already signed in with. Several captures may run at
 /// once, each with its own hidden browser and job id.
-pub fn embedded(url: &str, out: &std::path::Path, scripts: bool, page_id: u64) -> Result<String, String> {
+pub fn embedded(
+    url: &str,
+    out: &std::path::Path,
+    scripts: bool,
+    page_id: u64,
+) -> Result<String, String> {
     let url = crate::reader::capture_url(url);
     embedded_with_url(&url, out, scripts, page_id)
 }
@@ -153,7 +158,9 @@ fn embedded_with_url(
     let mut task = StartEmbedded::new(url.to_string(), out.to_path_buf(), scripts, page_id, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     answer
-        .recv_timeout(std::time::Duration::from_millis(WATCHDOG_MS as u64 + SETTLE_MS as u64 + 5_000))
+        .recv_timeout(std::time::Duration::from_millis(
+            WATCHDOG_MS as u64 + SETTLE_MS as u64 + 5_000,
+        ))
         .map_err(|_| "the browser process did not answer the capture request".to_string())?
 }
 
@@ -374,13 +381,13 @@ fn encode_capture(
         return Err("the page never painted".to_string());
     }
     let pal = palette(frame, size.0 as usize, size.1 as usize);
-    let colour = pal.colours.first().map(|(hex, _)| hex.clone()).unwrap_or_default();
-    write_webp(out, size.0, size.1, frame)?;
-    let colors: Vec<String> = pal
+    let colour = pal
         .colours
-        .iter()
+        .first()
         .map(|(hex, _)| hex.clone())
-        .collect();
+        .unwrap_or_default();
+    write_webp(out, size.0, size.1, frame)?;
+    let colors: Vec<String> = pal.colours.iter().map(|(hex, _)| hex.clone()).collect();
     Ok(serde_json::json!({
         "ok": true,
         "title": title,
@@ -533,7 +540,7 @@ fn palette(rgba: &[u8], width: usize, height: usize) -> Palette {
         };
     }
     let total: u64 = candidates.iter().map(|(_, count)| *count as u64).sum();
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
     let mut all: Vec<(String, f32)> = candidates
         .into_iter()
         .take(16)
@@ -710,7 +717,7 @@ wrap_render_handler! {
                     // CEF's byte order is BGRA; the encoder wants RGBA.
                     job.frame.clear();
                     job.frame.reserve(len);
-                    for px in pixels.chunks_exact(4) {
+                    for px in pixels.as_chunks::<4>().0 {
                         job.frame.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
                     }
                     job.size = (width, height);
@@ -964,7 +971,7 @@ wrap_life_span_handler! {
             if let Some(host) = browser.host() {
                 host.was_resized();
             }
-            let id = crate::app::retain_browser(&browser);
+            let id = crate::app::retain_browser(browser);
             JOBS.with(|jobs| {
                 if let Some(job) = jobs.borrow_mut().get_mut(&self.job) {
                     job.browser = id;

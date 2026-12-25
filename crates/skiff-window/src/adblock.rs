@@ -246,7 +246,7 @@ fn domain_starts(url: &str) -> Vec<usize> {
         }
     }
     for (i, b) in bytes.iter().enumerate() {
-        if *b == b'.' && i + 1 <= bytes.len() {
+        if *b == b'.' && i < bytes.len() {
             out.push(i + 1);
         }
     }

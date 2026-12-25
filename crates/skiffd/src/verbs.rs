@@ -139,15 +139,9 @@ impl Verbs {
                 .map(|row| row.is_none())
                 .unwrap_or(false)
             {
-                let _ = self.store.profile_upsert(
-                    name,
-                    matches,
-                    "anthropic",
-                    "web",
-                    0,
-                    1,
-                    now_ms(),
-                );
+                let _ =
+                    self.store
+                        .profile_upsert(name, matches, "anthropic", "web", 0, 1, now_ms());
             }
         }
         let _ = self
@@ -183,7 +177,8 @@ impl Verbs {
         let Some(inventory) = self.inventory.as_ref() else {
             return;
         };
-        let frame = json!({ "verb": "/config_changed", "config": self.config_for_browser() }).to_string();
+        let frame =
+            json!({ "verb": "/config_changed", "config": self.config_for_browser() }).to_string();
         inventory.broadcast(&frame);
     }
 
@@ -830,7 +825,6 @@ fn is_restorable_url(url: &str) -> bool {
 ///
 /// `is_document_url` (the document suffix rule) lives in `skiff_store` next to the rows it
 /// classifies, so the store and this dispatcher read the same rule.
-
 /// The best title a document url offers before the reader reports one: its file name.
 fn doc_title(url: &str) -> String {
     let base = url_base(url);
@@ -1184,7 +1178,8 @@ impl Verbs {
         if code.trim().is_empty() {
             return Err("modifier code required".into());
         }
-        let (rule, matches) = Self::rule_from_req(req, existing.as_ref().map(|m| m.matches.as_str()))?;
+        let (rule, matches) =
+            Self::rule_from_req(req, existing.as_ref().map(|m| m.matches.as_str()))?;
         let enabled = match req.get("enabled").and_then(Value::as_u64) {
             Some(v) => v.min(1) as u8,
             None => existing.as_ref().map(|m| m.enabled).unwrap_or(1),
@@ -1262,7 +1257,9 @@ impl Verbs {
         let style = crate::rules::profile_style(style_raw)?;
         let font_size = match req.get("font_size") {
             Some(Value::Null) => 0,
-            Some(v) => v.as_u64().ok_or("font_size must be a non-negative integer")?,
+            Some(v) => v
+                .as_u64()
+                .ok_or("font_size must be a non-negative integer")?,
             None => existing.as_ref().map(|p| p.font_size).unwrap_or(0),
         };
         if font_size > 48 {
@@ -1397,10 +1394,18 @@ impl Verbs {
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| fallback.to_string())
         };
-        let cmd = text_field("cmd", existing.as_ref().map(|e| e.cmd.as_str()).unwrap_or(""));
-        let url = text_field("url", existing.as_ref().map(|e| e.url.as_str()).unwrap_or(""));
+        let cmd = text_field(
+            "cmd",
+            existing.as_ref().map(|e| e.cmd.as_str()).unwrap_or(""),
+        );
+        let url = text_field(
+            "url",
+            existing.as_ref().map(|e| e.url.as_str()).unwrap_or(""),
+        );
         if cmd.is_empty() == url.is_empty() {
-            return Err("a hook needs exactly one of cmd (stdio guest) or url (http endpoint)".into());
+            return Err(
+                "a hook needs exactly one of cmd (stdio guest) or url (http endpoint)".into(),
+            );
         }
         let on = if let Some(v) = req.get("on") {
             match v {
@@ -1429,7 +1434,9 @@ impl Verbs {
             return Err("an http hook url must be a loopback http:// endpoint".into());
         }
         let idle_ttl = match req.get("idle_ttl") {
-            Some(v) => v.as_u64().ok_or("idle_ttl must be a non-negative integer")?,
+            Some(v) => v
+                .as_u64()
+                .ok_or("idle_ttl must be a non-negative integer")?,
             None => existing.as_ref().map(|e| e.idle_ttl).unwrap_or(60),
         };
         let bool_u8 = |key: &str, fallback: u8| -> u8 {
@@ -1439,7 +1446,10 @@ impl Verbs {
                 _ => fallback,
             }
         };
-        let resident = bool_u8("resident", existing.as_ref().map(|e| e.resident).unwrap_or(0));
+        let resident = bool_u8(
+            "resident",
+            existing.as_ref().map(|e| e.resident).unwrap_or(0),
+        );
         let enabled = bool_u8("enabled", existing.as_ref().map(|e| e.enabled).unwrap_or(1));
         let (rule, condition) =
             Self::rule_from_req(req, existing.as_ref().map(|e| e.condition.as_str()))?;
@@ -1481,11 +1491,12 @@ impl Verbs {
 
     fn extract_rule_set(&mut self, req: &Value) -> Result<Value, String> {
         let key = req.get("key").and_then(Value::as_str).unwrap_or("").trim();
-        let valid_key = key.starts_with("tpl:")
-            || key.starts_with("site:")
-            || key.starts_with("rule:");
+        let valid_key =
+            key.starts_with("tpl:") || key.starts_with("site:") || key.starts_with("rule:");
         if !valid_key || key.len() < 5 {
-            return Err("export rule: key must be `tpl:<name>`, `site:<host>` or `rule:<name>`".into());
+            return Err(
+                "export rule: key must be `tpl:<name>`, `site:<host>` or `rule:<name>`".into(),
+            );
         }
         let mut row = self
             .store
@@ -1671,10 +1682,7 @@ impl Verbs {
             .get("kdl")
             .and_then(Value::as_str)
             .ok_or("config_import needs kdl")?;
-        let mode = req
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("merge");
+        let mode = req.get("mode").and_then(Value::as_str).unwrap_or("merge");
         let out = crate::config_kdl::import(&mut self.store, kdl_text, mode)?;
         if self.reload_config() {
             self.publish_config();
@@ -1914,7 +1922,7 @@ impl Verbs {
                 (
                     path.clone(),
                     prefix.is_empty(),
-                    Some(t.rank as i32).filter(|r| *r != 0),
+                    Some(t.rank).filter(|r| *r != 0),
                 ),
             );
             if let Some(kids) = by_parent.get(&(k.id as i64)) {
@@ -1960,9 +1968,7 @@ impl Verbs {
             .map_err(err)?
             .filter(|p| p.deleted_at == 0)
             .ok_or(format!("page {page_id} not found"))?;
-        self.store
-            .set_page_comment(page_id, comment)
-            .map_err(err)?;
+        self.store.set_page_comment(page_id, comment).map_err(err)?;
         let saved = self.store.page_state(page_id).map_err(err)?;
         Ok(json!({ "page_id": page_id, "comment": saved.comment }))
     }
@@ -2077,7 +2083,9 @@ impl Verbs {
                 .page_children(parent)
                 .map_err(err)?
                 .into_iter()
-                .find(|(_, p)| p.target_id.is_empty() && p.parent_id == parent && p.title == *segment);
+                .find(|(_, p)| {
+                    p.target_id.is_empty() && p.parent_id == parent && p.title == *segment
+                });
             parent = match existing {
                 Some((k, _)) => k.id,
                 None => {
@@ -2316,9 +2324,7 @@ impl Verbs {
             .count();
         let total = entries.len();
         let json = Value::Array(entries).to_string();
-        self.store
-            .feed_content_put(page, &json)
-            .map_err(err)?;
+        self.store.feed_content_put(page, &json).map_err(err)?;
         self.store
             .feed_put(
                 page,
@@ -2386,12 +2392,7 @@ impl Verbs {
             .map_err(err)?
             .ok_or_else(|| format!("page {page} is not a feed"))?;
         let proxy = self.rss_proxy();
-        match crate::rss::fetch(
-            &feed.url,
-            &feed.etag,
-            &feed.last_modified,
-            proxy.as_deref(),
-        ) {
+        match crate::rss::fetch(&feed.url, &feed.etag, &feed.last_modified, proxy.as_deref()) {
             Ok(crate::rss::Fetched::NotModified) => {
                 let mut next = feed;
                 next.fetched_at = now_ms();
@@ -2469,7 +2470,11 @@ impl Verbs {
     fn feed_list(&self) -> Result<Value, String> {
         let mut out = Vec::new();
         for (k, feed) in self.store.feeds_all().map_err(err)? {
-            let page = self.store.pages.get_row(&PageKey { id: k.page }).map_err(err)?;
+            let page = self
+                .store
+                .pages
+                .get_row(&PageKey { id: k.page })
+                .map_err(err)?;
             let title = page.as_ref().map(|p| p.title.clone()).unwrap_or_default();
             let entries = self
                 .store
@@ -2942,10 +2947,11 @@ impl Verbs {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if page_id.is_none() && !url.is_empty() {
-            if let Some(key) = self.store.page_by_url(&url).map_err(err)? {
-                page_id = Some(key.id);
-            }
+        if page_id.is_none()
+            && !url.is_empty()
+            && let Some(key) = self.store.page_by_url(&url).map_err(err)?
+        {
+            page_id = Some(key.id);
         }
         let Some(page_id) = page_id else {
             return Ok(json!({ "ok": true, "page_id": 0, "md": false }));
@@ -2956,10 +2962,7 @@ impl Verbs {
             .get_row(&PageKey { id: page_id })
             .map_err(err)?;
         if url.is_empty() {
-            url = row
-                .as_ref()
-                .map(|p| p.url.clone())
-                .unwrap_or_default();
+            url = row.as_ref().map(|p| p.url.clone()).unwrap_or_default();
         }
         let meta = crate::pages::read_meta(&self.data_dir, page_id);
         let md = crate::pages::md_ready(&self.data_dir, page_id, &url);
@@ -2992,7 +2995,11 @@ impl Verbs {
             .and_then(Value::as_u64)
             .filter(|id| *id != 0)
             .ok_or("page_id required")?;
-        let url = req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let url = req
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let title = req
             .get("title")
             .and_then(Value::as_str)
@@ -3050,7 +3057,7 @@ impl Verbs {
             .ok_or("dir required")?;
         let files = crate::pages::save_as(&self.data_dir, page_id, std::path::Path::new(dest))?;
         if let Ok(inventory) = self.windows() {
-            let _ = inventory.broadcast(
+            inventory.broadcast(
                 &json!({ "verb": "/message", "text": format!("saved → {dest}") }).to_string(),
             );
         }
@@ -3380,17 +3387,15 @@ impl Verbs {
             ctx,
             control.as_deref(),
         )?;
-        if !no_thumb {
-            if let Some(page_id) = answer.get("page_id").and_then(Value::as_u64) {
-                let url = answer.get("url").and_then(Value::as_str).unwrap_or(url);
-                let fill_title = answer
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .is_empty();
-                self.kick_capture(page_id, url, fill_title);
-            }
+        if !no_thumb && let Some(page_id) = answer.get("page_id").and_then(Value::as_u64) {
+            let url = answer.get("url").and_then(Value::as_str).unwrap_or(url);
+            let fill_title = answer
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty();
+            self.kick_capture(page_id, url, fill_title);
         }
         Ok(answer)
     }
@@ -3442,7 +3447,11 @@ impl Verbs {
             return Err("export: empty markdown".into());
         }
         // Inline export (`md --stdout`): the markdown goes back to the caller instead of a file.
-        if request.get("inline").and_then(Value::as_bool).unwrap_or(false) {
+        if request
+            .get("inline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             return Ok(json!({
                 "ok": true,
                 "inline": true,
@@ -3706,10 +3715,10 @@ impl Verbs {
         // Child page: the page whose tab opened this one is its parent (the page-index tree's
         // `parent_id`). Set only once, so a row's existing parent never moves. Mudra got this from
         // CDP's openerId; the browser process passes the opener target explicitly.
-        if !opener_id.is_empty() {
-            if let Some((parent, _)) = self.store.page_by_target(&opener_id).map_err(err)? {
-                self.store.set_parent_once(&k, &parent).map_err(err)?;
-            }
+        if !opener_id.is_empty()
+            && let Some((parent, _)) = self.store.page_by_target(&opener_id).map_err(err)?
+        {
+            self.store.set_parent_once(&k, &parent).map_err(err)?;
         }
         // Opening a page captures it once in the background (thumbnail + palette + markdown): the
         // next time the row is opened the stored markdown is shown instead (`view_url_for`).
@@ -3786,10 +3795,7 @@ impl Verbs {
             .get("mark_unread")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let detach = req
-            .get("detach")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let detach = req.get("detach").and_then(Value::as_bool).unwrap_or(false);
         let closed = if mark_read {
             self.store
                 .close_page(&PageKey { id: page_id }, now_ms())

@@ -3,6 +3,8 @@
 //! with fail-open policy, and `host:invoke` routed to the same verb dispatcher.
 #![cfg(unix)]
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;

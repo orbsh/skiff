@@ -99,10 +99,9 @@ fn file_url_to_path(url: &str) -> Option<std::path::PathBuf> {
     // `file:///path` → `/path`; `file://localhost/path` → `/path`; `file://host/path` unsupported.
     let path = if rest.starts_with('/') {
         rest
-    } else if let Some(after) = rest.strip_prefix("localhost/") {
-        return Some(decode_percent(&format!("/{after}")).into());
     } else {
-        return None;
+        let after = rest.strip_prefix("localhost/")?;
+        return Some(decode_percent(&format!("/{after}")).into());
     };
     Some(decode_percent(path).into())
 }
@@ -533,7 +532,11 @@ fn meta_resource(doc: &Doc) -> ResourceHandler {
             if path.is_file() {
                 ("ready", String::new(), String::new())
             } else {
-                ("missing", String::new(), format!("{} not found", path.display()))
+                (
+                    "missing",
+                    String::new(),
+                    format!("{} not found", path.display()),
+                )
             }
         }
         Source::Remote(remote) => {
@@ -549,7 +552,11 @@ fn meta_resource(doc: &Doc) -> ResourceHandler {
             (state, mime, error)
         }
         Source::RemoteStreaming => ("ready", doc.kind.mime().to_string(), String::new()),
-        Source::Unsupported(url) => ("failed", String::new(), format!("unsupported document source {url}")),
+        Source::Unsupported(url) => (
+            "failed",
+            String::new(),
+            format!("unsupported document source {url}"),
+        ),
     };
     let title = if doc.title.is_empty() {
         title_of(&doc.url)
@@ -595,14 +602,14 @@ fn parse_range_spec(spec: &str) -> Option<(u64, u64)> {
     let (a, b) = spec.trim().split_once('-')?;
     let start = a.parse::<u64>().ok()?;
     let end = b.parse::<u64>().ok()?;
-    if end < start { None } else { Some((start, end)) }
+    if end < start {
+        None
+    } else {
+        Some((start, end))
+    }
 }
 
-fn chunk_resource(
-    mime: &str,
-    bytes: Vec<u8>,
-    total: u64,
-) -> ResourceHandler {
+fn chunk_resource(mime: &str, bytes: Vec<u8>, total: u64) -> ResourceHandler {
     resource(
         200,
         mime,
@@ -693,7 +700,13 @@ fn doc_resource(doc: Arc<Doc>, entry: &str, range: Option<(u64, u64)>) -> Resour
                 let mime = remote
                     .mime
                     .lock()
-                    .map(|m| if m.is_empty() { doc.kind.mime().to_string() } else { m.clone() })
+                    .map(|m| {
+                        if m.is_empty() {
+                            doc.kind.mime().to_string()
+                        } else {
+                            m.clone()
+                        }
+                    })
                     .unwrap_or_else(|_| doc.kind.mime().to_string());
                 resource_lifetime(
                     200,
@@ -866,12 +879,15 @@ fn epub_resource(doc: &Doc, entry: &str) -> ResourceHandler {
             let bytes = match remote.state.lock() {
                 Ok(state) => match &*state {
                     Fetched::Loading => return error(503, "document is still loading"),
-                    Fetched::Failed(why) => return error(502, &format!("document fetch failed: {why}")),
+                    Fetched::Failed(why) => {
+                        return error(502, &format!("document fetch failed: {why}"));
+                    }
                     Fetched::Ready(bytes) => bytes.clone(),
                 },
                 Err(_) => return error(500, "document state unavailable"),
             };
-            let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())) else {
+            let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice()))
+            else {
                 return error(422, "document is not a valid EPUB archive");
             };
             epub_archive_entry(&mut archive, &norm, mime, text, headers)
@@ -999,11 +1015,7 @@ fn continue_on_io(cb: Callback) {
     post_delayed_task(ThreadId::IO, Some(&mut task), 0);
 }
 
-fn start_stream_request(
-    state: Arc<Mutex<StreamState>>,
-    url: &str,
-    range: Option<&str>,
-) {
+fn start_stream_request(state: Arc<Mutex<StreamState>>, url: &str, range: Option<&str>) {
     let Some(mut req) = request_create() else {
         finish_stream(&state, 502, String::new(), None, 0, Vec::new());
         return;
@@ -1171,11 +1183,10 @@ wrap_resource_handler! {
                 };
                 (range.trim().to_string(), st.doc_url.clone())
             };
-            if let Some(cb) = callback {
-                if let Ok(mut st) = self.state.lock() {
+            if let Some(cb) = callback
+                && let Ok(mut st) = self.state.lock() {
                     st.open_cb = Some(cb.clone());
                 }
-            }
             if let Some(handle) = handle_request {
                 *handle = 0;
             }
@@ -1286,10 +1297,22 @@ fn resource(
     headers: Vec<(String, String)>,
     file: Option<(std::sync::Arc<std::fs::File>, u64)>,
 ) -> ResourceHandler {
-    ReaderResource::new(std::sync::Arc::new(ReaderBody::new(status, mime.to_string(), charset, body, headers, file)))
+    ReaderResource::new(std::sync::Arc::new(ReaderBody::new(
+        status,
+        mime.to_string(),
+        charset,
+        body,
+        headers,
+        file,
+    )))
 }
 
-fn resource_lifetime(status: i32, mime: &str, body: Vec<u8>, headers: Vec<(String, String)>) -> ResourceHandler {
+fn resource_lifetime(
+    status: i32,
+    mime: &str,
+    body: Vec<u8>,
+    headers: Vec<(String, String)>,
+) -> ResourceHandler {
     resource(status, mime, false, body, headers, None)
 }
 
@@ -1370,7 +1393,9 @@ impl ReaderBody {
         let end_text = parts.next().unwrap_or("").trim();
         let start = if start_text.is_empty() {
             // Suffix range: last N bytes.
-            let Ok(n) = end_text.parse::<u64>() else { return };
+            let Ok(n) = end_text.parse::<u64>() else {
+                return;
+            };
             self.total.saturating_sub(n)
         } else {
             let Ok(n) = start_text.parse::<u64>() else {

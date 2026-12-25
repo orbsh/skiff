@@ -3,6 +3,8 @@
 //! extension host (200 ms budget, fail-open) and the guest's own `host:invoke` during the verdict
 //! proves the daemon is not holding the dispatcher lock while it waits.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -139,17 +139,17 @@ fn resolve_link(base: &str, link: &str) -> String {
     if link.starts_with("http://") || link.starts_with("https://") {
         return link.to_string();
     }
-    if link.starts_with("//") {
-        if let Some((scheme, _)) = base.split_once("//") {
-            let scheme = scheme.trim_end_matches(':');
-            return format!("{scheme}:{link}");
-        }
+    if link.starts_with("//")
+        && let Some((scheme, _)) = base.split_once("//")
+    {
+        let scheme = scheme.trim_end_matches(':');
+        return format!("{scheme}:{link}");
     }
-    if link.starts_with('/') {
-        if let Some((scheme, rest)) = base.split_once("://") {
-            let host = rest.split('/').next().unwrap_or("");
-            return format!("{scheme}://{host}{link}");
-        }
+    if link.starts_with('/')
+        && let Some((scheme, rest)) = base.split_once("://")
+    {
+        let host = rest.split('/').next().unwrap_or("");
+        return format!("{scheme}://{host}{link}");
     }
     if let Some(pos) = base.rfind('/') {
         return format!("{}{link}", &base[..=pos]);
@@ -257,16 +257,16 @@ pub fn parse(feed_url: &str, xml: &str) -> Result<Feed, String> {
                         }
                     }
                     if name == "entry" || name == "item" {
-                        if let Some(done) = entry.take() {
-                            if !done.link.trim().is_empty() {
-                                feed.entries.push(Entry {
-                                    title: done.title.trim().to_string(),
-                                    link: resolve_link(feed_url, &done.link),
-                                    summary: done.summary,
-                                    content: done.content,
-                                    published: done.published,
-                                });
-                            }
+                        if let Some(done) = entry.take()
+                            && !done.link.trim().is_empty()
+                        {
+                            feed.entries.push(Entry {
+                                title: done.title.trim().to_string(),
+                                link: resolve_link(feed_url, &done.link),
+                                summary: done.summary,
+                                content: done.content,
+                                published: done.published,
+                            });
                         }
                         entry_depth = 0;
                     }

@@ -12,6 +12,8 @@
 //!
 //! The binary in `main.rs` owns the socket and, once CEF is linked, the windows.
 
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn))]
+
 pub mod client;
 pub mod config;
 pub mod config_kdl;

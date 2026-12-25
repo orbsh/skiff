@@ -9,6 +9,8 @@
 //! None of that needs CEF to check. The browser process's half is a handler over a socket, and these tests
 //! stand in for CEF with a counter: what is under test is the protocol, the decision, and the refusals.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

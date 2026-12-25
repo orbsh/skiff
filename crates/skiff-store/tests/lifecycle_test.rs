@@ -114,7 +114,6 @@ fn reopen_with_new_target_revives_the_closed_row() {
         .unwrap();
     let (k, _) = s.pages_of_instance(7, false).unwrap().remove(0);
     s.close_target(7, "T-old", 1500).unwrap();
-    assert!(true);
 
     let (k2, mode) = s
         .upsert_target(

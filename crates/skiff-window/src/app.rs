@@ -169,15 +169,14 @@ fn view_url_for(url: &str, page_id: u64) -> String {
     // local markdown document whose url stays the page's address (so the row is the same).
     if (url.starts_with("http://") || url.starts_with("https://"))
         && !crate::reader::is_document_url(url)
+        && let Some(answer) = daemon_md_info(page_id, url)
     {
-        if let Some(answer) = daemon_md_info(page_id, url) {
-            return crate::reader::open_page_md(
-                answer.page_id,
-                url,
-                std::path::Path::new(&answer.path),
-                &answer.title,
-            );
-        }
+        return crate::reader::open_page_md(
+            answer.page_id,
+            url,
+            std::path::Path::new(&answer.path),
+            &answer.title,
+        );
     }
     crate::reader::capture_url(url)
 }
@@ -218,8 +217,11 @@ fn daemon_md_info(page_id: u64, url: &str) -> Option<MdInfo> {
 /// and session hold on the real feed url.
 fn feed_url_of_view(url: &str) -> Option<String> {
     let page_id = crate::feed::page_id_of_view(url)?;
-    daemon_page(page_id)
-        .and_then(|page| page.get("url").and_then(serde_json::Value::as_str).map(str::to_string))
+    daemon_page(page_id).and_then(|page| {
+        page.get("url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    })
 }
 
 /// A page session is open (hints up, or the omnibar focused): the keys skiff would otherwise take
@@ -330,8 +332,10 @@ fn set_editable_flag(browser: i32, value: bool) -> bool {
 
 // Effective keymap overrides from config `keybindings`, installed at browser start and on every
 // `/config_changed` push. `None` means "not installed yet": the pure default table answers.
+type Keymap = Vec<((u8, bool), &'static str)>;
+
 thread_local! {
-    static KEYMAP: RefCell<Option<Vec<((u8, bool), &'static str)>>> = const { RefCell::new(None) };
+    static KEYMAP: RefCell<Option<Keymap>> = const { RefCell::new(None) };
 }
 
 // Ad filters (store AdRule rows + `<config>/adblock.txt`), compiled and replaced whenever the daemon
@@ -361,10 +365,8 @@ pub fn load_adblock() {
     if let Some(rules) = value.get("rules").and_then(Value::as_array) {
         for rule in rules {
             let enabled = rule.get("enabled").and_then(Value::as_u64).unwrap_or(1) != 0;
-            if enabled {
-                if let Some(filter) = rule.get("filter").and_then(Value::as_str) {
-                    filters.push(filter.to_string());
-                }
+            if enabled && let Some(filter) = rule.get("filter").and_then(Value::as_str) {
+                filters.push(filter.to_string());
             }
         }
     }
@@ -684,20 +686,18 @@ impl Strip {
         }
         self.report_active();
         if let Some(browser) = self.tabs.borrow()[index].browser() {
-            if console {
-                if let Some(frame) = browser.main_frame() {
-                    let code = CefString::from(CONSOLE_BLUR);
-                    frame.execute_java_script(Some(&code), None, 0);
-                    // The console's active row is pushed on every page change, but a hidden tab may
-                    // miss pushes; showing it is the moment to hand it the current mark (and poke
-                    // the scroll/return hook) so the highlight can never stay on the previous page.
-                    let active = self.active_page.get();
-                    let sync = format!(
-                        "window.__skiff_set_active && window.__skiff_set_active({active}); \
+            if console && let Some(frame) = browser.main_frame() {
+                let code = CefString::from(CONSOLE_BLUR);
+                frame.execute_java_script(Some(&code), None, 0);
+                // The console's active row is pushed on every page change, but a hidden tab may
+                // miss pushes; showing it is the moment to hand it the current mark (and poke
+                // the scroll/return hook) so the highlight can never stay on the previous page.
+                let active = self.active_page.get();
+                let sync = format!(
+                    "window.__skiff_set_active && window.__skiff_set_active({active}); \
                          window.dispatchEvent(new Event('skiff-console-shown'))"
-                    );
-                    frame.execute_java_script(Some(&CefString::from(sync.as_str())), None, 0);
-                }
+                );
+                frame.execute_java_script(Some(&CefString::from(sync.as_str())), None, 0);
             }
             if let Some(host) = browser.host() {
                 host.set_focus(1);
@@ -752,13 +752,7 @@ impl Strip {
             child.set_visible(0);
         }
         let mut tabs = self.tabs.borrow_mut();
-        tabs.push(Tab::new(
-            view,
-            url,
-            id,
-            page_id,
-            opener_id.to_string(),
-        ));
+        tabs.push(Tab::new(view, url, id, page_id, opener_id.to_string()));
         let index = tabs.len() - 1;
         drop(tabs);
         if foreground {
@@ -1132,7 +1126,8 @@ fn page_is_pinned(browser: &Browser) -> bool {
     if page_id == 0 {
         return false;
     }
-    let answer = crate::ipc::daemon(&json!({ "verb": "/page_get", "page_id": page_id }).to_string());
+    let answer =
+        crate::ipc::daemon(&json!({ "verb": "/page_get", "page_id": page_id }).to_string());
     serde_json::from_str::<Value>(&answer)
         .ok()
         .and_then(|v| v.get("page")?.get("pinned")?.as_bool())
@@ -1256,8 +1251,7 @@ fn pinned_page_for_url(url: &str) -> Option<u64> {
     if url.is_empty() {
         return None;
     }
-    let answer =
-        crate::ipc::daemon(&json!({ "verb": "/pinned_page", "url": url }).to_string());
+    let answer = crate::ipc::daemon(&json!({ "verb": "/pinned_page", "url": url }).to_string());
     serde_json::from_str::<Value>(&answer)
         .ok()
         .and_then(|v| v.get("page_id")?.as_u64())
@@ -1271,8 +1265,7 @@ fn page_for_url(url: &str) -> Option<u64> {
     if url.is_empty() {
         return None;
     }
-    let answer =
-        crate::ipc::daemon(&json!({ "verb": "/page_for_url", "url": url }).to_string());
+    let answer = crate::ipc::daemon(&json!({ "verb": "/page_for_url", "url": url }).to_string());
     serde_json::from_str::<Value>(&answer)
         .ok()
         .and_then(|v| v.get("page_id")?.as_u64())
@@ -1332,9 +1325,10 @@ pub fn paper_settings() -> BrowserSettings {
 /// and at device scale 1.75 as well as 1.0. Writing `default_font_size = 16` here would not restore a
 /// stock value — it would invent one CEF does not set, and freeze it against the engine's own default.
 fn paper() -> BrowserSettings {
-    let mut settings = BrowserSettings::default();
-    settings.background_color = 0xFFFF_FFFF;
-    settings
+    BrowserSettings {
+        background_color: 0xFFFF_FFFF,
+        ..Default::default()
+    }
 }
 
 /// A browser view for `url`, owned by nothing yet: the caller adds it to a window or to a strip.
@@ -1445,12 +1439,11 @@ wrap_keyboard_handler! {
             // the left of its progress; consuming the prefix clears it.
             if !claimed && !typing && !alt {
                 let pending = DIGIT_PREFIX.with(|slot| slot.take());
-                if let Some((target, at)) = pending {
-                    if at.elapsed() <= prefix_wait() && key == b's' {
+                if let Some((target, at)) = pending
+                    && at.elapsed() <= prefix_wait() && key == b's' {
                         show_prefix(&mut browser, "");
                         return i32::from(session_target(browser, target, true));
                     }
-                }
                 if key.is_ascii_digit() {
                     let text = (key as char).to_string();
                     DIGIT_PREFIX.with(|slot| {
@@ -1707,10 +1700,7 @@ pub(crate) fn reader_remote_assets() -> bool {
 fn cache_prefix_timeout(config: &Value) {
     let ms = config
         .get("hintPrefixTimeout")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
-        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
         .unwrap_or(3500)
         .clamp(200, 60_000);
     PREFIX_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
@@ -2011,7 +2001,11 @@ fn find(browser: Option<&mut Browser>) -> bool {
         return false;
     };
     let console = strip_of(browser).is_some_and(|strip| strip.on_console());
-    let code = if console { CONSOLE_SEARCH_CALL } else { FIND_CALL };
+    let code = if console {
+        CONSOLE_SEARCH_CALL
+    } else {
+        FIND_CALL
+    };
     frame.execute_java_script(Some(&CefString::from(code)), None, 0);
     true
 }
@@ -2088,7 +2082,7 @@ fn move_to(browser: Option<&mut Browser>, instance: u32) -> bool {
 
 fn console(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    let Some(strip) = strip_of(&browser) else {
+    let Some(strip) = strip_of(browser) else {
         return false;
     };
     if strip.on_console() {
@@ -2138,7 +2132,7 @@ pub fn set_editable(browser_id: i32, value: bool) -> bool {
 }
 
 fn step_tab(browser: Option<&mut Browser>, by: isize) -> bool {
-    match browser.and_then(|b| strip_of(&b)) {
+    match browser.and_then(|b| strip_of(b)) {
         Some(strip) => {
             strip.step(by);
             true
@@ -2182,21 +2176,25 @@ fn opened_page(answer: &str) -> Option<u64> {
 /// A window of its own with `url` as its tab: the new sidecar instance (or main when no window
 /// exists). A page already live elsewhere is raised rather than duplicated.
 pub fn open_sidecar(url: &str, page_id: Option<u64>, opener: &str) -> bool {
-    let known = if page_id.is_none() { page_for_url(url) } else { None };
-    if let Some(pid) = known {
-        if focus_live_page(pid) {
-            return true;
-        }
+    let known = if page_id.is_none() {
+        page_for_url(url)
+    } else {
+        None
+    };
+    if let Some(pid) = known
+        && focus_live_page(pid)
+    {
+        return true;
     }
     let target = page_id.or(known);
     let opener = if known.is_some() { "" } else { opener };
-    if let Some(pid) = target {
-        if let Some((strip, index, _browser)) = live_page(pid) {
-            strip.show(index);
-            raise_strip(&strip);
-            strip.publish();
-            return true;
-        }
+    if let Some(pid) = target
+        && let Some((strip, index, _browser)) = live_page(pid)
+    {
+        strip.show(index);
+        raise_strip(&strip);
+        strip.publish();
+        return true;
     }
     open_window_for_opener(url, target, opener)
 }
@@ -2227,10 +2225,10 @@ fn live_page(page_id: u64) -> Option<(Rc<Strip>, usize, Browser)> {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for (index, tab) in tabs.iter().enumerate() {
-                if tab.pane.page_id.get() == page_id {
-                    if let Some(browser) = tab.browser() {
-                        return Some((strip.clone(), index, browser));
-                    }
+                if tab.pane.page_id.get() == page_id
+                    && let Some(browser) = tab.browser()
+                {
+                    return Some((strip.clone(), index, browser));
                 }
             }
         }
@@ -2452,11 +2450,15 @@ pub fn open_on_ui(url: &str, page_id: Option<u64>, tab: bool) -> Value {
 pub fn open_tab_at(browser: Option<&Browser>, url: &str, foreground: bool, page_id: Option<u64>) {
     let opener = browser.map(opener_of).unwrap_or_default();
     // A link the list already holds goes to its row, not into a second copy.
-    let known = if page_id.is_none() { page_for_url(url) } else { None };
-    if let Some(pid) = known {
-        if focus_live_page(pid) {
-            return;
-        }
+    let known = if page_id.is_none() {
+        page_for_url(url)
+    } else {
+        None
+    };
+    if let Some(pid) = known
+        && focus_live_page(pid)
+    {
+        return;
     }
     let target = page_id.or(known);
     match browser.and_then(strip_of) {
@@ -2494,11 +2496,15 @@ pub fn open_tab_in_window(
     page_id: Option<u64>,
     foreground: bool,
 ) -> bool {
-    let known = if page_id.is_none() { page_for_url(url) } else { None };
-    if let Some(pid) = known {
-        if focus_live_page(pid) {
-            return true;
-        }
+    let known = if page_id.is_none() {
+        page_for_url(url)
+    } else {
+        None
+    };
+    if let Some(pid) = known
+        && focus_live_page(pid)
+    {
+        return true;
     }
     let target = page_id.or(known);
     if let Some(strip) = strip_by_registration(window_id) {
@@ -2528,11 +2534,15 @@ fn current_strip() -> Option<Rc<Strip>> {
 /// Open a url as a new tab in the current window, or make a window when none exists. This is what an
 /// external open (`skiffd window <url>`, `ensure_window`) asks for.
 pub fn open_tab_or_window(url: &str, page_id: Option<u64>) -> bool {
-    let known = if page_id.is_none() { page_for_url(url) } else { None };
-    if let Some(pid) = known {
-        if focus_live_page(pid) {
-            return true;
-        }
+    let known = if page_id.is_none() {
+        page_for_url(url)
+    } else {
+        None
+    };
+    if let Some(pid) = known
+        && focus_live_page(pid)
+    {
+        return true;
     }
     let target = page_id.or(known);
     if let Some(strip) = current_strip() {
@@ -2735,12 +2745,13 @@ fn error_page_failed_url(url: &str) -> Option<String> {
     let mut decoded = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() {
-            if let Ok(byte) = u8::from_str_radix(&payload[i + 1..i + 3], 16) {
-                decoded.push(byte);
-                i += 3;
-                continue;
-            }
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let Ok(byte) = u8::from_str_radix(&payload[i + 1..i + 3], 16)
+        {
+            decoded.push(byte);
+            i += 3;
+            continue;
         }
         decoded.push(raw[i]);
         i += 1;
@@ -2973,9 +2984,7 @@ fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
             Ok(()) => {
                 let message = serde_json::to_string(&format!("copied {label}: {text}"))
                     .unwrap_or_else(|_| "\"copied\"".to_string());
-                let code = format!(
-                    "window.__skiff_message && window.__skiff_message({message})"
-                );
+                let code = format!("window.__skiff_message && window.__skiff_message({message})");
                 call(Some(browser), &code);
                 return true;
             }
@@ -3004,13 +3013,13 @@ window.__skiff_message && window.__skiff_message('copied {label}: ' + {value}) }
 /// the session there; a page that went down with its window was open until the end.
 fn close(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    close_browser(&browser, true)
+    close_browser(browser, true)
 }
 
 /// Capital `Z`: close the tab and report the close as not-a-read.
 fn close_without_reading(browser: Option<&mut Browser>) -> bool {
     let Some(browser) = browser else { return false };
-    close_browser(&browser, false)
+    close_browser(browser, false)
 }
 
 /// Close the page this browser shows — `z`/`:q` mark it read (`mark_read`), capital `Z` does not.
@@ -3025,13 +3034,15 @@ fn close_browser(browser: &Browser, mark_read: bool) -> bool {
     }
     let id = browser.identifier();
     // CEF runs do_close asynchronously, so the intent has to live on the pane until then.
-    strip
+    if let Some(pane) = strip
         .tabs
         .borrow()
         .iter()
         .map(|tab| &tab.pane)
         .find(|pane| pane.has(id))
-        .map(|pane| pane.close_unread.set(!mark_read));
+    {
+        pane.close_unread.set(!mark_read)
+    }
     // `try_close_browser` can refuse (a page that will not let go of its tab): the window must only go
     // when the tab actually did, or `z` would take a window and leave the page it could not close.
     // Our Alloy `do_close` detaches the browser and removes its tab synchronously; `closed` is the
@@ -3054,10 +3065,10 @@ pub fn close_page_by_id(page_id: u64) -> String {
         for strip in strips.borrow().iter() {
             let tabs = strip.tabs.borrow();
             for tab in tabs.iter() {
-                if tab.pane.page_id.get() == page_id {
-                    if let Some(browser) = tab.browser() {
-                        return Some(browser);
-                    }
+                if tab.pane.page_id.get() == page_id
+                    && let Some(browser) = tab.browser()
+                {
+                    return Some(browser);
                 }
             }
         }
@@ -3096,13 +3107,11 @@ wrap_display_handler! {
             let Some(title) = title else { return };
             // The title of our `data:text/html` error document is the error code, not the page's
             // title: ignore it so the row keeps its real title.
-            if let Some(browser) = browser.as_ref() {
-                if let Some(frame) = browser.main_frame() {
-                    if crate::ipc::userfree_to_string(&frame.url()).starts_with("data:text/html") {
+            if let Some(browser) = browser.as_ref()
+                && let Some(frame) = browser.main_frame()
+                    && crate::ipc::userfree_to_string(&frame.url()).starts_with("data:text/html") {
                         return;
                     }
-                }
-            }
             let feed_view = browser
                 .as_ref()
                 .and_then(|browser| browser.main_frame())
@@ -3119,23 +3128,21 @@ wrap_display_handler! {
                     if let Some(index) = strip.index_of(browser) {
                         let id = browser.identifier();
                         let tabs = strip.tabs.borrow();
-                        if let Some(tab) = tabs.get(index) {
-                            if tab.pane.has(id) {
+                        if let Some(tab) = tabs.get(index)
+                            && tab.pane.has(id) {
                                 *tab.pane.title.borrow_mut() = title.to_string();
                                 page_id = tab.pane.page_id.get();
                             }
-                        }
                     }
                     strip.notify();
-                    if strip.index_of(browser) == Some(strip.active.get()) {
-                        if let Some(window) = self.window.borrow().as_ref() {
+                    if strip.index_of(browser) == Some(strip.active.get())
+                        && let Some(window) = self.window.borrow().as_ref() {
                             let page = title.to_string();
                             let line = CefString::from(
                                 window_title(&page, self.instance.get()).as_str(),
                             );
                             window.set_title(Some(&line));
                         }
-                    }
                 }
                 // Every tab reports its title, not only the visible one: the index names every
                 // page, and a background tab (restored, opened beside) was keeping whatever
@@ -3187,17 +3194,17 @@ wrap_load_handler! {
             let url = doc_url.clone().unwrap_or_else(|| frame_url.clone());
             let is_error_doc = frame_url.starts_with("data:text/html");
             let leaving_error = if is_error_doc {
-                mark_error_page(&browser, true);
+                mark_error_page(browser, true);
                 false
             } else {
-                take_error_page(&browser)
+                take_error_page(browser)
             };
             // A real navigation means the pane is no longer showing an error page; keep no stale
             // retry target. The error document is itself loaded as a `data:` page and must not clear it.
             if !is_error_doc {
-                clear_failed_url(&browser);
+                clear_failed_url(browser);
                 if !(frame_url.starts_with("skiff://") && doc_url.is_none()) {
-                    remember_last_url(&browser, &url);
+                    remember_last_url(browser, &url);
                 }
             }
             // `skiff://` pages are skiff itself — the console and the rail. They are not pages a reader
@@ -3209,13 +3216,13 @@ wrap_load_handler! {
                 return;
             }
             if leaving_error {
-                detach_pinned_error_row(&browser, &url);
+                detach_pinned_error_row(browser, &url);
             }
             // A load this process was told to make for a row (`/reopen`, restore, or a navigation of a
             // pane that already has a row): name the row by id so the store updates that row rather
             // than looking a page up by url/target and minting a duplicate. A genuinely new tab has
             // page_id 0 and the answer supplies the new id.
-            let known_page = strip_of(&browser)
+            let known_page = strip_of(browser)
                 .and_then(|strip| {
                     let id = browser.identifier();
                     let tabs = strip.tabs.borrow();
@@ -3225,7 +3232,7 @@ wrap_load_handler! {
                         .map(|pane| pane.page_id.get())
                 })
                 .unwrap_or(0);
-            let opener_id = strip_of(&browser)
+            let opener_id = strip_of(browser)
                 .and_then(|strip| {
                     let id = browser.identifier();
                     let tabs = strip.tabs.borrow();
@@ -3235,7 +3242,7 @@ wrap_load_handler! {
                         .map(|pane| pane.opener_id.clone())
                 })
                 .unwrap_or_default();
-            let answer = report(&browser, "/page_open", |body| {
+            let answer = report(browser, "/page_open", |body| {
                 body.insert("url".into(), json!(url));
                 if known_page != 0 {
                     body.insert("page_id".into(), json!(known_page));
@@ -3247,8 +3254,8 @@ wrap_load_handler! {
             // What this browser is showing, remembered where the inventory report reads it: the daemon
             // names a page by its row, so a window that cannot repeat that id cannot be routed to.
             if let Some(page_id) = opened_page(&answer)
-                && let Some(strip) = strip_of(&browser)
-                && let Some(index) = strip.index_of(&browser)
+                && let Some(strip) = strip_of(browser)
+                && let Some(index) = strip.index_of(browser)
             {
                 let id = browser.identifier();
                 let showing = {
@@ -3261,11 +3268,10 @@ wrap_load_handler! {
                 };
                 {
                     let tabs = strip.tabs.borrow();
-                    if let Some(tab) = tabs.get(index) {
-                        if tab.pane.has(id) {
+                    if let Some(tab) = tabs.get(index)
+                        && tab.pane.has(id) {
                             tab.pane.page_id.set(page_id);
                         }
-                    }
                 }
                 // The page is part of the session from here on, whether or not the window it is in
                 // survives the session: the daemon writes the set down, and a closed row does not end it.
@@ -3595,14 +3601,14 @@ wrap_life_span_handler! {
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else { return };
             let mut page_id = 0u64;
-            if let Some(strip) = strip_of(&browser) {
+            if let Some(strip) = strip_of(browser) {
                 let id = browser.identifier();
                 let tabs = strip.tabs.borrow();
                 if let Some(pane) = tabs.iter().map(|t| &t.pane).find(|p| p.has(id)) {
                     page_id = pane.page_id.get();
                 }
             }
-            report(&browser, "/page_close", |body| {
+            report(browser, "/page_close", |body| {
                 // A window/process going away is not the reader finishing the page: keep the read
                 // mark (lowercase z/q and the index square report from do_close instead).
                 body.insert("mark_read".into(), json!(false));
@@ -3613,7 +3619,7 @@ wrap_life_span_handler! {
             // A tab closed by `do_close` is already gone; a window closing reaches here with the
             // tab still in the strip and removes it here (a page can also go away by navigating to
             // a download, or by the window being destroyed, and the strip agrees either way).
-            if let Some(strip) = strip_of(&browser) {
+            if let Some(strip) = strip_of(browser) {
                 remove_tab(&strip, browser.identifier());
             }
         }
@@ -3708,9 +3714,9 @@ wrap_request_handler! {
             // Returning to a pinned page's OWN address (the markdown view toggling back with `v`) stays
             // in this tab: that is not navigating the page away, it is showing its original again.
             let mut returns_to_own = false;
-            if external && !same_document(&current, &url) {
-                if let Some(browser) = browser.as_ref().map(|b| &**b) {
-                    if let Some(pid) = pinned_page_for_url(&url) {
+            if external && !same_document(&current, &url)
+                && let Some(browser) = browser.as_deref()
+                    && let Some(pid) = pinned_page_for_url(&url) {
                         let own = browser_page(browser).0;
                         if pid == own && own != 0 {
                             returns_to_own = true;
@@ -3733,24 +3739,20 @@ wrap_request_handler! {
                             }
                         }
                     }
-                }
-            }
             // A pinned page does not navigate away (the same rule the console follows): clicking a
             // link or a script navigating the main frame opens a new tab beside it and leaves the
             // pinned page on its own URL. Reloads and in-page jumps stay in place.
             if external
                 && !returns_to_own
-                && let Some(browser) = browser.as_ref().map(|b| &**b)
+                && let Some(browser) = browser.as_deref()
                 && cannot_navigate(browser)
                 && !same_document(&current, &url)
-            {
-                if let Some(strip) = strip_of(browser) {
+                && let Some(strip) = strip_of(browser) {
                     crate::trace(&format!("pinned: {url} -> new tab"));
                     let opener = opener_of(browser);
                     strip.open_with_opener(&url, true, 0, &opener);
                     return 1;
                 }
-            }
             // A document navigation goes to the reader view while the page row keeps the document
             // address (the load-start handler reports it).
             if crate::reader::is_document_url(&url) {
@@ -4281,13 +4283,8 @@ fn forget_held(page: u64) {
 /// One instance number may appear once: a duplicate (a closed main's record beside a promoted sidecar)
 /// gets the smallest free sidecar number, and the window that is currently main keeps 0.
 fn publish_held() {
-    let live: Vec<u64> = STRIPS.with(|strips| {
-        strips
-            .borrow()
-            .iter()
-            .map(|strip| strip.hold)
-            .collect()
-    });
+    let live: Vec<u64> =
+        STRIPS.with(|strips| strips.borrow().iter().map(|strip| strip.hold).collect());
     let windows: Vec<Value> = HELD.with(|held| {
         let mut held = held.borrow_mut();
         // Live windows keep their instance numbers first; a closed window's record only takes a
@@ -5284,15 +5281,24 @@ mod tests {
 
     #[test]
     fn pinned_page_reload_and_fragment_stay_but_links_leave() {
-        assert!(same_document("https://example.org/a", "https://example.org/a"));
-        assert!(same_document("https://example.org/a#one", "https://example.org/a#two"));
+        assert!(same_document(
+            "https://example.org/a",
+            "https://example.org/a"
+        ));
+        assert!(same_document(
+            "https://example.org/a#one",
+            "https://example.org/a#two"
+        ));
         assert!(same_document("about:blank", "https://example.org/a"));
         assert!(same_document("", "https://example.org/a"));
         assert!(same_document(
             "data:text/html;charset=utf-8,%3Chtml%3E",
             "https://example.org/a"
         ));
-        assert!(!same_document("https://example.org/a", "https://example.org/b"));
+        assert!(!same_document(
+            "https://example.org/a",
+            "https://example.org/b"
+        ));
         assert!(!same_document(
             "https://example.org/a",
             "https://example.org/a?page=2"

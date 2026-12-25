@@ -3,6 +3,8 @@
 //! `mru_order` is the pure half: given one tab's page id per slot and the process-wide recency
 //! list, which slot comes first. Nothing here needs a window.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use skiff_window::app::mru_order;
 
 #[test]

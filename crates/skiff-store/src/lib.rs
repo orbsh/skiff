@@ -757,9 +757,7 @@ impl PageStateBlob {
         let fixed = match version {
             Self::VERSION_V2 => Self::HEAD_V2,
             Self::VERSION_V4 => Self::HEAD_V4 + self.comment.len(),
-            Self::VERSION_V5 => {
-                Self::HEAD_V4 + self.comment.len() + 4 + self.progress.len() + 1
-            }
+            Self::VERSION_V5 => Self::HEAD_V4 + self.comment.len() + 4 + self.progress.len() + 1,
             _ => Self::HEAD,
         };
         let mut out = Vec::with_capacity(fixed + self.opens.count() * 8);
@@ -794,7 +792,15 @@ impl PageStateBlob {
                     return None;
                 }
                 let done = u64::from_be_bytes(bytes[2..Self::HEAD_V1].try_into().ok()?);
-                (0, 0, done, String::new(), String::new(), 0, &bytes[Self::HEAD_V1..])
+                (
+                    0,
+                    0,
+                    done,
+                    String::new(),
+                    String::new(),
+                    0,
+                    &bytes[Self::HEAD_V1..],
+                )
             }
             v if v == Self::VERSION_V2 => {
                 if bytes.len() < Self::HEAD_V2 {
@@ -802,7 +808,15 @@ impl PageStateBlob {
                 }
                 let pinned = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[10..Self::HEAD_V2].try_into().ok()?);
-                (0, pinned, done, String::new(), String::new(), 0, &bytes[Self::HEAD_V2..])
+                (
+                    0,
+                    pinned,
+                    done,
+                    String::new(),
+                    String::new(),
+                    0,
+                    &bytes[Self::HEAD_V2..],
+                )
             }
             v if v == Self::VERSION || v == Self::VERSION_V4 || v == Self::VERSION_V5 => {
                 if bytes.len() < Self::HEAD {
@@ -812,12 +826,21 @@ impl PageStateBlob {
                 let pinned = u64::from_be_bytes(bytes[3..11].try_into().ok()?);
                 let done = u64::from_be_bytes(bytes[11..Self::HEAD].try_into().ok()?);
                 if v == Self::VERSION {
-                    (aversion, pinned, done, String::new(), String::new(), 0, &bytes[Self::HEAD..])
+                    (
+                        aversion,
+                        pinned,
+                        done,
+                        String::new(),
+                        String::new(),
+                        0,
+                        &bytes[Self::HEAD..],
+                    )
                 } else {
                     if bytes.len() < Self::HEAD_V4 {
                         return None;
                     }
-                    let len = u32::from_be_bytes(bytes[Self::HEAD..Self::HEAD_V4].try_into().ok()?) as usize;
+                    let len = u32::from_be_bytes(bytes[Self::HEAD..Self::HEAD_V4].try_into().ok()?)
+                        as usize;
                     let start = Self::HEAD_V4;
                     let end = start.checked_add(len)?;
                     if end > bytes.len() {
@@ -825,7 +848,15 @@ impl PageStateBlob {
                     }
                     let comment = std::str::from_utf8(&bytes[start..end]).ok()?.to_string();
                     if v == Self::VERSION_V4 {
-                        (aversion, pinned, done, comment, String::new(), 0, &bytes[end..])
+                        (
+                            aversion,
+                            pinned,
+                            done,
+                            comment,
+                            String::new(),
+                            0,
+                            &bytes[end..],
+                        )
                     } else {
                         let head = end + 4;
                         if head > bytes.len() {
@@ -838,7 +869,15 @@ impl PageStateBlob {
                         }
                         let progress = std::str::from_utf8(&bytes[head..pend]).ok()?.to_string();
                         let percent = bytes[pend].min(100);
-                        (aversion, pinned, done, comment, progress, percent, &bytes[pend + 1..])
+                        (
+                            aversion,
+                            pinned,
+                            done,
+                            comment,
+                            progress,
+                            percent,
+                            &bytes[pend + 1..],
+                        )
                     }
                 }
             }
@@ -906,17 +945,17 @@ impl RankAxis {
 // types; `Collection::scan::<I>` takes the marker as a type parameter.
 // `pub` so the wasm panel (frame-level scans) addresses the same markers.
 pub use __OkmIndex_AdRule_by_ad_filter as ByAdFilter;
-pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
-pub use __OkmIndex_ExtractHook_by_key as ByExtractHookKey;
 pub use __OkmIndex_Extension_by_name as ByExtensionName;
+pub use __OkmIndex_ExtractHook_by_key as ByExtractHookKey;
+pub use __OkmIndex_ExtractRule_by_key as ByExtractKey;
 pub use __OkmIndex_Instance_by_profile as ByProfile;
 pub use __OkmIndex_Modifier_by_name as ByModifierName;
-pub use __OkmIndex_Profile_by_name as ByProfileName;
-pub use __OkmIndex_ProxyRule_by_name as ByProxyRuleName;
 pub use __OkmIndex_Page_by_instance as ByInstance;
 pub use __OkmIndex_Page_by_parent as ByPageParent;
 pub use __OkmIndex_Page_by_target as ByTarget;
 pub use __OkmIndex_Page_by_url as ByUrl;
+pub use __OkmIndex_Profile_by_name as ByProfileName;
+pub use __OkmIndex_ProxyRule_by_name as ByProxyRuleName;
 pub use __OkmIndex_Setting_by_key as BySettingKey;
 pub use __OkmIndex_SiteWidth_by_site as BySite;
 pub use __OkmIndex_Tag_by_name as ByTagName;
@@ -1273,12 +1312,7 @@ impl SkiffStore {
 
     /// Write the reading position of a document (`""` clears it): a compact locator
     /// (`pdf:<page>:<fraction>` / `epub:<spine>:<fraction>`) and the percentage 0..=100.
-    pub fn set_page_progress(
-        &mut self,
-        page: u64,
-        locator: &str,
-        percent: u8,
-    ) -> StoreResult<()> {
+    pub fn set_page_progress(&mut self, page: u64, locator: &str, percent: u8) -> StoreResult<()> {
         let next = locator.trim();
         let percent = percent.min(100);
         let mut blob = self.page_state(page)?;
@@ -1416,7 +1450,7 @@ impl SkiffStore {
             if p.closed_at == 0 {
                 return Ok(Some(k));
             }
-            if closed.as_ref().map_or(true, |c| k.id > c.id) {
+            if closed.as_ref().is_none_or(|c| k.id > c.id) {
                 closed = Some(k);
             }
         }
@@ -1446,7 +1480,7 @@ impl SkiffStore {
             if p.closed_at == 0 {
                 return Ok(Some(k));
             }
-            if closed.as_ref().map_or(true, |c| k.id > c.id) {
+            if closed.as_ref().is_none_or(|c| k.id > c.id) {
                 closed = Some(k);
             }
         }

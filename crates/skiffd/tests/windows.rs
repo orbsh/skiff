@@ -10,6 +10,8 @@
 //! tested is the protocol over the socket (registration kept open, frames written down it, EOF meaning
 //! gone), and none of that exists in-process.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

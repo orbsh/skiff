@@ -6,8 +6,8 @@
 //! an entry becomes a child row only when the reader opens it in a page, which goes through the
 //! ordinary `/tab_open` path with the feed page as opener.
 
-use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cef::*;
 use rust_embed::RustEmbed;
@@ -52,7 +52,7 @@ struct FeedBody {
     mime: String,
     charset: bool,
     body: Vec<u8>,
-    offset: Cell<usize>,
+    offset: AtomicUsize,
     csp: Option<String>,
 }
 
@@ -68,7 +68,7 @@ fn make(
         mime,
         charset,
         body,
-        offset: Cell::new(0),
+        offset: AtomicUsize::new(0),
         csp,
     }))
 }
@@ -164,7 +164,7 @@ wrap_resource_handler! {
             bytes_read: Option<&mut i32>,
             _callback: Option<&mut ResourceReadCallback>,
         ) -> i32 {
-            let start = self.body.offset.get();
+            let start = self.body.offset.load(Ordering::Relaxed);
             let wanted = bytes_to_read.max(0) as usize;
             let end = (start + wanted).min(self.body.body.len());
             let count = end - start;
@@ -177,7 +177,7 @@ wrap_resource_handler! {
                         count,
                     );
                 }
-                self.body.offset.set(end);
+                self.body.offset.store(end, Ordering::Relaxed);
             }
             if let Some(read) = bytes_read {
                 *read = count as i32;

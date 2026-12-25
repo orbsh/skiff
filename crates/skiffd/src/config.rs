@@ -556,10 +556,7 @@ const HELP: &[(&str, &str)] = &[
         "stripLength",
         "Maximum height in pixels of the page-position indicator. Pages share the available height and each page in a group counts toward the total.",
     ),
-    (
-        "stripCorner",
-        "Round the ends of the indicator chips.",
-    ),
+    ("stripCorner", "Round the ends of the indicator chips."),
     (
         "stripGradient",
         "Colour the indicator chips with a gradient from each page's extracted palette. Requires a captured thumbnail.",
@@ -655,10 +652,7 @@ const HELP: &[(&str, &str)] = &[
         "consoleChip",
         "Background colour of buttons, inputs and resting pills.",
     ),
-    (
-        "consoleLine",
-        "Colour of hairlines, borders and dividers.",
-    ),
+    ("consoleLine", "Colour of hairlines, borders and dividers."),
     (
         "consoleMuted",
         "Colour of counts, hints and secondary labels.",
@@ -693,10 +687,7 @@ const HELP: &[(&str, &str)] = &[
         "cmdBg",
         "Background colour of the omnibar and command panel. Transparency is controlled by panel opacity.",
     ),
-    (
-        "cmdFg",
-        "Text colour in the omnibar and command panel.",
-    ),
+    ("cmdFg", "Text colour in the omnibar and command panel."),
     (
         "cmdOpacity",
         "Opacity of the command panel background, from 0 (transparent) to 1 (solid).",
@@ -897,7 +888,7 @@ pub fn kind_of(key: &str) -> Option<Kind> {
     if JSON_KEYS.contains(&key) {
         return Some(Kind::Json);
     }
-    if !known_keys().iter().any(|k| *k == key) {
+    if !known_keys().contains(&key) {
         return None;
     }
     Some(if INT_KEYS.contains(&key) {
@@ -1377,7 +1368,10 @@ mod tests {
     #[test]
     fn strip_active_is_a_choice_with_two_values() {
         assert_eq!(control_of("stripActive"), "choice");
-        assert_eq!(choices_of("stripActive"), Some(&["highlight", "expand"][..]));
+        assert_eq!(
+            choices_of("stripActive"),
+            Some(&["highlight", "expand"][..])
+        );
         assert_eq!(kind_of("stripActive"), Some(Kind::Text));
         assert_eq!(bool_labels_of("stripGradient"), Some(("solid", "gradient")));
         assert_eq!(bool_labels_of("stripCorner"), Some(("square", "round")));
@@ -1392,10 +1386,7 @@ mod tests {
     #[test]
     fn hint_hand_is_a_three_way_choice() {
         assert_eq!(control_of("hintHand"), "choice");
-        assert_eq!(
-            choices_of("hintHand"),
-            Some(&["left", "both", "right"][..])
-        );
+        assert_eq!(choices_of("hintHand"), Some(&["left", "both", "right"][..]));
         let mut merged = parse("hint {\n    hand \"left\"\n}\n").unwrap();
         assert_eq!(merged["hintHand"], json!("left"));
         let refused = apply_overrides(&mut merged, &[("hintHand".into(), "middle".into())]);
@@ -1680,11 +1671,7 @@ scroll { stepLines 4 }
         // the shipped default file is part of the contract: load it
         // through the same code path (CARGO_MANIFEST_DIR/../config.kdl)
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../default.kdl");
-        let cfg = load(
-            &repo,
-            std::path::Path::new("/nonexistent-user-config.kdl"),
-        )
-        .unwrap();
+        let cfg = load(&repo, std::path::Path::new("/nonexistent-user-config.kdl")).unwrap();
         assert_eq!(cfg["statusHeight"], json!(16));
         assert_eq!(cfg["hintChars"], json!("asdfghjkl;qwertyuiopzxcv"));
         assert_eq!(cfg["hintHand"], json!("both"));

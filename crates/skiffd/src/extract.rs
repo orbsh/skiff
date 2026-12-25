@@ -189,27 +189,34 @@ pub fn pipeline_for(
             .find(|hook| hook.enabled == 1 && hook.key == key && !hook.source.trim().is_empty())
     };
     let host = host_of(url);
-    if let Some(host) = host.as_deref() {
-        if let Some(sites) = config
+    if let Some(host) = host.as_deref()
+        && let Some(sites) = config
             .get("extract")
             .and_then(|extract| extract.get("sites"))
             .and_then(Value::as_object)
-        {
-            let mut matched: Vec<(usize, &str, &Value)> = sites
-                .iter()
-                .filter_map(|(name, rule)| {
-                    let name_lower = name.to_lowercase();
-                    let hit = host == name_lower || host.ends_with(&format!(".{name_lower}"));
-                    let source = rule.get("source").and_then(Value::as_str).unwrap_or("");
-                    (hit && !source.trim().is_empty()).then_some((name_lower.len(), name.as_str(), rule))
-                })
-                .collect();
-            matched.sort_by_key(|(len, name, _)| (*len, *name));
-            for (_, name, rule) in matched {
+    {
+        let mut matched: Vec<(usize, &str, &Value)> = sites
+            .iter()
+            .filter_map(|(name, rule)| {
+                let name_lower = name.to_lowercase();
+                let hit = host == name_lower || host.ends_with(&format!(".{name_lower}"));
                 let source = rule.get("source").and_then(Value::as_str).unwrap_or("");
-                let condition = rule.get("match").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
-                out.push(json!({ "key": format!("config:site:{name}"), "match": condition, "source": source }));
-            }
+                (hit && !source.trim().is_empty()).then_some((
+                    name_lower.len(),
+                    name.as_str(),
+                    rule,
+                ))
+            })
+            .collect();
+        matched.sort_by_key(|(len, name, _)| (*len, *name));
+        for (_, name, rule) in matched {
+            let source = rule.get("source").and_then(Value::as_str).unwrap_or("");
+            let condition = rule
+                .get("match")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            out.push(json!({ "key": format!("config:site:{name}"), "match": condition, "source": source }));
         }
     }
     if let Some(host) = host.as_deref() {

@@ -338,7 +338,7 @@ impl skiff_window::Registry for SocketRegistry {
             move |line| {
                 let _ = sink(line);
             },
-            |why| skiff_window::gone(why),
+            skiff_window::gone,
         );
         if let Ok(mut leases) = self.leases.lock() {
             leases.push(lease);

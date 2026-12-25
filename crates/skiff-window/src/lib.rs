@@ -27,6 +27,17 @@
 //! windowing crate sits in front of CEF: the frame is CEF's, `is_frameless` removes the chrome, and the
 //! X11 handle it creates under XWayland is the same handle the WM tiles. See [`app`].
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unwrap_in_result,
+        clippy::panic_in_result_fn
+    )
+)]
+
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
@@ -155,7 +166,7 @@ fn pac_proxy_value(raw: &str) -> Option<String> {
 
 fn base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
@@ -163,8 +174,16 @@ fn base64(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -182,7 +201,7 @@ fn rule_rank(domain: &str) -> i64 {
 
 fn build_pac(rules: &[ProxyRule]) -> String {
     let mut sorted: Vec<&ProxyRule> = rules.iter().collect();
-    sorted.sort_by(|a, b| rule_rank(&b.domain).cmp(&rule_rank(&a.domain)));
+    sorted.sort_by_key(|r| std::cmp::Reverse(rule_rank(&r.domain)));
     let mut script = String::from(
         "function FindProxyForURL(url, host) {\n  host = (host || \"\").toLowerCase();\n",
     );
@@ -261,20 +280,17 @@ fn apply_proxy_pref(context: &cef::RequestContext, state: &ProxyState) {
             format!("http://{proxy}")
         });
     }
-    dict.set_string(
-        Some(&CefString::from("mode")),
-        Some(&mut CefString::from(mode)),
-    );
+    dict.set_string(Some(&CefString::from("mode")), Some(&CefString::from(mode)));
     if let Some(server) = server {
         dict.set_string(
             Some(&CefString::from("server")),
-            Some(&mut CefString::from(server.as_str())),
+            Some(&CefString::from(server.as_str())),
         );
     }
     if let Some(pac) = pac {
         dict.set_string(
             Some(&CefString::from("pac_url")),
-            Some(&mut CefString::from(pac.as_str())),
+            Some(&CefString::from(pac.as_str())),
         );
     }
     let Some(mut value) = value_create() else {
@@ -403,21 +419,22 @@ pub fn boot_windowless(cache_dir: &Path) -> Result<(), String> {
 /// `minimum_logical_font_size`, `default_encoding`, `remote_fonts`, `javascript`) live on
 /// `CefBrowserSettings` — see [`app::paper_settings`]. Nothing below reaches text.
 pub fn cef_settings(dist: &Path, exe: &Path, cache_dir: &Path, windowless: bool) -> cef::Settings {
-    let mut settings = cef::Settings::default();
     // A dev build runs without CEF's setuid sandbox; the packaged build gets it back (PLAN P5).
-    settings.no_sandbox = 1;
-    settings.browser_subprocess_path = cef_path(exe);
-    settings.resources_dir_path = cef_path(dist);
-    settings.locales_dir_path = cef_path(&dist.join("locales"));
-    settings.root_cache_path = cef_path(cache_dir);
-    settings.log_severity = cef::LogSeverity::ERROR;
-    settings.log_file = cef_path(&cache_dir.join("cef.log"));
-    // Needed only so a *windowless* browser may be created; visible windows keep rendering natively.
-    settings.windowless_rendering_enabled = i32::from(windowless);
     // Everything else is CEF's own default, and CEF's own default is *zero*: `CefStructBase::Init`
     // memsets the struct before `size` is set (`include/internal/cef_types_wrappers.h`), so
     // `Settings::default()` in this binding is byte-identical to a C++ `CefSettings` on the stack.
-    settings
+    cef::Settings {
+        no_sandbox: 1,
+        browser_subprocess_path: cef_path(exe),
+        resources_dir_path: cef_path(dist),
+        locales_dir_path: cef_path(&dist.join("locales")),
+        root_cache_path: cef_path(cache_dir),
+        log_severity: cef::LogSeverity::ERROR,
+        log_file: cef_path(&cache_dir.join("cef.log")),
+        // Needed only so a *windowless* browser may be created; visible windows keep rendering natively.
+        windowless_rendering_enabled: i32::from(windowless),
+        ..Default::default()
+    }
 }
 
 /// What skiff hands CEF, in words — printed by `skiffd`'s settings probe and by `tests/settings.rs`.
@@ -636,7 +653,7 @@ pub type Sink = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>
 
 /// Install the compositor's window-raise implementation (the daemon calls this before CEF boots).
 pub fn attach_desktop(desktop: std::sync::Arc<dyn Desktop>) {
-    let _ = app::attach_desktop(desktop);
+    app::attach_desktop(desktop);
 }
 
 /// What a window must be able to tell the side that routes clicks, and what that side must be able to

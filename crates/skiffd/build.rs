@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-fn main() {
+fn main() -> Result<(), String> {
     println!("cargo::rerun-if-env-changed=CEF_PATH");
     println!("cargo::rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     println!("cargo::rerun-if-changed=src/api_version.c");
@@ -22,23 +22,23 @@ fn main() {
         println!(
             "cargo:warning=skiffd: cef_api_version shim is Linux-only; target {target_os} takes the symbol from libcef_dll_wrapper"
         );
-        return;
+        return Ok(());
     }
 
     let version = match dist_dir().and_then(|dir| api_version_last(&dir)) {
         Ok(v) => v,
         Err(_) if std::env::var_os("CARGO_FEATURE_WINDOW").is_none() => {
             // A build without the window feature never loads libcef, so a missing distribution is fine.
-            return;
+            return Ok(());
         }
-        Err(e) => panic!(
-            "skiffd: {e}\n\
-             The window feature needs CEF: run this build inside the project's dev shell \
-             (`nix develop`), which exports CEF_PATH."
-        ),
+        Err(e) => {
+            return Err(format!(
+                "skiffd: {e}\nThe window feature needs CEF: run this build inside the project's dev shell (`nix develop`), which exports CEF_PATH."
+            ));
+        }
     };
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?);
     let object = out.join("api_version.o");
     let status = std::process::Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()))
         .arg("-c")
@@ -51,7 +51,7 @@ fn main() {
         Ok(s) if s.success() => {}
         other => {
             println!("cargo:warning=skiffd: cc failed for api_version.c ({other:?})");
-            return;
+            return Ok(());
         }
     }
 
@@ -59,6 +59,7 @@ fn main() {
     // The symbol has to be visible to libcef, which looks it up in the executable's dynamic table.
     println!("cargo::rustc-link-arg-bins=-Wl,--export-dynamic");
     println!("cargo:warning=skiffd: CEF_API_VERSION {version} linked into the binary");
+    Ok(())
 }
 
 fn dist_dir() -> Result<PathBuf, String> {

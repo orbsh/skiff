@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use skiff_store::SkiffStore;
 
 /// A url as a row wants it: an address someone typed or pasted, with a scheme if they left it off.
@@ -95,13 +95,13 @@ pub fn save(
                     .filter(|t| !t.is_empty())
                     .map(str::to_string);
                 // Only fill a title the reader did not give: the row is theirs once it exists.
-                if title_now.is_empty() {
-                    if let Some(title) = got_title.clone() {
-                        store
-                            .set_page_title(page, &title)
-                            .map_err(|e| e.to_string())?;
-                        title_now = title;
-                    }
+                if title_now.is_empty()
+                    && let Some(title) = got_title.clone()
+                {
+                    store
+                        .set_page_title(page, &title)
+                        .map_err(|e| e.to_string())?;
+                    title_now = title;
                 }
                 let colors: Vec<String> = got
                     .get("colors")
@@ -176,7 +176,9 @@ pub(crate) fn capture(
             .get("err")
             .and_then(Value::as_str)
             .unwrap_or("capture refused");
-        return Err(format!("the browser process could not capture the page: {why}"));
+        return Err(format!(
+            "the browser process could not capture the page: {why}"
+        ));
     }
     #[cfg(not(feature = "window"))]
     let _ = (control, page_id);
@@ -217,7 +219,10 @@ mod tests {
     fn a_url_gets_a_scheme_only_when_it_has_none() {
         assert_eq!(normalize("example.test/a"), "https://example.test/a");
         assert_eq!(normalize("  http://x.test  "), "http://x.test");
-        assert_eq!(normalize("127.0.0.1:8792/a.html"), "http://127.0.0.1:8792/a.html");
+        assert_eq!(
+            normalize("127.0.0.1:8792/a.html"),
+            "http://127.0.0.1:8792/a.html"
+        );
         assert_eq!(normalize("about:blank"), "about:blank");
         assert_eq!(normalize(""), "");
     }

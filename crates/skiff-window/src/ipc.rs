@@ -33,10 +33,14 @@ use serde_json::json;
 /// The process-message name. Renderers see only messages under this name.
 pub const MESSAGE: &str = "skiff";
 
+type Dispatcher = Box<dyn Fn(&str) -> String>;
+
+type SharedDispatcher = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 thread_local! {
     /// skiffd's verbs, installed before `initialize`. The dispatcher takes the request JSON and returns
     /// the answer JSON; it runs on CEF's UI thread, which is the thread that opened the store.
-    static INVOKE: RefCell<Option<Box<dyn Fn(&str) -> String>>> = const { RefCell::new(None) };
+    static INVOKE: RefCell<Option<Dispatcher>> = const { RefCell::new(None) };
 }
 
 /// The hint script, compiled in. It is installed in every page context together with `__skiff_invoke`,
@@ -159,8 +163,8 @@ pub fn set_invoke(dispatcher: Box<dyn Fn(&str) -> String>) {
 /// handles those on a worker thread so neither CEF's UI thread nor the page's key flow waits 15 s,
 /// and posts the answer back to the UI thread. The renderer-facing thread-local above is not
 /// reachable from a worker thread.
-static ASYNC_INVOKE: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
-static FAST_INVOKE: OnceLock<Arc<dyn Fn(&str) -> String + Send + Sync>> = OnceLock::new();
+static ASYNC_INVOKE: OnceLock<SharedDispatcher> = OnceLock::new();
+static FAST_INVOKE: OnceLock<SharedDispatcher> = OnceLock::new();
 
 pub fn set_async_invoke(dispatcher: Arc<dyn Fn(&str) -> String + Send + Sync>) {
     let _ = ASYNC_INVOKE.set(dispatcher);

@@ -17,6 +17,8 @@
 //! helpers [`write_line`] and [`read_one`] live here so the daemon, the browser process and the tests
 //! share one definition of "one JSON line".
 
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn))]
+
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

@@ -17,6 +17,8 @@
 //! What these tests cannot cover is CEF raising an OS window; that is a hand check, and the arrangement it
 //! depends on (`main::window` never calls `open_store`) is visible in one grep.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

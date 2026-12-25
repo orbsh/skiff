@@ -8,6 +8,17 @@
 //! from docs/MIGRATION.md, not a debugging helper: the copied store either opens or the copy is
 //! wrong.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unwrap_in_result,
+        clippy::panic_in_result_fn
+    )
+)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -59,10 +70,7 @@ enum TagCmd {
     },
     /// Replace a page's tags with the given ids (empty clears them)
     #[command(alias = "set")]
-    Assign {
-        page_id: u64,
-        tag_ids: Vec<u32>,
-    },
+    Assign { page_id: u64, tag_ids: Vec<u32> },
 }
 
 #[derive(Subcommand)]
@@ -217,12 +225,21 @@ fn main() -> std::process::ExitCode {
             .map_err(|e| e.to_string())
             .map(|p| println!("{}", p.display())),
         Cmd::Call { request, socket } => call(&request, socket.as_deref()),
-        Cmd::Open { url, page_id, socket } => open_verb(&url, page_id, socket.as_deref()),
+        Cmd::Open {
+            url,
+            page_id,
+            socket,
+        } => open_verb(&url, page_id, socket.as_deref()),
         Cmd::Ui { view, socket } => ui_verb(&view, socket.as_deref()),
         Cmd::Ctx { ctx, socket } => ctx_verb(ctx.as_deref(), socket.as_deref()),
         Cmd::Tag { cmd, socket } => tag_cmd(cmd, socket.as_deref()),
         Cmd::Adblock { cmd, socket } => adblock_cmd(cmd, socket.as_deref()),
-        Cmd::Save { url, title, no_thumb, ctx } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
+        Cmd::Save {
+            url,
+            title,
+            no_thumb,
+            ctx,
+        } => save(&url, title.as_deref(), no_thumb, ctx.as_deref()),
         Cmd::Run { socket } => run(socket.as_deref()),
         #[cfg(feature = "window")]
         Cmd::Cef => cef(),
@@ -512,9 +529,11 @@ fn browse() -> Result<(), String> {
         let gate_socket = socket.clone();
         skiff_window::set_navigation_gate(Arc::new(move |url: &str, ctx: &str| {
             let request = json!({ "verb": "/before_navigate", "url": url, "ctx": ctx }).to_string();
-            let Ok(answer) =
-                client::call_within(&gate_socket, &request, std::time::Duration::from_millis(250))
-            else {
+            let Ok(answer) = client::call_within(
+                &gate_socket,
+                &request,
+                std::time::Duration::from_millis(250),
+            ) else {
                 return skiff_window::NavVerdict::Allow;
             };
             let Ok(value) = serde_json::from_str::<Value>(&answer) else {
@@ -725,7 +744,9 @@ fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Re
     // A running daemon owns the store, so asking it is not a shortcut — it is the only way to file a row
     // while one is running. With no daemon this falls back to opening the store here, which is what makes
     // `save` work from a cold shell (and from `skiff-url`, which must never need a browser process).
-    let socket = load_config().ok().and_then(|cfg| client::socket_path(&cfg, None).ok());
+    let socket = load_config()
+        .ok()
+        .and_then(|cfg| client::socket_path(&cfg, None).ok());
     if let Some(socket) = socket
         && client::probe(&socket).is_ok()
     {
@@ -741,7 +762,15 @@ fn save(url: &str, title: Option<&str>, no_thumb: bool, ctx: Option<&str>) -> Re
         .map(|s| skiff_window::host::socket_path(&s));
     #[cfg(not(feature = "window"))]
     let control: Option<PathBuf> = None;
-    let answer = skiffd::save::save(&mut store, &data_dir()?, url, title, no_thumb, ctx, control.as_deref())?;
+    let answer = skiffd::save::save(
+        &mut store,
+        &data_dir()?,
+        url,
+        title,
+        no_thumb,
+        ctx,
+        control.as_deref(),
+    )?;
     println!("{answer}");
     Ok(())
 }
@@ -783,7 +812,10 @@ fn ui_verb(view: &str, socket: Option<&Path>) -> Result<(), String> {
     if view.is_empty() {
         return Err("ui needs a surface: page, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about".into());
     }
-    println!("{}", daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?);
+    println!(
+        "{}",
+        daemon_call(&json!({ "verb": "/console_view", "view": view }), socket)?
+    );
     Ok(())
 }
 
@@ -794,7 +826,10 @@ fn ctx_verb(ctx: Option<&str>, socket: Option<&Path>) -> Result<(), String> {
             if ctx.is_empty() {
                 return Err("ctx needs a name, or no argument to list".into());
             }
-            println!("{}", daemon_call(&json!({ "verb": "/ctx_set", "ctx": ctx }), socket)?);
+            println!(
+                "{}",
+                daemon_call(&json!({ "verb": "/ctx_set", "ctx": ctx }), socket)?
+            );
         }
         None => {
             let forest = daemon_call(&json!({ "verb": "/forest" }), socket)?;
@@ -814,11 +849,19 @@ fn ctx_verb(ctx: Option<&str>, socket: Option<&Path>) -> Result<(), String> {
 fn tag_cmd(cmd: TagCmd, socket: Option<&Path>) -> Result<(), String> {
     let request = match cmd {
         TagCmd::Show => json!({ "verb": "/forest" }),
-        TagCmd::Add { name, parent } => json!({ "verb": "/create_tag", "name": name, "parent_id": parent }),
-        TagCmd::Rename { tag_id, name } => json!({ "verb": "/tag_rename", "tag_id": tag_id, "name": name }),
+        TagCmd::Add { name, parent } => {
+            json!({ "verb": "/create_tag", "name": name, "parent_id": parent })
+        }
+        TagCmd::Rename { tag_id, name } => {
+            json!({ "verb": "/tag_rename", "tag_id": tag_id, "name": name })
+        }
         TagCmd::Remove { tag_id } => json!({ "verb": "/tag_delete", "tag_id": tag_id }),
-        TagCmd::Move { tag_id, parent } => json!({ "verb": "/tag_move", "tag_id": tag_id, "parent_id": parent }),
-        TagCmd::Assign { page_id, tag_ids } => json!({ "verb": "/set_tags", "page_id": page_id, "tag_ids": tag_ids }),
+        TagCmd::Move { tag_id, parent } => {
+            json!({ "verb": "/tag_move", "tag_id": tag_id, "parent_id": parent })
+        }
+        TagCmd::Assign { page_id, tag_ids } => {
+            json!({ "verb": "/set_tags", "page_id": page_id, "tag_ids": tag_ids })
+        }
     };
     println!("{}", daemon_call(&request, socket)?);
     Ok(())
@@ -827,7 +870,11 @@ fn tag_cmd(cmd: TagCmd, socket: Option<&Path>) -> Result<(), String> {
 fn adblock_cmd(cmd: AdblockCmd, socket: Option<&Path>) -> Result<(), String> {
     let request = match cmd {
         AdblockCmd::List => json!({ "verb": "/adblock_list" }),
-        AdblockCmd::Add { filter, note, disabled } => {
+        AdblockCmd::Add {
+            filter,
+            note,
+            disabled,
+        } => {
             let mut req = json!({
                 "verb": "/adblock_set",
                 "filter": filter,
@@ -958,12 +1005,18 @@ fn check() -> Result<(), String> {
                 .map_err(|_| format!("{e} (and no daemon is listening on {})", socket.display()))?;
             let status: Value = serde_json::from_str(&status).map_err(|x| x.to_string())?;
             if status.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(format!("{e} (the daemon on {} refused: {status})", socket.display()));
+                return Err(format!(
+                    "{e} (the daemon on {} refused: {status})",
+                    socket.display()
+                ));
             }
             println!("  held by the daemon on {}", socket.display());
             println!(
                 "{} live pages, ctx {:?}",
-                status.get("open_pages").and_then(Value::as_u64).unwrap_or(0),
+                status
+                    .get("open_pages")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 status.get("ctx").and_then(Value::as_str).unwrap_or("")
             );
             let pages = client::call(&socket, r#"{"verb":"pages","limit":5}"#)?;
@@ -983,7 +1036,8 @@ fn check() -> Result<(), String> {
         .and_then(Value::as_object)
         .map_or(0, |m| m.len());
     println!("config: {keys} keys bound");
-    for (label, path) in [("user", config::user_config_path())] {
+    {
+        let (label, path) = ("user", config::user_config_path());
         match path {
             Some(p) if p.exists() => println!("  {label} layer: {}", p.display()),
             Some(p) => println!("  {label} layer: {} (absent)", p.display()),
@@ -1032,9 +1086,8 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     ));
     // `/exec_js` runs in a live page, not in the store's dispatcher: read/write pages may call back
     // into the daemon while evaluating, so the carrier answers it before taking `Verbs`' lock.
-    let exec_js: Option<skiffd::exec::ExecJs> = Some(skiffd::exec::closure(
-        skiffd::exec::browser_socket(&path),
-    ));
+    let exec_js: Option<skiffd::exec::ExecJs> =
+        Some(skiffd::exec::closure(skiffd::exec::browser_socket(&path)));
     // The extension host: declared guests are spawned and fed events from their own cursor; the
     // handle stays alive for the daemon's lifetime. Inductive host is Unix-only today.
     #[cfg(unix)]
@@ -1095,12 +1148,11 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
         {
             _host.as_ref().map(|host| {
                 let host = Arc::clone(host);
-                let f: skiffd::fill::FillPassword = Arc::new(move |req: &Value| {
-                    match host.fill_password(req) {
+                let f: skiffd::fill::FillPassword =
+                    Arc::new(move |req: &Value| match host.fill_password(req) {
                         Ok(value) => value.to_string(),
                         Err(e) => json!({ "ok": false, "err": e }).to_string(),
-                    }
-                });
+                    });
                 f
             })
         }
@@ -1126,8 +1178,16 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // The loopback HTTP/JSON listener (ADR-0004) is optional and never on the critical path: an
     // occupied port or `server { port "off" }` leaves the socket carrier alone.
     if let Some(port) = http {
-        match skiffd::http::spawn(port, Arc::clone(&verbs), gate.clone(), exec_js.clone(), fill_password.clone()) {
-            Ok(bound) => println!("http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"),
+        match skiffd::http::spawn(
+            port,
+            Arc::clone(&verbs),
+            gate.clone(),
+            exec_js.clone(),
+            fill_password.clone(),
+        ) {
+            Ok(bound) => println!(
+                "http: http://127.0.0.1:{bound}/ (verbs as POST /<verb>, events at WS /events)"
+            ),
             Err(e) => eprintln!("http: disabled ({e})"),
         }
     }
@@ -1135,11 +1195,13 @@ fn run(socket: Option<&Path>) -> Result<(), String> {
     // fetches feeds whose last attempt is old enough, then pushes one delta.
     {
         let feed_verbs = Arc::clone(&verbs);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-            match feed_verbs.lock() {
-                Ok(mut verbs) => verbs.refresh_feeds_due(),
-                Err(_) => break,
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                match feed_verbs.lock() {
+                    Ok(mut verbs) => verbs.refresh_feeds_due(),
+                    Err(_) => break,
+                }
             }
         });
     }
@@ -1212,10 +1274,7 @@ fn serve(
         text.push('\n');
         return s.write_all(text.as_bytes()).map_err(|e| e.to_string());
     }
-    let mut text = verbs
-        .lock()
-        .map_err(|e| e.to_string())?
-        .dispatch(&first);
+    let mut text = verbs.lock().map_err(|e| e.to_string())?.dispatch(&first);
     text.push('\n');
     s.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
@@ -1246,12 +1305,7 @@ fn register_pid(request: &str) -> Option<u32> {
     if value.get("verb")?.as_str()? != "/window_register" {
         return None;
     }
-    Some(
-        value
-            .get("pid")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
-    )
+    Some(value.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32)
 }
 
 /// A registered window's channel: reports in, frames out, and the end of the connection is the
@@ -1312,10 +1366,7 @@ fn watch(
                     .get("console")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let instance = value
-                    .get("instance")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
+                let instance = value.get("instance").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let active_page = value
                     .get("active_page")
                     .and_then(Value::as_u64)
@@ -1343,10 +1394,7 @@ fn watch(
             // Anything else on this connection is an ordinary verb — a window that reaches the store
             // through this process rather than holding it does exactly this.
             _ => {
-                let mut text = verbs
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .dispatch(&line);
+                let mut text = verbs.lock().map_err(|e| e.to_string())?.dispatch(&line);
                 text.push('\n');
                 reply(text.trim_end())?;
             }

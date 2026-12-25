@@ -136,9 +136,8 @@ impl Os for Linux {
         if let Some(v) = std::env::var_os("SKIFF_HOME") {
             return Ok(PathBuf::from(v));
         }
-        let home = std::env::var_os("HOME").ok_or_else(|| {
-            "neither SKIFF_HOME nor HOME is set: no data directory".to_string()
-        })?;
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| "neither SKIFF_HOME nor HOME is set: no data directory".to_string())?;
         Ok(PathBuf::from(home).join(".local/share/skiff"))
     }
 
@@ -185,12 +184,12 @@ impl Os for Linux {
                     continue;
                 }
             };
-            if let Some(mut stdin) = child.stdin.take() {
-                if let Err(e) = stdin.write_all(text.as_bytes()) {
-                    let _ = child.kill();
-                    errors.push(format!("{program} stdin: {e}"));
-                    continue;
-                }
+            if let Some(mut stdin) = child.stdin.take()
+                && let Err(e) = stdin.write_all(text.as_bytes())
+            {
+                let _ = child.kill();
+                errors.push(format!("{program} stdin: {e}"));
+                continue;
             }
             match child.wait() {
                 Ok(status) if status.success() => return Ok(()),
@@ -203,9 +202,7 @@ impl Os for Linux {
 
     /// SIGTERM is what systemd sends; a terminal Ctrl-C arrives as SIGINT,
     /// so both are waited for (whichever comes first ends the daemon).
-    fn shutdown_signal(
-        &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn shutdown_signal(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async {
             match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
                 Ok(mut sigterm) => {

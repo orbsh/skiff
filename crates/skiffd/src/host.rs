@@ -144,13 +144,12 @@ impl Decl {
         }
         let condition = crate::rules::MatchRule::parse(&e.condition).unwrap_or_default();
         if !e.url.is_empty() {
-            let on = e
-                .on
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
+            let on =
+                e.on.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
             return Some(Self {
                 name: e.name.clone(),
                 cmd: String::new(),
@@ -187,10 +186,12 @@ impl Decl {
         let Ok(value) = serde_json::from_str::<Value>(args) else {
             return true;
         };
-        let url = value
-            .get("url")
-            .and_then(Value::as_str)
-            .or_else(|| value.get("snapshot").and_then(|s| s.get("url")).and_then(Value::as_str));
+        let url = value.get("url").and_then(Value::as_str).or_else(|| {
+            value
+                .get("snapshot")
+                .and_then(|s| s.get("url"))
+                .and_then(Value::as_str)
+        });
         match url {
             Some(url) => self.condition.matches_url(url),
             None => true,
@@ -244,13 +245,19 @@ pub struct Registry {
 
 impl Registry {
     pub fn register(&self, h: Handle) {
-        let mut v = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut v = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         v.retain(|s| s.name != h.name);
         v.push(h);
     }
 
     pub fn unregister(&self, name: &str) {
-        let mut v = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut v = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         v.retain(|s| s.name != name);
     }
 
@@ -265,7 +272,10 @@ impl Registry {
     }
 
     pub fn set_decls(&self, decls: Vec<Decl>) {
-        *self.decls.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = decls;
+        *self
+            .decls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = decls;
     }
 
     fn decl(&self, name: &str) -> Option<Decl> {
@@ -392,10 +402,7 @@ fn spawn_for_decls(
             let h = Arc::clone(host);
             let name = d.name.clone();
             host.runtime.spawn(async move {
-                loop {
-                    let Some(current) = h.registry.decl(&name) else {
-                        break;
-                    };
+                while let Some(current) = h.registry.decl(&name) {
                     if !current.resident || current.url.is_some() {
                         break;
                     }
@@ -544,9 +551,9 @@ impl HostHandle {
             "user_hint": req.get("user_hint").cloned().unwrap_or(Value::Null),
         });
         let host = Arc::clone(self);
-        let (event_id, answer) = self.runtime.block_on(async move {
-            ask(&host, FILL_PASSWORD, args, ASK_BUDGET).await
-        })?;
+        let (event_id, answer) = self
+            .runtime
+            .block_on(async move { ask(&host, FILL_PASSWORD, args, ASK_BUDGET).await })?;
         Ok(json!({ "event_id": event_id, "answer": answer }))
     }
 
@@ -608,10 +615,7 @@ async fn ask(
         Answer::Pending(rx) => match tokio::time::timeout(budget, rx).await {
             Ok(Ok(v)) => Ok((id, v)),
             Ok(Err(_)) => Err(format!("{kind}: the answer channel dropped")),
-            Err(_) => Err(format!(
-                "{kind}: no answer within {}s",
-                budget.as_secs()
-            )),
+            Err(_) => Err(format!("{kind}: no answer within {}s", budget.as_secs())),
         },
     }
 }
@@ -682,7 +686,8 @@ pub async fn before_navigate(reg: &Registry, url: &str, ctx: &str) -> (Verdict, 
 /// One log row as a `call` frame. `args` was stored as a JSON snapshot string; a corrupt one ships
 /// as a raw string so the frame is never withheld by a decode miss.
 pub fn event_row_frame(id: u64, kind: &str, args: &str, at: u64) -> CallFrame {
-    let parsed: Value = serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_string()));
+    let parsed: Value =
+        serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_string()));
     CallFrame::call(
         id,
         kind,
@@ -752,7 +757,9 @@ async fn http_notifications(host: Arc<HostHandle>, decl: Decl, mut cursor: u64) 
         return;
     }
     let Some(target) = parse_http_url(&url) else {
-        eprintln!("[host:{name}] http {url}: only a loopback http://127.0.0.1:port/… or http://localhost:port/… endpoint is supported");
+        eprintln!(
+            "[host:{name}] http {url}: only a loopback http://127.0.0.1:port/… or http://localhost:port/… endpoint is supported"
+        );
         return;
     };
     let (tx, rx) = std::sync::mpsc::sync_channel::<String>(HTTP_QUEUE);
@@ -872,9 +879,7 @@ fn http_worker(
         }
         failures += 1;
         if failures >= HTTP_MAX_FAILURES {
-            eprintln!(
-                "[host:{name}] http {url} failed {failures} times; disabled"
-            );
+            eprintln!("[host:{name}] http {url} failed {failures} times; disabled");
             enabled.store(false, Ordering::Relaxed);
             break;
         }
@@ -893,7 +898,9 @@ fn post_notification(target: &HttpTarget, body: &str) -> bool {
             break;
         }
     }
-    let Some(mut stream) = stream else { return false };
+    let Some(mut stream) = stream else {
+        return false;
+    };
     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
     let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
     let request = format!(
@@ -1049,8 +1056,8 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
             }
             line = reader.next_frame() => {
                 let Some(line) = line else { break 'outer };
-                if let Some(GuestFrame::Result(r)) = parse_guest_line(&line) {
-                    if let Some(id) = r.id.as_u64() {
+                if let Some(GuestFrame::Result(r)) = parse_guest_line(&line)
+                    && let Some(id) = r.id.as_u64() {
                         if let Some(tx) = pending.remove(&id) {
                             let _ = tx.send(r.result);
                             continue;
@@ -1059,7 +1066,6 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
                             continue;
                         }
                     }
-                }
                 match route_line(&VerbOps { verbs: &host.verbs }, &line).await {
                     Routed::Reply(reply) => {
                         if !writer.write_line(&reply.to_line(), WRITE_TIMEOUT).await {
@@ -1079,5 +1085,3 @@ pub async fn session(host: Arc<HostHandle>, decl: Decl) {
     host.registry.unregister(&name);
     process.kill();
 }
-
-

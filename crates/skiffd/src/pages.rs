@@ -142,7 +142,9 @@ fn write_meta_file(data_dir: &Path, page_id: u64, meta: &Meta) -> Result<(), Str
 /// Merge metadata fields into `index.yaml`. Serialized through one process-wide lock because the
 /// capture thread (palette/title) and the markdown worker (url/collected_at) can land together.
 pub fn merge_meta(data_dir: &Path, page_id: u64, update: MetaUpdate) -> Result<(), String> {
-    let _guard = META_LOCK.lock().map_err(|_| "page meta lock poisoned".to_string())?;
+    let _guard = META_LOCK
+        .lock()
+        .map_err(|_| "page meta lock poisoned".to_string())?;
     let mut meta = read_meta(data_dir, page_id);
     if let Some(title) = update.title.filter(|t| !t.trim().is_empty()) {
         meta.title = title;
@@ -181,8 +183,7 @@ pub fn save_capture_md(
     let root = dir(data_dir, page_id);
     std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let assets_path = assets_dir(data_dir, page_id);
-    std::fs::create_dir_all(&assets_path)
-        .map_err(|e| format!("{}: {e}", assets_path.display()))?;
+    std::fs::create_dir_all(&assets_path).map_err(|e| format!("{}: {e}", assets_path.display()))?;
 
     // Metadata first so `md_ready` is true the moment `index.md` exists; the remote urls are
     // what a failed fetch falls back to today, so phase one writes exactly those.
@@ -218,7 +219,9 @@ fn is_http_image(url: &str) -> bool {
 
 /// Write `index.md` through the lock, atomically (temp file + rename).
 fn write_md_body(data_dir: &Path, page_id: u64, body: &str) -> Result<(), String> {
-    let _guard = MD_LOCK.lock().map_err(|_| "page md lock poisoned".to_string())?;
+    let _guard = MD_LOCK
+        .lock()
+        .map_err(|_| "page md lock poisoned".to_string())?;
     write_md_unlocked(data_dir, page_id, body)
 }
 
@@ -255,21 +258,23 @@ fn backfill_assets(
     let assets_path = assets_dir(data_dir, page_id);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let next = match queue.lock() {
-                    Ok(mut queue) => queue.pop(),
-                    Err(_) => None,
-                };
-                let Some(raw) = next else {
-                    break;
-                };
-                if !md_ready(data_dir, page_id, capture_url) {
-                    break;
+            scope.spawn(|| {
+                loop {
+                    let next = match queue.lock() {
+                        Ok(mut queue) => queue.pop(),
+                        Err(_) => None,
+                    };
+                    let Some(raw) = next else {
+                        break;
+                    };
+                    if !md_ready(data_dir, page_id, capture_url) {
+                        break;
+                    }
+                    let Ok(link) = store_asset(&assets_path, &raw, proxy) else {
+                        continue;
+                    };
+                    let _ = backfill_link(data_dir, page_id, capture_url, &raw, &link);
                 }
-                let Ok(link) = store_asset(&assets_path, &raw, proxy) else {
-                    continue;
-                };
-                let _ = backfill_link(data_dir, page_id, capture_url, &raw, &link);
             });
         }
     });
@@ -333,7 +338,9 @@ fn backfill_link(
     url: &str,
     link: &str,
 ) -> Result<(), String> {
-    let _guard = MD_LOCK.lock().map_err(|_| "page md lock poisoned".to_string())?;
+    let _guard = MD_LOCK
+        .lock()
+        .map_err(|_| "page md lock poisoned".to_string())?;
     if !md_ready(data_dir, page_id, capture_url) {
         return Ok(());
     }
@@ -487,7 +494,9 @@ pub fn save_as(data_dir: &Path, page_id: u64, dest: &Path) -> Result<usize, Stri
                 if !path.is_file() {
                     continue;
                 }
-                let Some(name) = path.file_name() else { continue };
+                let Some(name) = path.file_name() else {
+                    continue;
+                };
                 let target = target_dir.join(name);
                 if std::fs::copy(&path, &target).is_ok() {
                     files += 1;
@@ -562,7 +571,10 @@ mod tests {
     #[test]
     fn capture_tokens_are_rewritten_longest_first() {
         let md = "![a](skiff-asset:0) ![b](skiff-asset:1) ![c](skiff-asset:10)";
-        let dests = vec!["assets/x.png".to_string(), "https://r.test/1.jpg".to_string()];
+        let dests = vec![
+            "assets/x.png".to_string(),
+            "https://r.test/1.jpg".to_string(),
+        ];
         // Only 0 and 1 exist; 10 must not be clipped by the 1 replacement when a caller passed 10.
         let out = rewrite_tokens(md, &dests);
         assert_eq!(
@@ -578,8 +590,14 @@ mod tests {
 
     #[test]
     fn image_ext_prefers_mime_then_suffix() {
-        assert_eq!(image_ext("image/webp", "https://x.test/a.png").as_deref(), Some("webp"));
-        assert_eq!(image_ext("", "https://x.test/a.JPG?x=1").as_deref(), Some("jpg"));
+        assert_eq!(
+            image_ext("image/webp", "https://x.test/a.png").as_deref(),
+            Some("webp")
+        );
+        assert_eq!(
+            image_ext("", "https://x.test/a.JPG?x=1").as_deref(),
+            Some("jpg")
+        );
         assert_eq!(image_ext("text/html", "https://x.test/a.html"), None);
     }
 
@@ -608,14 +626,19 @@ mod tests {
         let out = rewrite_image_link(md, "https://x.test/p.png", "assets/abc.png");
         assert_eq!(out, "![a](assets/abc.png) [see](https://x.test/p.png)");
         // absent url is a no-op, not a rewrite of the whole text
-        assert_eq!(rewrite_image_link(md, "https://x.test/other.png", "assets/z.png"), md);
+        assert_eq!(
+            rewrite_image_link(md, "https://x.test/other.png", "assets/z.png"),
+            md
+        );
     }
 
     #[test]
     fn capture_writes_md_first_then_backfills_images() {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|_| std::process::exit(1));
-        let addr = listener.local_addr().unwrap_or_else(|_| std::process::exit(1));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|_| std::process::exit(1));
         let server = std::thread::spawn(move || {
             if let Ok((mut sock, _)) = listener.accept() {
                 // Slow handler: the first phase must not wait for this response.
@@ -637,7 +660,7 @@ mod tests {
             "https://site.test/article",
             "Title",
             markdown,
-            &[image.clone()],
+            std::slice::from_ref(&image),
             None,
         )
         .unwrap_or_else(|e| panic!("{e}"));
@@ -660,7 +683,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(final_text.contains("](assets/"), "backfill never landed: {final_text}");
+        assert!(
+            final_text.contains("](assets/"),
+            "backfill never landed: {final_text}"
+        );
         assert!(final_text.contains("[see](https://x.test/pic.png)"));
         assert!(!final_text.contains("skiff-asset:"));
         let _ = server.join();

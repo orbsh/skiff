@@ -5,6 +5,14 @@
 //! a key can be moved and checked without a display, which is the difference between "I bound it" and
 //! "it is bound". `closes_window` is here for the same reason: `z`'s rule is one number, and that number
 //! is what was wrong.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_in_result,
+    clippy::panic_in_result_fn
+)]
+
 use skiff_window::app::{
     Action, Move, Yank, action_for_name, closable, closes_window, next_tab_index, session,
     shortcut, take, yank,
@@ -14,13 +22,11 @@ use skiff_window::app::{
 fn default_keymap_agrees_with_the_shortcut_table() {
     for b in skiff_keys::DEFAULTS {
         let Some(action) = action_for_name(b.action) else {
-            assert!(false, "no Action for {}", b.action);
-            return;
+            panic!("no Action for {}", b.action);
         };
         for spec in b.keys {
             let Some((key, alt)) = skiff_keys::parse_key(spec) else {
-                assert!(false, "bad key {spec}");
-                continue;
+                panic!("bad key {spec}");
             };
             assert_eq!(shortcut(key, alt), Some(action), "{} {spec}", b.action);
         }

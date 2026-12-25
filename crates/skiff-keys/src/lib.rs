@@ -5,6 +5,8 @@
 //! `keybindings` map is key -> action overrides: an action with at least one override uses those
 //! keys instead of its defaults, so rebinding moves a key rather than leaving the old one active.
 
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn))]
+
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug)]

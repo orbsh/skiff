@@ -1,6 +1,8 @@
 //! The loopback HTTP/JSON listener, end to end against a real `skiffd run`: verbs by POST, config by
 //! GET, `/open` routed to a registered window, and the event stream over a WebSocket upgrade.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

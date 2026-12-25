@@ -12,6 +12,8 @@
 //! skiff collector and the same values in stock Chromium, at dpr 1 and at dpr 1.75. So the zeros
 //! below are the stock values, and "restoring 16/13" would be inventing a default CEF does not have.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 use std::path::Path;
 
 use cef::State;

@@ -47,7 +47,12 @@ pub fn profile_theme(theme: &str) -> Result<&str, String> {
         .iter()
         .find(|v| **v == t)
         .copied()
-        .ok_or_else(|| format!("unknown profile theme {t:?} (one of {})", PROFILE_THEMES.join(", ")))
+        .ok_or_else(|| {
+            format!(
+                "unknown profile theme {t:?} (one of {})",
+                PROFILE_THEMES.join(", ")
+            )
+        })
 }
 
 pub fn profile_style(style: &str) -> Result<&str, String> {
@@ -59,7 +64,12 @@ pub fn profile_style(style: &str) -> Result<&str, String> {
         .iter()
         .find(|v| **v == s)
         .copied()
-        .ok_or_else(|| format!("unknown profile style {s:?} (one of {})", PROFILE_STYLES.join(", ")))
+        .ok_or_else(|| {
+            format!(
+                "unknown profile style {s:?} (one of {})",
+                PROFILE_STYLES.join(", ")
+            )
+        })
 }
 
 /// Validate a proxy rule's host condition: `*`/empty, a suffix, or `/regex/`.
@@ -73,7 +83,9 @@ pub fn validate_proxy_domain(domain: &str) -> Result<String, String> {
         return Ok(d.to_string());
     }
     if d.contains(char::is_whitespace) || d.contains('/') {
-        return Err(format!("bad proxy domain {d:?}: expected * , a host suffix, or /regex/"));
+        return Err(format!(
+            "bad proxy domain {d:?}: expected * , a host suffix, or /regex/"
+        ));
     }
     Ok(d.trim_start_matches('.').to_string())
 }
@@ -91,7 +103,9 @@ pub fn validate_proxy(proxy: &str) -> Result<String, String> {
         Some((scheme, rest)) => {
             let s = scheme.to_ascii_lowercase();
             if !matches!(s.as_str(), "http" | "https" | "socks" | "socks4" | "socks5") {
-                return Err(format!("bad proxy scheme {scheme:?} (http, https, socks4, socks5)"));
+                return Err(format!(
+                    "bad proxy scheme {scheme:?} (http, https, socks4, socks5)"
+                ));
             }
             rest
         }
@@ -299,15 +313,12 @@ fn regex_body(s: &str) -> Option<&str> {
 
 /// The host of an http(s) URL, without port or userinfo; empty when absent.
 pub fn url_host(url: &str) -> String {
-    let rest = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url);
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    let authority = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     let host = if let Some(stripped) = authority.strip_prefix('[') {
         stripped.split(']').next().unwrap_or("")
     } else {
@@ -324,38 +335,68 @@ mod tests {
     fn domain_suffix_star_and_regex() {
         let all = MatchRule::default();
         assert!(all.matches_url("https://anything.test/x"));
-        let star = MatchRule { domain: "*".into(), ..Default::default() };
+        let star = MatchRule {
+            domain: "*".into(),
+            ..Default::default()
+        };
         assert!(star.matches_url("https://anything.test/x"));
-        let suffix = MatchRule { domain: "example.com".into(), ..Default::default() };
+        let suffix = MatchRule {
+            domain: "example.com".into(),
+            ..Default::default()
+        };
         assert!(suffix.matches_url("https://example.com/a"));
         assert!(suffix.matches_url("https://news.example.com/a"));
         assert!(!suffix.matches_url("https://badexample.com/a"));
-        let re = MatchRule { domain: "/^(.+\\.)?docs\\.rs$/".into(), ..Default::default() };
+        let re = MatchRule {
+            domain: "/^(.+\\.)?docs\\.rs$/".into(),
+            ..Default::default()
+        };
         assert!(re.matches_url("https://docs.rs/crate"));
         assert!(!re.matches_url("https://example.com/"));
     }
 
     #[test]
     fn text_literal_or_regex_and_node_scope() {
-        let page = MatchRule { text: "needle".into(), ..Default::default() };
+        let page = MatchRule {
+            text: "needle".into(),
+            ..Default::default()
+        };
         assert!(page.matches_text("a needle here", None));
         assert!(!page.matches_text("nothing", None));
-        let re = MatchRule { text: "/^hello \\d+$/".into(), ..Default::default() };
+        let re = MatchRule {
+            text: "/^hello \\d+$/".into(),
+            ..Default::default()
+        };
         assert!(re.matches_text("hello 42", None));
         assert!(!re.matches_text("hello x", None));
-        let node = MatchRule { selector: "article".into(), text: "needle".into(), ..Default::default() };
-        assert!(node.matches_text("needle only in page text", None) == false);
-        assert!(node.matches_text("page text", Some("has needle"))) ;
-        assert!(!node.needs_content() == false);
+        let node = MatchRule {
+            selector: "article".into(),
+            text: "needle".into(),
+            ..Default::default()
+        };
+        assert!(!node.matches_text("needle only in page text", None));
+        assert!(node.matches_text("page text", Some("has needle")));
+        assert!(node.needs_content());
         assert!(!MatchRule::default().needs_content());
     }
 
     #[test]
     fn parse_roundtrip_and_validation() {
-        let r = MatchRule { domain: "example.com".into(), selector: "main".into(), text: "/x+/".into() };
+        let r = MatchRule {
+            domain: "example.com".into(),
+            selector: "main".into(),
+            text: "/x+/".into(),
+        };
         assert_eq!(MatchRule::parse(&r.to_json()).unwrap(), r);
         assert_eq!(MatchRule::parse("").unwrap(), MatchRule::default());
-        assert!(MatchRule { text: "/[/".into(), ..Default::default() }.validate().is_err());
+        assert!(
+            MatchRule {
+                text: "/[/".into(),
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
         assert!(MatchRule::parse("{\"bogus\":1}").is_err());
     }
 }

@@ -5,6 +5,8 @@
 //! is asked anything — which is also where a wrong shape would be answered with a panic instead of a
 //! refusal.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unwrap_in_result, clippy::panic_in_result_fn)]
+
 #[test]
 fn a_focus_frame_naming_no_browser_is_refused_not_panicked() {
     let answer = skiff_window::app::frame(r#"{"verb":"/focus_page","page_id":3,"target_id":"w7"}"#);

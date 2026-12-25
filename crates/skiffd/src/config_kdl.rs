@@ -102,9 +102,8 @@ fn typed(kind: Kind, text: &str) -> String {
 
 /// Render the store's config surface as sparse KDL.
 pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
-    let mut out = String::from(
-        "// skiff store config (sparse overrides; import with merge or overwrite)\n",
-    );
+    let mut out =
+        String::from("// skiff store config (sparse overrides; import with merge or overwrite)\n");
     let settings: BTreeMap<String, String> = store
         .settings_all()
         .map_err(|e| e.to_string())?
@@ -243,7 +242,11 @@ pub fn export(store: &skiff_store::SkiffStore) -> Result<String, String> {
 }
 
 fn arg_str(node: &kdl::KdlNode, idx: usize) -> Option<String> {
-    let args: Vec<&kdl::KdlEntry> = node.entries().iter().filter(|e| e.name().is_none()).collect();
+    let args: Vec<&kdl::KdlEntry> = node
+        .entries()
+        .iter()
+        .filter(|e| e.name().is_none())
+        .collect();
     args.get(idx).and_then(|e| match e.value() {
         kdl::KdlValue::String(s) => Some(s.clone()),
         kdl::KdlValue::Bool(b) => Some(b.to_string()),
@@ -273,7 +276,9 @@ fn child_bool(node: &kdl::KdlNode, name: &str) -> Option<bool> {
 }
 
 fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
-    let doc: kdl::KdlDocument = text.parse().map_err(|e| vec![format!("KDL parse error: {e}")])?;
+    let doc: kdl::KdlDocument = text
+        .parse()
+        .map_err(|e| vec![format!("KDL parse error: {e}")])?;
     let mut plan = Plan::default();
     let mut errors: Vec<String> = Vec::new();
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
@@ -290,13 +295,17 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                         continue;
                     }
                     match (arg_str(child, 0), arg_str(child, 1)) {
-                        (Some(spec), Some(action)) if !spec.trim().is_empty() && !action.trim().is_empty() => {
+                        (Some(spec), Some(action))
+                            if !spec.trim().is_empty() && !action.trim().is_empty() =>
+                        {
                             if skiff_keys::parse_key(spec.trim()).is_none() {
                                 errors.push(format!("keys: bad key spec {spec:?}"));
                             }
                             keys.insert(spec.trim().to_string(), action.trim().to_string());
                         }
-                        _ => errors.push("keys: binding needs a key spec and an action".to_string()),
+                        _ => {
+                            errors.push("keys: binding needs a key spec and an action".to_string())
+                        }
                     }
                 }
             }
@@ -342,7 +351,8 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                     selector: child_str(node, "selector").unwrap_or_default(),
                     text: child_str(node, "text").unwrap_or_default(),
                 };
-                rule.validate().map_err(|e| format!("profile {name}: {e}"))?;
+                rule.validate()
+                    .map_err(|e| format!("profile {name}: {e}"))?;
                 let theme_raw = child_str(node, "theme").unwrap_or_default();
                 let theme = crate::rules::profile_theme(&theme_raw)
                     .map_err(|e| format!("profile {name}: {e}"))?;
@@ -350,20 +360,18 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                 let style = crate::rules::profile_style(&style_raw)
                     .map_err(|e| format!("profile {name}: {e}"))?;
                 let font_size = match child_str(node, "font_size") {
-                    Some(v) => v
-                        .trim()
-                        .parse::<u64>()
-                        .map_err(|_| format!("profile {name}: font_size must be a non-negative integer"))?,
+                    Some(v) => v.trim().parse::<u64>().map_err(|_| {
+                        format!("profile {name}: font_size must be a non-negative integer")
+                    })?,
                     None => 0,
                 };
                 if font_size > 48 {
                     return Err(format!("profile {name}: font_size must be 0..=48"));
                 }
                 let margin = match child_str(node, "margin") {
-                    Some(v) => v
-                        .trim()
-                        .parse::<u64>()
-                        .map_err(|_| format!("profile {name}: margin must be a non-negative integer"))?,
+                    Some(v) => v.trim().parse::<u64>().map_err(|_| {
+                        format!("profile {name}: margin must be a non-negative integer")
+                    })?,
                     None => 0,
                 };
                 if margin > 480 {
@@ -436,10 +444,9 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                 };
                 rule.validate()?;
                 let idle_ttl = match child_str(node, "idle_ttl") {
-                    Some(v) => v
-                        .trim()
-                        .parse::<u64>()
-                        .map_err(|_| format!("hook {name}: idle_ttl must be a non-negative integer"))?,
+                    Some(v) => v.trim().parse::<u64>().map_err(|_| {
+                        format!("hook {name}: idle_ttl must be a non-negative integer")
+                    })?,
                     None => 60,
                 };
                 Ok(HookRow {
@@ -523,7 +530,8 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
                 Kind::Int => raw.trim().to_string(),
                 Kind::Float => raw.trim().to_string(),
                 Kind::Bool => {
-                    if child_bool(node, cname).unwrap_or_else(|| matches!(raw.trim(), "true" | "1")) {
+                    if child_bool(node, cname).unwrap_or_else(|| matches!(raw.trim(), "true" | "1"))
+                    {
                         "true".to_string()
                     } else {
                         "false".to_string()
@@ -538,10 +546,14 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
             if let Some(choices) = config::choices_of(key)
                 && !choices.contains(&text.as_str())
             {
-                errors.push(format!("{name}.{cname}: must be one of {}", choices.join(", ")));
+                errors.push(format!(
+                    "{name}.{cname}: must be one of {}",
+                    choices.join(", ")
+                ));
                 continue;
             }
-            if matches!(key, "searchNext" | "searchPrev") && skiff_keys::parse_key(&text).is_none() {
+            if matches!(key, "searchNext" | "searchPrev") && skiff_keys::parse_key(&text).is_none()
+            {
                 errors.push(format!("{name}.{cname}: must be a key such as n or Alt+n"));
                 continue;
             }
@@ -559,7 +571,11 @@ fn parse_plan(text: &str) -> Result<Plan, Vec<String>> {
             .to_string(),
         ));
     }
-    if errors.is_empty() { Ok(plan) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(plan)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Import `kdl` into `store`. `overwrite` clears the config surface first; `merge` leaves
@@ -572,7 +588,11 @@ pub fn import(
     let overwrite = match mode {
         "merge" => false,
         "overwrite" => true,
-        other => return Err(format!("import mode must be `merge` or `overwrite`, got {other:?}")),
+        other => {
+            return Err(format!(
+                "import mode must be `merge` or `overwrite`, got {other:?}"
+            ));
+        }
     };
     let plan = parse_plan(kdl_text).map_err(|errs| errs.join("; "))?;
     let _ = json!({});
@@ -585,13 +605,19 @@ pub fn import(
             store.setting_delete(&s.key).map_err(|e| e.to_string())?;
         }
         for (_, m) in store.modifiers_all().map_err(|e| e.to_string())? {
-            store.modifier_delete_by_name(&m.name).map_err(|e| e.to_string())?;
+            store
+                .modifier_delete_by_name(&m.name)
+                .map_err(|e| e.to_string())?;
         }
         for (_, e) in store.extensions_all().map_err(|e| e.to_string())? {
-            store.extension_delete_by_name(&e.name).map_err(|e| e.to_string())?;
+            store
+                .extension_delete_by_name(&e.name)
+                .map_err(|e| e.to_string())?;
         }
         for (_, p) in store.profiles_all().map_err(|e| e.to_string())? {
-            store.profile_delete_by_name(&p.name).map_err(|e| e.to_string())?;
+            store
+                .profile_delete_by_name(&p.name)
+                .map_err(|e| e.to_string())?;
         }
         for (_, r) in store.proxy_rules_all().map_err(|e| e.to_string())? {
             store
@@ -599,14 +625,20 @@ pub fn import(
                 .map_err(|e| e.to_string())?;
         }
         for (_, a) in store.ad_rules_all().map_err(|e| e.to_string())? {
-            store.ad_rule_delete_by_filter(&a.filter).map_err(|e| e.to_string())?;
+            store
+                .ad_rule_delete_by_filter(&a.filter)
+                .map_err(|e| e.to_string())?;
         }
         for (_, r) in store.extract_rules_all().map_err(|e| e.to_string())? {
-            store.extract_rule_delete(&r.key).map_err(|e| e.to_string())?;
+            store
+                .extract_rule_delete(&r.key)
+                .map_err(|e| e.to_string())?;
         }
     }
     for (key, value) in &plan.settings {
-        store.setting_put(key, value, ts).map_err(|e| e.to_string())?;
+        store
+            .setting_put(key, value, ts)
+            .map_err(|e| e.to_string())?;
     }
     for m in &plan.modifiers {
         store
@@ -676,18 +708,46 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut store = skiff_store::SkiffStore::open(dir.path()).expect("store");
         store.setting_put("statusHeight", "20", 1).unwrap();
-        store.setting_put("browserProxy", "127.0.0.1:7890", 1).unwrap();
+        store
+            .setting_put("browserProxy", "127.0.0.1:7890", 1)
+            .unwrap();
         store.setting_put("stripActive", "expand", 1).unwrap();
         store
-            .modifier_upsert("m", &MatchRule { domain: "example.com".into(), selector: "article".into(), text: "/x/".into() }.to_json(), "1;", 1, 1)
+            .modifier_upsert(
+                "m",
+                &MatchRule {
+                    domain: "example.com".into(),
+                    selector: "article".into(),
+                    text: "/x/".into(),
+                }
+                .to_json(),
+                "1;",
+                1,
+                1,
+            )
             .unwrap();
         store
-            .extension_upsert("h", "~/bin/guest", "", "", 0, 1, 1, &MatchRule::default().to_json(), 1)
+            .extension_upsert(
+                "h",
+                "~/bin/guest",
+                "",
+                "",
+                0,
+                1,
+                1,
+                &MatchRule::default().to_json(),
+                1,
+            )
             .unwrap();
         store
             .profile_upsert(
                 "site",
-                &MatchRule { domain: "example.com".into(), selector: "".into(), text: "".into() }.to_json(),
+                &MatchRule {
+                    domain: "example.com".into(),
+                    selector: "".into(),
+                    text: "".into(),
+                }
+                .to_json(),
                 "gruvbox-light",
                 "serif",
                 18,
@@ -695,7 +755,9 @@ mod tests {
                 1,
             )
             .unwrap();
-        store.ad_rule_upsert("||ads.example^", "note", 1, 1).unwrap();
+        store
+            .ad_rule_upsert("||ads.example^", "note", 1, 1)
+            .unwrap();
         store
             .extract_rule_put(&skiff_store::ExtractRule {
                 key: "site:example.com".into(),
@@ -714,8 +776,24 @@ mod tests {
         let n = import(&mut other, &text, "merge").unwrap();
         assert_eq!(n["settings"], json!(4));
         assert_eq!(n["profiles"], json!(1));
-        assert_eq!(other.setting_by_key("statusHeight").unwrap().unwrap().1.value, "20");
-        assert_eq!(other.modifier_by_name("m").unwrap().unwrap().1.matches.contains("example.com"), true);
+        assert_eq!(
+            other
+                .setting_by_key("statusHeight")
+                .unwrap()
+                .unwrap()
+                .1
+                .value,
+            "20"
+        );
+        assert!(
+            other
+                .modifier_by_name("m")
+                .unwrap()
+                .unwrap()
+                .1
+                .matches
+                .contains("example.com")
+        );
         let p = other.profile_by_name("site").unwrap().unwrap().1;
         assert_eq!(p.theme, "gruvbox-light");
         assert_eq!(p.style, "serif");

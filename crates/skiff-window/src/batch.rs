@@ -91,7 +91,9 @@ pub fn start() -> bool {
 pub fn embedded(urls: Vec<String>, inline: bool) -> Result<String, String> {
     let (reply, answer) = std::sync::mpsc::channel();
     let per_page = (WATCHDOG_MS + SETTLE_MS) as u64;
-    let budget = (urls.len() as u64 * per_page).saturating_add(35_000).max(60_000);
+    let budget = (urls.len() as u64 * per_page)
+        .saturating_add(35_000)
+        .max(60_000);
     let mut task = StartBatch::new(urls, inline, reply);
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
     answer
@@ -189,27 +191,24 @@ fn advance() {
 pub fn note_export(answer: &str) {
     let browser = QUEUE.with(|slot| {
         let mut slot = slot.borrow_mut();
-        let Some(queue) = slot.as_mut() else {
-            return None;
-        };
+        let queue = slot.as_mut()?;
         queue.exported = true;
-        if queue.inline {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) {
-                if let Some(markdown) = value.get("markdown").and_then(|v| v.as_str()) {
-                    queue.results.push(serde_json::json!({
-                        "url": value.get("url").and_then(|v| v.as_str()).unwrap_or(""),
-                        "title": value.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                        "markdown": markdown,
-                    }));
-                }
-            }
+        if queue.inline
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(answer)
+            && let Some(markdown) = value.get("markdown").and_then(|v| v.as_str())
+        {
+            queue.results.push(serde_json::json!({
+                "url": value.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                "title": value.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "markdown": markdown,
+            }));
         }
         queue.browser.take()
     });
-    if let Some(browser) = browser {
-        if let Some(host) = browser.host() {
-            host.close_browser(1);
-        }
+    if let Some(browser) = browser
+        && let Some(host) = browser.host()
+    {
+        host.close_browser(1);
     }
 }
 
@@ -257,9 +256,17 @@ fn export_this_page(browser: Option<&mut Browser>) {
         json_str(&url)
     ));
     if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&rules) {
-        let rules_value = answer.get("rules").cloned().unwrap_or_else(|| serde_json::json!({}));
-        let pipeline_value = answer.get("pipeline").cloned().unwrap_or_else(|| serde_json::json!([]));
-        let push = format!("window.__skiff_rules && window.__skiff_rules({rules_value}, {pipeline_value})");
+        let rules_value = answer
+            .get("rules")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let pipeline_value = answer
+            .get("pipeline")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let push = format!(
+            "window.__skiff_rules && window.__skiff_rules({rules_value}, {pipeline_value})"
+        );
         frame.execute_java_script(Some(&CefString::from(push.as_str())), None, 0);
     }
     // Inline mode: the page asks the verbs for the markdown text instead of a written file.
@@ -322,7 +329,7 @@ wrap_task! {
         fn execute(&self) {
             let stuck = QUEUE.with(|slot| {
                 let mut slot = slot.borrow_mut();
-                let Some(queue) = slot.as_mut() else { return None };
+                let queue = slot.as_mut()?;
                 if !queue.loading || queue.exported {
                     return None;
                 }
@@ -331,11 +338,10 @@ wrap_task! {
                 }
                 queue.browser.take()
             });
-            if let Some(browser) = stuck {
-                if let Some(host) = browser.host() {
+            if let Some(browser) = stuck
+                && let Some(host) = browser.host() {
                     host.close_browser(1);
                 }
-            }
         }
     }
 }
