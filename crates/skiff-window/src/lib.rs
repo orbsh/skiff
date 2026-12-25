@@ -302,7 +302,7 @@ pub(crate) struct MainArgs {
 
 impl MainArgs {
     pub(crate) fn new() -> Self {
-        let mut strings: Vec<CString> = std::env::args()
+        let strings: Vec<CString> = std::env::args()
             .map(|a| CString::new(a).unwrap_or_default())
             .collect();
         // No Ozone switch on purpose: CEF takes an X11 window handle on Linux, so under a Wayland
