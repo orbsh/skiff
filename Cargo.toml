@@ -11,8 +11,6 @@ version = "0.3.10"
 # A store is readable only by the generation that wrote it, so a bump that changes the layout means an
 # export/import — the conversion is part of the bump, never a reason to stay behind.
 okm-core = { git = "https://github.com/orbsh/okm", branch = "main" }
-okm-wire = { git = "https://github.com/orbsh/okm", branch = "main" }
-okm-derive = { git = "https://github.com/orbsh/okm", branch = "main" }
 # induction: the extension wire protocol + its host half. A pushed library is fetched by cargo; the
 # branch is pinned by Cargo.lock, as in mudra.
 induction-protocol = { git = "https://github.com/orbsh/induction", branch = "main" }
@@ -20,7 +18,7 @@ induction-host = { git = "https://github.com/orbsh/induction", branch = "main" }
 fjall = "3"
 libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal", "process"] }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.30"
 futures-util = "0.3"
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }

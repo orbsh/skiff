@@ -38,7 +38,7 @@ induction-protocol = { workspace = true }
 
 # Feed subscriptions (ADR-0013): HTTP with rustls, tolerant XML parsing.
 ureq = "3"
-quick-xml = "0.42"
+quick-xml = "0.43"
 # Captured page images are content-addressed (sha256 of the bytes) under pages/<id>/assets.
 sha2 = "0.11"
 # Rule conditions: `/regex/` domain and text modes (rules.rs).
