@@ -141,8 +141,8 @@ never opens a second browser, never binds a port. The arm vocabulary is inductio
 (extension state lives with the extension). `emit` has no reply by contract: `ctx.emit(event, data)`
 appends one event row to the log (kind = event name, args = the data JSON snapshot, at = now) and
 pushes the delta, so every subscriber sees it like any other event; an empty or `__`-prefixed name
-and a payload over 1 MiB are refused in the host log. A byte payload's default JSON spelling
-(`{"$cbor": "<base64>"}`) rides through as the snapshot; the acc migration replaces that spelling.
+and a payload over 1 MiB are refused in the host log. A byte payload's JSON spelling
+(`{"$cbor": "<base64>"}`) rides through as the snapshot; the row stores a JSON snapshot string.
 
 Contract notes to carry over from mudra's guest reference (the `bw_fill.py` example):
 
