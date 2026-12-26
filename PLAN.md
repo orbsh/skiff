@@ -259,4 +259,4 @@
 - [ ] 网络分析 — 用户 2026-12-26 提出 ideas，待议
 - [ ] 简报是知识图谱，输出md — 用户 2026-12-26 提出 ideas，待议
 - [ ] 图谱md — 用户 2026-12-26 提出 ideas，待议
-- [ ] md转换，缩略图提取，插入事件 — 用户 2026-12-26 提出 ideas，待议
+- [ ] md转换，缩略图提取，插入事件 — 用户 2026-12-26 提出 ideas，待议；其中「插入事件」已实现：扩展 `host:emit` / `ctx.emit` 往 ns 8 事件日志追加一行（2026-12-25，`crates/skiffd/src/host.rs::HostOps::emit`；测试 `a_guest_emits_an_event_into_the_log`），页面侧完成事件经 `/page_event` 落行（`skiff:thumbnail_ready` / `skiff:md_ready`；测试 `capture_completion_lands_in_the_event_log`）
