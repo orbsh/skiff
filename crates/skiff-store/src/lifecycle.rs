@@ -710,11 +710,9 @@ impl SkiffStore {
             std::collections::BTreeMap::new();
         for (k, p) in self.live_pages()? {
             let base = url_base(&p.url).to_string();
-            if is_document_url(&base) {
-                if p.target_id.is_empty() && p.parent_id == 0 {
-                    groups.entry((p.instance_id, base)).or_default().push((k, p));
-                }
-            } else {
+            let competes = !is_document_url(&base)
+                || (p.target_id.is_empty() && p.parent_id == 0);
+            if competes {
                 groups.entry((p.instance_id, base)).or_default().push((k, p));
             }
         }
@@ -760,9 +758,7 @@ impl SkiffStore {
                 } else if killed.pinned != 0 {
                     blob.pinned = blob.pinned.min(killed.pinned);
                 }
-                if blob.done == 0 {
-                    blob.done = killed.done;
-                } else if killed.done != 0 && killed.done < blob.done {
+                if killed.done != 0 && (blob.done == 0 || killed.done < blob.done) {
                     blob.done = killed.done;
                 }
                 if blob.comment.is_empty() {
