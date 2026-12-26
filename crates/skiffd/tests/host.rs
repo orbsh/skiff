@@ -314,6 +314,7 @@ import sys, json
 sys.stdin.readline()
 print(json.dumps({"type":"hello","name":"emitter","schema":{"on":["skiff:never"]}}), flush=True)
 print(json.dumps({"host":{"type":"emit","args":{"event":"probe:report","data":{"n":7,"text":"hi"}}}}), flush=True)
+print(json.dumps({"host":{"type":"emit","args":{"event":"probe:bytes","data":{"$acc":"aGk="}}}}), flush=True)
 for raw in sys.stdin:
     pass
 "#;
@@ -362,5 +363,27 @@ for raw in sys.stdin:
     let row = emitted.lock().expect("slot").clone();
     assert_eq!(row["args"]["n"], json!(7), "{row}");
     assert_eq!(row["args"]["text"], json!("hi"), "{row}");
+
+    // The byte cell's JSON spelling: the snapshot holds acc's `$acc` mapping, not the retired
+    // `$cbor` spelling; the event row is the value as the carrier handed it over.
+    let mut bytes_checked = false;
+    for _ in 0..100 {
+        let answer = verbs
+            .lock()
+            .expect("lock")
+            .dispatch(r#"{"verb":"/events","cursor":0,"limit":100}"#);
+        let value: Value = serde_json::from_str(&answer).expect("json");
+        if let Some(row) = value["events"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["kind"] == json!("probe:bytes")))
+        {
+            assert_eq!(row["args"], json!({"$acc": "aGk="}), "{row}");
+            assert!(row["args"].get("$cbor").is_none(), "{row}");
+            bytes_checked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(bytes_checked, "the byte-shaped emit never reached the event log");
     drop(host);
 }

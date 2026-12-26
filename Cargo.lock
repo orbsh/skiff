@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "induction-host"
 version = "0.3.0"
-source = "git+https://github.com/orbsh/induction?branch=main#65ae3154467c7bc0d5830595dc19059b1bd95af0"
+source = "git+https://github.com/orbsh/induction?branch=main#0a1c2b7693933068b09ace4b5f033a2bb6893277"
 dependencies = [
  "induction-protocol",
  "libc",
@@ -951,7 +951,7 @@ dependencies = [
 [[package]]
 name = "induction-protocol"
 version = "0.3.0"
-source = "git+https://github.com/orbsh/induction?branch=main#65ae3154467c7bc0d5830595dc19059b1bd95af0"
+source = "git+https://github.com/orbsh/induction?branch=main#0a1c2b7693933068b09ace4b5f033a2bb6893277"
 dependencies = [
  "acc",
  "base64 0.22.1",
