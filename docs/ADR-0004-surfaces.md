@@ -66,13 +66,13 @@ budget?** That is a property of the call site, not of the program on the other e
 - **stdio carriers (induction children)** sit on decision points: `before_navigate` gets
   `{url, ctx}` and answers allow / deny / redirect inside a 200 ms budget; a miss, a crash or a timeout
   means *allow*. Also used for work that must finish before a page is committed (a DOM rewrite, a fill).
-- **http carriers** sit on notifications: `page_open`, `page_close`, `tag_set`, `before_navigate` *after*
-  the decision. Fire and forget, small bounded queue, an endpoint that fails N times is disabled with one
-  line in the log. Their answers are never read.
+- **http carriers** sit on notifications: `page_open`, `page_close`, `tag_set`, `thumbnail_ready`,
+  `md_ready`, and any kind a guest appends through `ctx.emit`. Fire and forget, small bounded queue,
+  an endpoint that fails N times is disabled with one line in the log. Their answers are never read.
+  (`before_navigate` is the synchronous stdio call, not a log event and never posted to HTTP.)
 
 One registry (extension-hook rows in the store, ns 18; managed by the console's `hook` surface), one event vocabulary (`skiff:before_navigate`, `skiff:page_open`,
-`skiff:tag_set`, `skiff:fill_password`), two carriers. A hook is written once and its carrier is a
-configuration choice.
+`skiff:page_close`, `skiff:tag_set`, `skiff:thumbnail_ready`, `skiff:md_ready`, `skiff:fill_password`, plus guest-emitted kinds via `host:emit`), two carriers. A hook is written once and its carrier is a configuration choice.
 
 Why not collapse them into HTTP alone: an HTTP endpoint on `before_navigate` would put a foreign program
 on the navigation critical path — every page load waits on somebody else's uptime, which is exactly the

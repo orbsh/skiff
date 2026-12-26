@@ -30,9 +30,11 @@ not of the program on the other end:
   `{url, ctx}` and answers allow / deny / redirect inside a **200 ms** budget; a miss, a crash or a
   timeout means *allow*. Also used for work that must finish before a page commits (a DOM rewrite, a
   fill). These are the only carriers that answer.
-- **HTTP carriers** sit on notifications: `skiff:page_open`, `skiff:page_close`, `skiff:tag_set`, and
-  `skiff:before_navigate` *after* the decision. Fire and forget, small bounded queue; an endpoint
-  that fails N times is disabled with one line in the log. Their answers are never read.
+- **HTTP carriers** sit on notifications: `skiff:page_open`, `skiff:page_close`, `skiff:tag_set`,
+  `skiff:thumbnail_ready`, `skiff:md_ready`, and any kind a guest appends with `ctx.emit`. Fire and
+  forget, small bounded queue; an endpoint that fails N times is disabled with one line in the log.
+  Their answers are never read. (`skiff:before_navigate` is not in the log: it is the synchronous
+  stdio call below, never posted to HTTP endpoints.)
 - **The store** carries standing policy: `AdRule` (ns 10), `Modifier` (ns 9) and extension-hook
   declarations (ns 18) are rows a foreign program writes without ever being on the critical path. A
   program that wants to influence decisions without waiting on itself writes rules, not questions —
@@ -41,11 +43,14 @@ not of the program on the other end:
 One registry (ns 18 extension hooks / console `hook`), one event vocabulary, two carriers for notifications:
 
 ```
-skiff:before_navigate   {url, ctx}   →  allow | deny | redirect{url}   (stdio, 200 ms)
-skiff:page_open         {page_id, url, title, at}       notification
-skiff:page_close        {page_id, url, title, at}       notification
-skiff:tag_set           {page_id, tag_ids: [full set]}  notification (post-change snapshot, not a delta)
-skiff:fill_password     {url, ctx?, user_hint?}         ask; the row id is the call id
+skiff:before_navigate   {url, ctx}   →  allow | deny | redirect{url}   (stdio, 200 ms; not logged)
+skiff:page_open         {page_id, ctx, url, title}           notification
+skiff:page_close        {page_id, ctx, url, title}           notification
+skiff:tag_set           {page_id, ctx, url, tag_ids: [full set]}  notification (post-change snapshot, not a delta)
+skiff:thumbnail_ready   {page_id, ctx, url, title, path, background, colors}  notification (thumbnail.webp + index.yaml on disk)
+skiff:md_ready          {page_id, ctx, url, title, path, bytes, assets}       notification (index.md on disk; images backfill after)
+skiff:fill_password     {url, ctx?, user_hint?}              ask; the row id is the call id
+<any name>              <any JSON>                           ctx.emit from a guest: one event row (kind + args)
 ```
 
 Why not collapse them into HTTP alone: an HTTP endpoint on `before_navigate` would put a foreign
@@ -132,8 +137,12 @@ guest → {"type": "host", "arm": "invoke", "args": {"verb": "/open", "body": {"
 
 `invoke` maps onto the same verb table the CLI and console use; a guest never speaks the transport,
 never opens a second browser, never binds a port. The arm vocabulary is induction's; skiff implements
-`invoke` only — `iterate` is declined with an explicit error value, `store` has no home here
-(extension state lives with the extension), `emit` has no reply by contract.
+`invoke` and `emit` — `iterate` is declined with an explicit error value, `store` has no home here
+(extension state lives with the extension). `emit` has no reply by contract: `ctx.emit(event, data)`
+appends one event row to the log (kind = event name, args = the data JSON snapshot, at = now) and
+pushes the delta, so every subscriber sees it like any other event; an empty or `__`-prefixed name
+and a payload over 1 MiB are refused in the host log. A byte payload's default JSON spelling
+(`{"$cbor": "<base64>"}`) rides through as the snapshot; the acc migration replaces that spelling.
 
 Contract notes to carry over from mudra's guest reference (the `bw_fill.py` example):
 
@@ -188,8 +197,10 @@ fail-open) and only applies to `http`/`https`/`ws`/`wss`.
 | `skiff:before_navigate` verdict gate | implemented (2026-12-17): host 200 ms fail-open verdict, `/before_navigate` on both carriers before the dispatcher lock, CEF `OnBeforeBrowse` (main-frame http(s) only, non-redirect; deny cancels, redirect rewrites the request url) |
 | induction child host (spawn / handshake / fan-out / cursor replay / idle reap) | implemented (2026-12-17, Unix only): resident and on-demand sessions, head-starting cursor (no history replay), event delivery polled every 100 ms, idle reap, `host:invoke` routed to the same dispatcher; `host:invoke` table below |
 | `skiff:fill_password` ask face and `rbw` guest | implemented (2026-12-17): `/fill_password` on socket and HTTP before the dispatcher lock (15 s budget, fail-closed), `HostHandle::ask` cold-starts non-resident declarations and routes guest `result` frames by event row id, `b` in the page asks and fills the login form, `scripts/guests/bw_fill.py` answers from `rbw` |
-| HTTP notification carrier (`url` + `on` in `extensions { }`) | implemented (2026-12-17): loopback `http://127.0.0.1:port/…` or `localhost` only, one poller per declaration starting at the log head (no history replay), `POST {"event","event_id","at","args"}` with a 64-event bounded queue, five consecutive failures disable it; store event kinds are `skiff:page_open` / `skiff:page_close` / `skiff:tag_set` |
+| HTTP notification carrier (`url` + `on` in `extensions { }`) | implemented (2026-12-17): loopback `http://127.0.0.1:port/…` or `localhost` only, one poller per declaration starting at the log head (no history replay), `POST {"event","event_id","at","args"}` with a 64-event bounded queue, five consecutive failures disable it; store event kinds are `skiff:page_open` / `skiff:page_close` / `skiff:tag_set` / `skiff:thumbnail_ready` / `skiff:md_ready`, plus any kind a guest appends with `ctx.emit` |
 | `host:invoke` | implemented (2026-12-17): flat `verb` arm routed to `Verbs::dispatch`; booth shape refused with an explicit error |
+| `host:emit` | implemented (2026-12-25): `ctx.emit(event, data)` appends one event row (kind = event name, args = data JSON) through `Verbs::host_emit_event` and pushes the delta; no reply by contract; empty/`__` names and payloads over 1 MiB refused with a host log line |
+| capture completion events | implemented (2026-12-25): `skiff:thumbnail_ready` (thumbnail worker, after `thumbnail.webp` + `index.yaml` land: `{kind, page_id, ctx, url, title, path, background, colors}`) and `skiff:md_ready` (markdown worker, after `index.md` is written: `{kind, page_id, ctx, url, title, path, bytes, assets}`); `/page_event {kind, page_id, extra}` is the worker callback door, snapshot construction stays under the dispatcher lock |
 | loopback HTTP/JSON carrier + WS event stream (`server { port }`) | implemented (2026-12-17): `POST /<verb>` on the same dispatcher, `GET /config`, `/status`, WS `/events` tail-follow |
 | `/exec_js` (`POST /exec_js {code, page_id?}` / socket) | implemented (2026-12-17): routed before the dispatcher lock on both carriers; daemon → browser control socket → page wrapper via `__skiff_invoke`; returns `{ok, result}` or `{ok:false, err}`; 10 s timeout; default target is the active page |
 | page-text export to a runner | implemented (2026-12-17) through `/exec_js`: `POST /exec_js {"code":"document.body.innerText"}` (or `document.documentElement.outerHTML`) returns `{"ok":true,"result":"…"}` to a pipe/runner; no separate `/page_text` verb — one general extraction primitive instead of a one-purpose verb |

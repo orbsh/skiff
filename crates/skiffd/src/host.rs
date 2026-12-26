@@ -700,6 +700,35 @@ struct VerbOps<'a> {
 }
 
 impl HostOps for VerbOps<'_> {
+    /// `ctx.emit` → one event row in the store log (ns 8): the event name is the row's `kind`, the
+    /// data value its `args` snapshot — so every subscriber sees it like any other event (a stdio
+    /// session polling `/events`, an HTTP endpoint, the WS stream). `emit` carries no reply by
+    /// contract: a refusal lands in the host log instead of in the guest.
+    fn emit(&self, event: &str, data: &Value) -> Result<(), String> {
+        let kind = event.trim();
+        if kind.is_empty() {
+            return Err("emit: empty event name".to_string());
+        }
+        if kind.starts_with("__") {
+            return Err(format!("emit: reserved event name {kind:?}"));
+        }
+        let args = data.to_string();
+        if args.len() > 1 << 20 {
+            return Err(format!(
+                "emit {kind}: payload {} bytes exceeds 1 MiB",
+                args.len()
+            ));
+        }
+        let mut verbs = self
+            .verbs
+            .lock()
+            .map_err(|e| format!("verb dispatcher poisoned: {e}"))?;
+        verbs
+            .host_emit_event(kind, args, now_ms())
+            .map(|_| ())
+            .map_err(|e| format!("emit {kind}: {e}"))
+    }
+
     fn invoke<'a>(&'a self, call: &'a InvokeCall) -> OpsFuture<'a> {
         let verbs = Arc::clone(self.verbs);
         Box::pin(async move {

@@ -368,6 +368,8 @@ impl Verbs {
             "/page_md_info" => self.page_md_info(req),
             "/page_md_capture" => self.page_md_capture(req),
             "/page_md_save_as" => self.page_md_save_as(req),
+            // Capture workers report artifact completion over the socket (thumbnail / markdown).
+            "/page_event" => self.page_event(req),
             // What the daemon can reach right now: the registrations the two verbs above route over.
             "/windows" => self.list_windows(),
             // What a browser process comes up with when nobody names a page: the pages the last session
@@ -2970,8 +2972,8 @@ impl Verbs {
                         .unwrap_or_default();
                     let update = crate::pages::MetaUpdate {
                         title: got_title.clone(),
-                        background: Some(background),
-                        colors: Some(colors),
+                        background: Some(background.clone()),
+                        colors: Some(colors.clone()),
                         ..crate::pages::MetaUpdate::default()
                     };
                     if let Err(why) = crate::pages::merge_meta(&data_dir, page_id, update) {
@@ -2989,6 +2991,24 @@ impl Verbs {
                         .to_string();
                         if let Err(why) = crate::client::call(&socket, &request) {
                             eprintln!("skiffd: thumbnail title not stored: {why}");
+                        }
+                    }
+                    // The capture is on disk (`thumbnail.webp` + `index.yaml`): tell the event log
+                    // so extensions can react (the same `captured` fact the rail's hover reads).
+                    if let Ok(socket) = crate::client::socket_path(&config, None) {
+                        let request = json!({
+                            "verb": "/page_event",
+                            "kind": "skiff:thumbnail_ready",
+                            "page_id": page_id,
+                            "extra": {
+                                "path": out.to_string_lossy(),
+                                "background": background,
+                                "colors": colors,
+                            },
+                        })
+                        .to_string();
+                        if let Err(why) = crate::client::call(&socket, &request) {
+                            eprintln!("skiffd: thumbnail event not recorded: {why}");
                         }
                     }
                     if let Some(inventory) = inventory.as_ref() {
@@ -3164,8 +3184,13 @@ impl Verbs {
             .unwrap_or_default();
         let data_dir = self.data_dir.clone();
         let proxy = self.rss_proxy();
+        let socket = self
+            .daemon_socket
+            .clone()
+            .or_else(|| crate::client::socket_path(&self.config, None).ok());
+        let assets_len = assets.len();
         std::thread::spawn(move || {
-            if let Err(why) = crate::pages::save_capture_md(
+            match crate::pages::save_capture_md(
                 &data_dir,
                 page_id,
                 &url,
@@ -3174,10 +3199,80 @@ impl Verbs {
                 &assets,
                 proxy.as_deref(),
             ) {
-                eprintln!("skiffd: page {page_id} markdown not stored: {why}");
+                Ok(bytes) => {
+                    // `index.md` is on disk (its images backfill in the background): report the
+                    // conversion so extensions see the artifact without polling the file.
+                    if let Some(socket) = socket {
+                        let path = crate::pages::md_path(&data_dir, page_id);
+                        let request = json!({
+                            "verb": "/page_event",
+                            "kind": "skiff:md_ready",
+                            "page_id": page_id,
+                            "extra": {
+                                "path": path.to_string_lossy(),
+                                "bytes": bytes,
+                                "assets": assets_len,
+                            },
+                        })
+                        .to_string();
+                        if let Err(why) = crate::client::call(&socket, &request) {
+                            eprintln!("skiffd: md event not recorded: {why}");
+                        }
+                    }
+                }
+                Err(why) => eprintln!("skiffd: page {page_id} markdown not stored: {why}"),
             }
         });
         Ok(json!({ "queued": true }))
+    }
+
+    /// Append one event whose snapshot is the house page shape plus caller fields: the same
+    /// `{kind, page_id, ctx, url, title}` head page events carry, with `extra`'s keys merged in.
+    /// The capture workers report over the socket when a thumbnail or markdown lands; keeping the
+    /// snapshot construction here means the row's ctx/url/title are read under the dispatcher lock.
+    pub fn emit_page_event(
+        &mut self,
+        kind: &str,
+        page_id: u64,
+        row: &skiff_store::Page,
+        extra: Option<&Value>,
+    ) -> Result<u64, String> {
+        let ctx = self
+            .store
+            .instances
+            .get_row(&skiff_store::InstanceKey { id: row.instance_id })
+            .map_err(err)?
+            .map(|i| i.profile)
+            .unwrap_or_default();
+        let mut args = serde_json::Map::new();
+        args.insert("kind".into(), json!(kind));
+        args.insert("page_id".into(), json!(page_id));
+        args.insert("ctx".into(), json!(ctx));
+        args.insert("url".into(), json!(row.url));
+        args.insert("title".into(), json!(row.title));
+        if let Some(extra) = extra.and_then(Value::as_object) {
+            for (key, value) in extra {
+                args.insert(key.clone(), value.clone());
+            }
+        }
+        self.host_emit_event(kind, Value::Object(args).to_string(), now_ms())
+    }
+
+    /// The socket door for [`Self::emit_page_event`]: `{kind, page_id, extra}`.
+    fn page_event(&mut self, req: &Value) -> Result<Value, String> {
+        let kind = req
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty())
+            .ok_or("kind required")?;
+        let page_id = req
+            .get("page_id")
+            .and_then(Value::as_u64)
+            .ok_or("page_id required")?;
+        let row = self.page_facts(page_id)?;
+        let id = self.emit_page_event(kind, page_id, &row, req.get("extra"))?;
+        Ok(json!({ "ok": true, "event_id": id }))
     }
 
     /// `m`'s chosen directory: copy the page's `index.md` and `assets/` there.

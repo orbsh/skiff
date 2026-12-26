@@ -301,3 +301,66 @@ fn http_carrier_posts_declared_events_to_a_loopback_endpoint() {
     assert_eq!(value["args"]["url"], json!("https://http.test/a"), "{value}");
     drop(host);
 }
+
+#[test]
+fn a_guest_emits_an_event_into_the_log() {
+    // Contract: `ctx.emit(event, data)` from a guest appends one event row (kind = event name,
+    // args = data JSON) that any subscriber reads back through `/events`; the arm carries no
+    // reply, so the guest sends it and carries on.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("emitter_guest.py");
+    let body = r#"#!/usr/bin/env python3
+import sys, json
+sys.stdin.readline()
+print(json.dumps({"type":"hello","name":"emitter","schema":{"on":["skiff:never"]}}), flush=True)
+print(json.dumps({"host":{"type":"emit","args":{"event":"probe:report","data":{"n":7,"text":"hi"}}}}), flush=True)
+for raw in sys.stdin:
+    pass
+"#;
+    std::fs::write(&script, body).expect("write guest");
+    let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod");
+    let store = SkiffStore::open(&dir.path().join("store")).expect("store");
+    let verbs = Arc::new(Mutex::new(Verbs::new(
+        store,
+        json!({}),
+        dir.path().to_path_buf(),
+    )));
+    set_hook(
+        &verbs,
+        json!({"name": "emitter", "cmd": script.display().to_string(), "resident": true, "idle_ttl": 0}),
+    );
+    let host = HostHandle::start(Arc::clone(&verbs)).expect("host");
+    assert!(
+        wait_until(|| host.is_live("emitter"), 5),
+        "the emitter guest never completed its handshake"
+    );
+    let emitted = Arc::new(Mutex::new(Value::Null));
+    let slot = Arc::clone(&emitted);
+    assert!(
+        wait_until(
+            || {
+                let answer = verbs
+                    .lock()
+                    .expect("lock")
+                    .dispatch(r#"{"verb":"/events","cursor":0,"limit":100}"#);
+                let value: Value = serde_json::from_str(&answer).expect("json");
+                if let Some(row) = value["events"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["kind"] == json!("probe:report")))
+                {
+                    *slot.lock().expect("slot") = row.clone();
+                    return true;
+                }
+                false
+            },
+            5
+        ),
+        "the guest's emit never reached the event log"
+    );
+    let row = emitted.lock().expect("slot").clone();
+    assert_eq!(row["args"]["n"], json!(7), "{row}");
+    assert_eq!(row["args"]["text"], json!("hi"), "{row}");
+    drop(host);
+}

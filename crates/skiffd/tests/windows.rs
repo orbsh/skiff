@@ -1069,3 +1069,79 @@ fn url_identity_is_one_row_per_url_in_the_context() {
     }));
     assert_eq!(lookup["page_id"], json!(root), "{lookup}");
 }
+
+/// Capture completion is reported to the event log: the markdown worker's callback appends
+/// `skiff:md_ready` (house page snapshot + artifact fields) and `/page_event` is the same door
+/// for a worker's thumbnail report (`skiff:thumbnail_ready`).
+#[test]
+fn capture_completion_lands_in_the_event_log() {
+    let daemon = Daemon::start();
+    let opened = daemon.call(json!({
+        "verb": "/page_open",
+        "target_id": "w1",
+        "url": "file:///tmp/plain.txt",
+        "title": "Plain",
+    }));
+    let page_id = opened["page_id"].as_u64().expect("page row");
+    let queued = daemon.call(json!({
+        "verb": "/page_md_capture",
+        "page_id": page_id,
+        "url": "file:///tmp/plain.txt",
+        "title": "Plain",
+        "markdown": "# Heading\n\nbody text",
+        "assets": [],
+    }));
+    assert_eq!(queued["queued"], json!(true), "{queued}");
+
+    let find = |daemon: &Daemon, kind: &str| -> Option<Value> {
+        let answer = daemon.call(json!({"verb": "/events", "cursor": 0, "limit": 200}));
+        answer["events"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["kind"] == json!(kind)).cloned())
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut md = None;
+    while Instant::now() < deadline && md.is_none() {
+        md = find(&daemon, "skiff:md_ready");
+        if md.is_none() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let md = md.expect("skiff:md_ready never reached the event log");
+    let snap = &md["args"];
+    assert_eq!(snap["kind"], json!("skiff:md_ready"), "{md}");
+    assert_eq!(snap["page_id"], json!(page_id), "{md}");
+    assert_eq!(snap["url"], json!("file:///tmp/plain.txt"), "{md}");
+    assert_eq!(snap["title"], json!("Plain"), "{md}");
+    assert!(snap.get("ctx").is_some(), "{md}");
+    assert_eq!(
+        snap["bytes"],
+        json!("# Heading\n\nbody text".len()),
+        "{md}"
+    );
+    assert!(
+        snap["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("index.md")),
+        "{md}"
+    );
+
+    let reported = daemon.call(json!({
+        "verb": "/page_event",
+        "kind": "skiff:thumbnail_ready",
+        "page_id": page_id,
+        "extra": {
+            "path": "/tmp/thumb.webp",
+            "background": "#ffffff",
+            "colors": ["#000000"],
+        },
+    }));
+    assert_eq!(reported["ok"], json!(true), "{reported}");
+    let thumb = find(&daemon, "skiff:thumbnail_ready")
+        .expect("skiff:thumbnail_ready missing from the event log");
+    let snap = &thumb["args"];
+    assert_eq!(snap["page_id"], json!(page_id), "{thumb}");
+    assert_eq!(snap["path"], json!("/tmp/thumb.webp"), "{thumb}");
+    assert_eq!(snap["background"], json!("#ffffff"), "{thumb}");
+    assert_eq!(snap["colors"], json!(["#000000"]), "{thumb}");
+}
