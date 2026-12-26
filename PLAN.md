@@ -259,4 +259,4 @@
 - [ ] 网络分析 — 用户 2026-12-26 提出 ideas，待议
 - [ ] 简报是知识图谱，输出md — 用户 2026-12-26 提出 ideas，待议
 - [ ] 图谱md — 用户 2026-12-26 提出 ideas，待议
-- [ ] md转换，缩略图提取，插入事件 — 用户 2026-12-26 提出 ideas，待议；其中「插入事件」已实现：扩展 `host:emit` / `ctx.emit` 往 ns 8 事件日志追加一行（2026-12-25，`crates/skiffd/src/host.rs::HostOps::emit`；测试 `a_guest_emits_an_event_into_the_log`），页面侧完成事件经 `/page_event` 落行（`skiff:thumbnail_ready` / `skiff:md_ready`；测试 `capture_completion_lands_in_the_event_log`）
+- [x] md转换，缩略图提取，插入事件 — 用户 2026-12-26 记录（三项均已实现）：md 转换 = DOM→Markdown 页面侧 `markdown.js` → `/export_md` → `skiffd/src/export.rs`（ADR-0008，2026-12-14；`skiffd md --stdout` 2026-12-19；提取器流水线 ADR-0014）；缩略图提取 = `skiff-window/src/collect.rs::encode_capture` 写 `<data>/thumbs/<id>.webp` + `<id>.json` 调色板（`skiffd/src/pages.rs`、`kick_capture`，2026-12-14/12-16）；插入事件 = 扩展 `HostOps::emit` / `ctx.emit` + `/page_event`（`skiff:thumbnail_ready` / `skiff:md_ready`，2026-12-25；测试 `a_guest_emits_an_event_into_the_log` / `capture_completion_lands_in_the_event_log`）
