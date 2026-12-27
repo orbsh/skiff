@@ -27,7 +27,7 @@
 (() => {
   if (window.__skiff_rail) return
 
-  // Geometry defaults from ADR-0006; `/rail_state` carries the config's overrides when they are set.
+  // Geometry defaults from ADR-0006; the pushed snapshot carries the config's overrides when set.
   // Width and inset are the gutter's numbers: the scrollbar wears the same two (`stripWidth`,
   // `stripInset`), because they are one strip seen twice. `corner` is the indicator's own — a one-line
   // scrollbar has no cap to shape — and it now shapes each chip's ends instead of the bar's two.
@@ -58,7 +58,7 @@
   let lastTabs = []
   // Answers arrive through the channel's registry (see ipc.rs): the console parks promises of its own
   // and so does the rail, and neither owns the channel — nor its id counter. A consumer that counted
-  // from 1 of its own settled the console's `/ctx_pages` with this one's `/rail_state`.
+  // from 1 of its own settled the console's `/ctx_pages` with this one's answer.
   if (window.__skiff_on_answer) {
     window.__skiff_on_answer((id, answer) => {
       const settle = pending.get(id)
@@ -110,7 +110,7 @@
     const view = window.innerHeight
     // A hidden or not-yet-laid-out view reports innerHeight 0. Treating `length` (120) as the viewport
     // height shrinks every chip to a few pixels ("a dot"); while the height is unknown, paint full
-    // length and let the resize/poke refresh settle the exact shares once the view has a size.
+    // length and let the resize repaint settle the exact shares once the view has a size.
     if (!(view > 0)) {
       return {
         gap,
@@ -131,7 +131,7 @@
   // chips — they are the colour of the inside of the console's chip.
   //
   // The interior is drawn in **every** tab's rail, not only the console's own: the console publishes its
-  // list to the browser process, which hands it back inside `/rail_state`, so the copy is the same
+  // list to the browser process, which puts it inside the pushed snapshot, so the copy is the same
   // wherever the strip is drawn. A chip whose page holds several surfaces has to read as several colours
   // even while another tab is on screen — that is the whole reason the chip is subdivided.
   function sections_of(tab) {
@@ -385,8 +385,9 @@
           if (!part) return
           if (typeof window.__skiff_set_view === 'function') {
             window.__skiff_set_view(part.name)
-            // The signal moves the page at once; the rail follows on the next turn of the loop.
-            setTimeout(refresh, 60)
+            // The signal moves the page at once; the console publishes `/sections`, which pushes a
+            // fresh snapshot from the browser process. Repaint in between as a local fallback.
+            setTimeout(repaint, 60)
           }
         })
         el.appendChild(sub)
@@ -477,26 +478,28 @@
     })
   }
 
-  async function refresh() {
-    const state = await ask({ verb: '/rail_state' })
-    if (!state || !state.ok) return
+  // One-way rendering: the browser process owns the only rail snapshot and pushes it whole into
+  // `__skiff_rail_apply`; this script never asks `/rail_state` and keeps no authoritative state.
+  // `cfg` and `lastTabs` are only the last painted snapshot, kept for the palette/thumbnail callbacks.
+  function apply(state) {
+    if (!state || state.ok === false) return
     if (state.geometry) Object.assign(cfg, state.geometry)
     lastTabs = state.tabs || []
     paint(lastTabs)
   }
-
-  // The browser process pokes the active page; the slow timer is a floor, not the mechanism.
-  window.__skiff_rail_poke = refresh
+  const repaint = () => {
+    if (lastTabs.length) paint(lastTabs)
+  }
+  window.__skiff_rail_apply = apply
   window.__skiff_rail = true
 
   const mount = () => {
     document.documentElement.appendChild(host)
     ;(document.body || document.documentElement).appendChild(thumbHost)
-    refresh()
+    repaint()
     // A tab created hidden has no viewport yet; its view gets its bounds when first shown, which
-    // fires resize. Recompute then instead of waiting for the 5 s floor with the hidden 0 height.
-    window.addEventListener('resize', refresh)
-    setInterval(refresh, 5000)
+    // fires resize. Recompute the chip heights from the snapshot already applied.
+    window.addEventListener('resize', repaint)
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mount, { once: true })

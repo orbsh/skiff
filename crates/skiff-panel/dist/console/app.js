@@ -43,13 +43,6 @@ async function main() {
         window.__skiff_view = name;
         const sections = sectionList();
         window.__skiff_sections = sections;
-        const poke = window.__skiff_rail_poke;
-        if (typeof poke === "function") {
-            try {
-                poke();
-            }
-            catch { /* rail not installed yet */ }
-        }
         void request("/sections", { sections, view: name }).catch(() => { });
     };
     rootScope.onConfig((patch) => {

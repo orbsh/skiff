@@ -52,10 +52,6 @@ async function main() {
     (window as any).__skiff_view = name;
     const sections = sectionList();
     (window as any).__skiff_sections = sections;
-    const poke = (window as any).__skiff_rail_poke;
-    if (typeof poke === "function") {
-      try { poke(); } catch { /* rail not installed yet */ }
-    }
     void request("/sections", { sections, view: name }).catch(() => {});
   };
 

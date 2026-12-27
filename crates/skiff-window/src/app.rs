@@ -238,10 +238,8 @@ static SESSION_OPEN: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex
 static SESSION_ACK: Mutex<Option<std::collections::HashMap<i32, bool>>> = Mutex::new(None);
 
 /// Rail geometry taken from the last merged config the browser received (`/config` at boot,
-/// `/config_changed` after a write). `/rail_state` used to ask the daemon for `/config` on every
-/// rail refresh — a periodic synchronous round trip on the CEF UI thread, so a wedged daemon froze
-/// every window just by repainting its rail. The config is already pushed here; keep the derived
-/// strip fields so the read stays local.
+/// `/config_changed` after a write). The config is pushed here; keep the derived strip fields so the
+/// pushed snapshot and `/rail_state` stay local.
 static RAIL_GEOMETRY: Mutex<Option<serde_json::Map<String, Value>>> = Mutex::new(None);
 
 /// How long a typed window-instance digit waits for its hint key (`hintPrefixTimeout` in config,
@@ -392,10 +390,9 @@ fn adblock_blocks(url: &str, resource_type: &str) -> bool {
 /// The console's address. It is a page like any other, so it is also an ordinary tab.
 pub const CONSOLE: &str = "skiff://panel/";
 
-/// The one call that tells a page's chrome to redraw itself: the rail re-asks what the strip holds, and
-/// the scrollbar re-asks the numbers it was drawn from. Both are the strip, so one call moves both.
-const CHROME_POKE: &str = "window.__skiff_rail_poke && window.__skiff_rail_poke(); \
-     window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
+/// The one call that tells the rest of a page's chrome to redraw itself. The rail is not here: its
+/// complete state is pushed inline by `Strip::notify`, so it never asks the browser process for it.
+const CHROME_POKE: &str = "window.__skiff_scroll_poke && window.__skiff_scroll_poke(); \
      window.__skiff_hint_poke && window.__skiff_hint_poke(); \
      window.__skiff_omnibar_poke && window.__skiff_omnibar_poke(); \
      window.__skiff_help_poke && window.__skiff_help_poke(); \
@@ -665,10 +662,15 @@ impl Strip {
     /// Nothing but the chosen tab is visible. A hidden tab keeps its browser, its history and its
     /// scroll position — that is the point of a tab.
     fn show(&self, index: usize) {
-        let tabs = self.tabs.borrow();
-        if index >= tabs.len() {
+        if index >= self.tabs.borrow().len() {
             return;
         }
+        // Mark the target active before the push: the snapshot handed to the tab while it is
+        // still hidden must already carry the new active mark, so its first visible frame is
+        // current instead of flashing the previous tab's highlight.
+        self.active.set(index);
+        self.push_chrome_to(index);
+        let tabs = self.tabs.borrow();
         for (i, tab) in tabs.iter().enumerate() {
             let view = View::from(&tab.pane.view);
             view.set_visible(i32::from(i == index));
@@ -676,7 +678,6 @@ impl Strip {
         let console = tabs[index].url().starts_with(CONSOLE);
         let page_title = tabs[index].pane.title.borrow().clone();
         drop(tabs);
-        self.active.set(index);
         // The window title names the visible tab's page (ADR-0011: instance + page). Switching tabs
         // must update it even when the newly shown tab has no fresh title event coming, so the
         // compositor-side identity the raise seam matches on stays true.
@@ -706,23 +707,47 @@ impl Strip {
         self.notify();
     }
 
-    /// Poke the chrome in **every tab**, not only the visible one: each tab draws its own copy of the
-    /// rail, and a hidden tab left un-poked paints stale geometry/active marks the instant it is shown
-    /// — the flicker the rail had when jumping from the index to another page. With every copy kept
-    /// current, switching tabs only flips visibility; the rail.js side also updates its chip nodes in
-    /// place instead of rebuilding them, so there is no repaint to see.
+    /// Push the one rail snapshot to the tabs that are actually being looked at: the visible tab
+    /// first, then the console/index tab. Hidden tabs are lazy — `show` pushes their snapshot
+    /// before they become visible — so a change never fans out a full snapshot to every renderer.
+    /// Each tab draws its own DOM copy, but the state belongs to this strip and arrives whole in
+    /// the same script call (no `/rail_state` round trip); `rail.js` only applies it and updates
+    /// its chip nodes in place, rebuilding the list only when its structure changes.
     fn notify(&self) {
-        let tabs = self.tabs.borrow();
-        let frames: Vec<_> = tabs
-            .iter()
-            .filter_map(|tab| tab.pane.browser())
-            .filter_map(|browser| browser.main_frame())
-            .collect();
-        drop(tabs);
-        let code = CefString::from(CHROME_POKE);
-        for frame in frames {
-            frame.execute_java_script(Some(&code), None, 0);
+        let indices = {
+            let tabs = self.tabs.borrow();
+            let mut out = Vec::with_capacity(2);
+            let active = self.active.get();
+            if active < tabs.len() {
+                out.push(active);
+            }
+            if let Some(console) = tabs.iter().position(|tab| tab.url().starts_with(CONSOLE))
+                && console != active
+            {
+                out.push(console);
+            }
+            out
+        };
+        for index in indices {
+            self.push_chrome_to(index);
         }
+    }
+
+    /// Hand one tab its strip's complete rail snapshot and the rest of the chrome poke. The target
+    /// is named explicitly so `show` can update it before making a hidden tab visible.
+    fn push_chrome_to(&self, index: usize) {
+        let frame = self
+            .tabs
+            .borrow()
+            .get(index)
+            .and_then(|tab| tab.pane.browser())
+            .and_then(|browser| browser.main_frame());
+        let Some(frame) = frame else { return };
+        let script = rail_apply_script(self);
+        let rail = CefString::from(script.as_str());
+        let poke = CefString::from(CHROME_POKE);
+        frame.execute_java_script(Some(&rail), None, 0);
+        frame.execute_java_script(Some(&poke), None, 0);
     }
 
     /// A new tab, added to the window if the window exists yet. Returns its index.
@@ -1660,7 +1685,8 @@ pub fn take(key: u8, alt: bool, session: bool, editable: bool) -> Option<Action>
     shortcut(key, alt)
 }
 
-/// Derive the rail's strip fields from a merged config and cache them for `/rail_state`.
+/// Derive the rail's strip fields from a merged config and cache them for the pushed snapshot and
+/// `/rail_state`.
 fn cache_rail_geometry(config: &Value) {
     let mut geometry = serde_json::Map::new();
     for (key, into) in [
@@ -3289,7 +3315,7 @@ wrap_load_handler! {
 
         fn on_load_end(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _http_status_code: i32,
         ) {
@@ -3302,6 +3328,13 @@ wrap_load_handler! {
             // document, just as a tab switch clears an inherited field focus.
             if url.starts_with(CONSOLE) {
                 let code = CefString::from(CONSOLE_BLUR);
+                frame.execute_java_script(Some(&code), None, 0);
+            }
+            // The rail script is installed with the page context, but the first snapshot is pushed
+            // here rather than pulled: a freshly loaded page has no state of its own to ask from.
+            if let Some(strip) = browser.and_then(|browser| strip_of(browser)) {
+                let script = rail_apply_script(&strip);
+                let code = CefString::from(script.as_str());
                 frame.execute_java_script(Some(&code), None, 0);
             }
         }
@@ -4692,6 +4725,16 @@ fn all_frames(code: &str) {
     });
 }
 
+/// Refresh the chrome of every window: each strip pushes its own single rail snapshot and pokes the
+/// rest of the page chrome. Used for config-wide changes, which are not owned by one strip.
+fn notify_all() {
+    STRIPS.with(|strips| {
+        for strip in strips.borrow().iter() {
+            strip.notify();
+        }
+    });
+}
+
 /// A delta frame from the daemon: hand the rows that moved to every page.
 ///
 /// The console applies them by id (`on_delta`), and an ordinary page's status bar only picks the
@@ -4750,9 +4793,12 @@ pub fn config_changed(config: Value) {
     let payload = config.to_string();
     let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
-        "window.__skiff_config && window.__skiff_config(JSON.parse({quoted})); {CHROME_POKE}"
+        "window.__skiff_config && window.__skiff_config(JSON.parse({quoted}))"
     );
     all_frames(&script);
+    // The rail geometry was cached by `set_keybindings` above; every strip pushes the new snapshot
+    // along with the rest of the chrome poke, so no page has to pull `/rail_state`.
+    notify_all();
 }
 
 /// `/page_self`: the row id of the pane this browser is showing (`0` for a page without a row, such
@@ -5067,13 +5113,17 @@ pub fn complete_exec_js(value: &Value) -> String {
 
 /// What the rail should draw: one entry per tab, in strip order, plus the geometry the config asks for.
 ///
-/// The rail is a page, so this is an answer to a page; the geometry comes from the daemon's config
-/// (the browser process holds no config of its own) and is passed through only when a key is set — the
-/// rail has defaults for everything.
+/// `rail_state` remains for the scrollbar's geometry read and external probes; the rail itself
+/// receives this same snapshot pushed by [`rail_apply_script`] instead of asking for it.
 pub fn rail_state(browser: Option<&Browser>) -> String {
     let Some(strip) = browser.and_then(strip_of) else {
         return r#"{"ok":false,"err":"no strip"}"#.to_string();
     };
+    rail_state_of(&strip).to_string()
+}
+
+/// The single rail snapshot for one strip: the browser process owns it, pages only render it.
+fn rail_state_of(strip: &Strip) -> Value {
     let active = strip.active.get();
     let tabs: Vec<Value> = strip
         .tabs
@@ -5114,7 +5164,15 @@ pub fn rail_state(browser: Option<&Browser>) -> String {
         .ok()
         .and_then(|slot| slot.clone())
         .unwrap_or_default();
-    json!({ "ok": true, "tabs": tabs, "geometry": Value::Object(geometry) }).to_string()
+    json!({ "ok": true, "tabs": tabs, "geometry": Value::Object(geometry) })
+}
+
+/// The script that hands the complete rail snapshot to one page in a single call. The page never
+/// asks for this state: a change is pushed to every tab, and a page load gets it on `on_load_end`.
+fn rail_apply_script(strip: &Strip) -> String {
+    let payload = rail_state_of(strip).to_string();
+    let quoted = serde_json::to_string(&payload).unwrap_or_else(|_| "\"\"".to_string());
+    format!("window.__skiff_rail_apply && window.__skiff_rail_apply(JSON.parse({quoted}))")
 }
 
 /// The console's surfaces, for the omnibar's `console ` command: the list the console published in
@@ -5228,11 +5286,12 @@ pub fn page_colour(browser: Option<&Browser>, colour: &str) {
     }
 }
 
-/// The chrome's numbers moved — a config write, the only thing that can move them: every tab re-reads
-/// what it was drawn from, hidden ones included, because a hidden tab is one switch away from being the
-/// tab you are looking at and must already be right when it arrives.
+/// The chrome's numbers moved — a config write, the only thing that can move them: every tab gets
+/// its strip's rail snapshot and the rest of the chrome poke, hidden ones included, because a hidden
+/// tab is one switch away from being the tab you are looking at and must already be right when it
+/// arrives.
 pub fn chrome_changed() {
-    all_frames(CHROME_POKE);
+    notify_all();
 }
 
 /// The console says what its surfaces are, and which one is current: recorded by browser id, then the
@@ -5325,5 +5384,30 @@ mod tests {
             error_page_failed_url("data:text/html;charset=utf-8,%3Chtml%3E"),
             None
         );
+    }
+
+    #[test]
+    fn the_rail_push_carries_its_snapshot_inline() {
+        let strip = Strip {
+            window: Rc::new(RefCell::new(None)),
+            tabs: RefCell::new(Vec::new()),
+            active: Cell::new(0),
+            focused: Cell::new(false),
+            registration: RefCell::new(None),
+            instance: Rc::new(Cell::new(0)),
+            active_page: Cell::new(0),
+            hold: 1,
+        };
+        let script = rail_apply_script(&strip);
+        let prefix = "window.__skiff_rail_apply && window.__skiff_rail_apply(JSON.parse(";
+        assert!(script.starts_with(prefix), "{script}");
+        assert!(script.ends_with("))"), "{script}");
+        let quoted = &script[prefix.len()..script.len() - 2];
+        let payload: String =
+            serde_json::from_str(quoted).expect("the payload is a JSON string literal");
+        let state: Value = serde_json::from_str(&payload).expect("the payload is a JSON snapshot");
+        assert_eq!(state["ok"], json!(true));
+        assert_eq!(state["tabs"], json!([]));
+        assert!(state["geometry"].is_object(), "{state}");
     }
 }

@@ -160,9 +160,9 @@ move whose boundary lands off screen draws nothing.
 
 CEF Views offers no paint hook — `CefViewDelegate` has layout and size, no drawing — so a native rail
 is not on the table. The rail is therefore an **injected overlay**: `rail.js` runs in every page's
-context, pins a column of chips to the page's own left edge, asks the browser process what tabs
-exist (`/rail_state`) and tells it what was clicked (`/rail_activate`). Three consequences worth
-naming:
+context, pins a column of chips to the page's own left edge, receives the complete rail snapshot pushed
+by the browser process (`__skiff_rail_apply`) and tells it what was clicked (`/rail_activate`). Three
+consequences worth naming:
 
 - it cannot be displaced by a layout, because it is `position: fixed` in the page's own compositor;
 - every page shows it, so there is no window without a strip, in any window instance;
@@ -172,12 +172,14 @@ naming:
 
 Each tab therefore carries its own copy of the rail. A genuinely window-level layer is not available
 in this shape: CEF Views has no paint hook, and a `CefBrowserView` placed in an overlay renders an empty
-surface (ADR-0009). What is available is to make the copies read as one fixed bar, and that is done in
-two places: the browser process pokes **every tab's** frame on each state change (`Strip::notify`, not
-only the visible one), so a hidden tab already holds the current geometry, colours and active marks when
-it is shown; and `rail.js` keeps one stable DOM node per chip and updates its styles in place, rebuilding
-the chip list only when its structure changes (tab added/removed, section count changed). Switching
-from the index to a page consequently flips visibility and opacity, not a freshly painted rail.
+surface (ADR-0009). The state is still unique: the browser process owns the one snapshot (`rail_state_of`,
+serialized by `rail_apply_script`) and `rail.js` is only a renderer — no `/rail_state` pull, no local
+authority, no polling timer. `Strip::notify` pushes the snapshot to the visible tab first and the
+console/index tab second; other tabs are lazy and get it in `show` before they become visible (or in
+`on_load_end` when they first load), so a change never fans out to every renderer. `rail.js` keeps one
+stable DOM node per chip and updates its styles in place, rebuilding the chip list only when its
+structure changes (tab added/removed, section count changed). Switching from the index to a page
+consequently flips visibility and opacity, not a freshly painted rail.
 
 ### Where the colours and thumbnails come from
 
