@@ -260,3 +260,5 @@
 - [ ] 简报是知识图谱，输出md — 用户 2026-12-26 提出 ideas，待议
 - [ ] 图谱md — 用户 2026-12-26 提出 ideas，待议
 - [x] md转换，缩略图提取，插入事件 — 用户 2026-12-26 记录（三项均已实现）：md 转换 = DOM→Markdown 页面侧 `markdown.js` → `/export_md` → `skiffd/src/export.rs`（ADR-0008，2026-12-14；`skiffd md --stdout` 2026-12-19；提取器流水线 ADR-0014）；缩略图提取 = `skiff-window/src/collect.rs::encode_capture` 写 `<data>/thumbs/<id>.webp` + `<id>.json` 调色板（`skiffd/src/pages.rs`、`kick_capture`，2026-12-14/12-16）；插入事件 = 扩展 `HostOps::emit` / `ctx.emit` + `/page_event`（`skiff:thumbnail_ready` / `skiff:md_ready`，2026-12-25；测试 `a_guest_emits_an_event_into_the_log` / `capture_completion_lands_in_the_event_log`）
+
+- [ ] 页面指示条应只有一个全局状态 — 用户 2026-12-26 报告：`rail.js` 在每个页面各有自己的 DOM 与局部状态（`cfg`、`lastTabs`、`nodes`、`palettes`、`thumbCache`），只有刷新才看到最新；现状靠 `Strip::notify` 对每个 tab 发 `CHROME_POKE`、各页再异步 `/rail_state` 拉取。待定方向：①（现有 CEF 原生窗口内）浏览器进程持有单一 `RailModel`，变更时直接以完整快照 push 到各页，`rail.js` 退为无状态渲染器（仍 N 份 DOM 副本）；②（真正全局唯一的一层）own-window OSR，窗口 chrome 自己画一份 rail，页面用 OSR 纹理；CEF Views 无 paint hook、overlay `CefBrowserView` 空渲染（ADR-0009 测量）。尚未定案/未实现。
