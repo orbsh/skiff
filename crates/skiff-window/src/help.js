@@ -449,12 +449,18 @@
     let subPinned = false
     let subOpenAction = ''
     let openerRect = null
+    const subSequence = new Map()
+    let subPrefix = ''
+    let subHelp = ''
+    let subTipZone = null
     const zoneEntries = new WeakMap()
     const keyNodes = new Map()
     const seqRings = []
     let seqGrayLabel = null
     let seqGrayFill = null
     const clearSubMarks = () => {
+      subSequence.clear()
+      subTipZone = null
       for (const ring of seqRings.splice(0)) ring.remove()
       if (seqGrayLabel) {
         seqGrayLabel.setAttribute('fill', seqGrayFill || '#ffffff')
@@ -468,6 +474,8 @@
       subPinned = false
       subOpenAction = ''
       openerRect = null
+      subPrefix = ''
+      subHelp = ''
       clearSubMarks()
       clearHover()
     }
@@ -482,6 +490,8 @@
       subOpenAction = entry.action || ''
       openerRect = rect
       clearSubMarks()
+      subPrefix = String(entry.display || entry.spec || '')
+      subHelp = binding.help || ''
       const opener = parseSpec(entry.spec)
       const openerNode = opener && keyNodes.get(opener.physical)
       if (openerNode) {
@@ -493,6 +503,7 @@
         const parsed = parseSpec(String(item.key ?? ''))
         const node = parsed && keyNodes.get(parsed.physical)
         if (!node) continue
+        subSequence.set(parsed.physical, item)
         node.keyGroup.classList.add('kb-seq-target')
         const ring = svgEl('rect', {
           x: node.cap.getAttribute('x'), y: node.cap.getAttribute('y'),
@@ -505,6 +516,35 @@
       }
       return true
     }
+    const sequenceTipFor = (physical) => {
+      const item = subOpenAction ? subSequence.get(physical) : null
+      if (!item) return null
+      const spec = `${subPrefix}${item.key ?? ''}`
+      return {
+        spec,
+        label: item.label || '',
+        help: item.help || subHelp || `press ${spec}`,
+      }
+    }
+    const hoverSequenceZone = (zone, event) => {
+      if (!zone) {
+        subTipZone = null
+        clearHover()
+        return
+      }
+      if (subTipZone === zone && tipEl && tipEl.style.display === 'block') {
+        placeTip(event)
+        return
+      }
+      subTipZone = zone
+      clearHover()
+      const info = zoneEntries.get(zone)
+      const tip = info ? sequenceTipFor(info.physical) : null
+      if (!tip) return
+      zone.classList.add('hot')
+      hoverZones(subOpenAction)
+      showTip(event, tip)
+    }
     kbWrap.addEventListener('click', (event) => {
       if (!subOpenAction) return
       event.stopPropagation()
@@ -516,11 +556,11 @@
       const target = event.target
       const zone = target && target.closest ? target.closest('.kb-zone') : null
       if (!zone) return
-      const entry = zoneEntries.get(zone)
-      if (!entry) return
-      if (openSub(entry, zone.getBoundingClientRect())) {
-        clearHover()
-        hoverZones(entry.action)
+      const info = zoneEntries.get(zone)
+      if (!info) return
+      if (openSub(info.entry, zone.getBoundingClientRect())) {
+        subTipZone = null
+        hoverSequenceZone(zone, event)
       }
     }
     const onKbMove = (event) => {
@@ -528,6 +568,9 @@
         openSequenceFromEvent(event)
         return
       }
+      const target = event.target
+      const zone = target && target.closest ? target.closest('.kb-zone') : null
+      hoverSequenceZone(zone, event)
       if (subPinned || !openerRect) return
       const inside =
         event.clientX >= openerRect.left &&
@@ -550,15 +593,20 @@
         'aria-label': `${entry.spec}: ${entry.label}`,
       })
       g.appendChild(shape)
-      zoneEntries.set(g, entry)
+      const physical = keyGroup.getAttribute('data-key')
+      zoneEntries.set(g, { entry, physical })
       const enter = (event) => {
-        if (subOpenAction === entry.action) return
+        if (subOpenAction) {
+          hoverSequenceZone(g, event)
+          return
+        }
         if (openSub(entry, g.getBoundingClientRect())) {
-          clearHover()
-          hoverZones(entry.action)
+          subTipZone = null
+          hoverSequenceZone(g, event)
           return
         }
         clearHover()
+        subTipZone = null
         g.classList.add('hot')
         hoverZones(entry.action)
         showTip(event, entry)
@@ -566,7 +614,10 @@
       g.addEventListener('pointerenter', enter)
       g.addEventListener('mouseenter', enter)
       g.addEventListener('pointermove', placeTip)
-      g.addEventListener('pointerleave', clearHover)
+      g.addEventListener('pointerleave', () => {
+        subTipZone = null
+        clearHover()
+      })
       keyGroup.appendChild(g)
     }
 

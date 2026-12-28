@@ -156,7 +156,9 @@ base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carri
 `sequence` items (the second keys after a sequence opener; `yank` has `yy`/`yt`/`ym`), so hovering the
 `y` key keeps the whole keyboard in place and marks the sequence hint on it: the opener's keycap
 label turns gray and the valid next keycaps (`y`, `t`, `m` for `yank`) get a gold highlight ring;
-leaving the `y` key clears the marks. Click to pin the hint — it then stays while the pointer is
+leaving the `y` key clears the marks. While the hint is active, hovering those keycaps shows the
+sequence action (`yy — copy url`, `yt — copy title`, `ym — copy markdown path`) instead of the key's
+normal binding; a key not in `sequence` shows no tooltip in that state. Click to pin the hint — it then stays while the pointer is
 anywhere in the keyboard area, and leaving the whole keyboard area clears it. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
