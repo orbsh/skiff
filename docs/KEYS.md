@@ -159,8 +159,11 @@ base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carri
 (here `yy`) keeps its normal label, and only an opener absent from its own sequence is grayed;
 leaving the `y` key clears the marks. While the hint is active, hovering those keycaps shows the
 sequence action (`yy — copy url`, `yt — copy title`, `ym — copy markdown path`) instead of the key's
-normal binding; a key not in `sequence` shows no tooltip in that state. Click to pin the hint — it then stays while the pointer is
-anywhere in the keyboard area, and leaving the whole keyboard area clears it. Below it is a borderless
+normal binding; a key not in `sequence` shows no tooltip in that state. Selected-but-unlocked keys
+have a silver ring; clicking pins them and switches the ring to gold (staying while the pointer is
+anywhere in the keyboard area, and leaving the whole keyboard area clears it). Clicking again while
+pinned unlocks — the silver selected ring remains only while the pointer stays on the opener key,
+otherwise the hint clears. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
 hovering a zone lights the matching entry and shows the binding's tooltip. Each shortcut is a bordered

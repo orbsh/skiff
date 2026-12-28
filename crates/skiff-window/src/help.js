@@ -336,7 +336,8 @@
     style.textContent = `
       .kb-wrap{position:relative;width:100%;max-width:560px;margin:0 auto 4px;user-select:none}
       .kb-svg{display:block;width:100%;height:auto;user-select:none}
-      .kb-seq-ring{pointer-events:none}
+      .kb-seq-ring{pointer-events:none;fill:#d7dee8;fill-opacity:.12;stroke:#d7dee8;stroke-width:2.2}
+      .kb-wrap.kb-pinned .kb-seq-ring{fill:#ffd479;fill-opacity:.24;stroke:#ffd479}
       .kb-key.kb-seq-target{cursor:pointer}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
@@ -476,12 +477,14 @@
       openerRect = null
       subPrefix = ''
       subHelp = ''
+      kbWrap.classList.remove('kb-pinned')
       clearSubMarks()
       clearHover()
     }
     const pinSub = () => {
       if (!subOpenAction || subPinned) return
       subPinned = true
+      kbWrap.classList.add('kb-pinned')
     }
     const openSub = (entry, rect) => {
       const binding = sequenceByAction.get(entry.action)
@@ -503,8 +506,7 @@
         const ring = svgEl('rect', {
           x: node.cap.getAttribute('x'), y: node.cap.getAttribute('y'),
           width: node.cap.getAttribute('width'), height: node.cap.getAttribute('height'),
-          rx: 5, fill: '#ffd479', 'fill-opacity': 0.24, stroke: '#ffd479', 'stroke-width': 2.2,
-          class: 'kb-seq-ring',
+          rx: 5, class: 'kb-seq-ring',
         })
         node.keyGroup.insertBefore(ring, node.label)
         seqRings.push(ring)
@@ -550,7 +552,20 @@
     kbWrap.addEventListener('click', (event) => {
       if (!subOpenAction) return
       event.stopPropagation()
-      pinSub()
+      if (!subPinned) {
+        pinSub()
+        return
+      }
+      // Clicking while pinned unlocks: keep the selected (silver) hint only if the pointer is
+      // still on the opener key; otherwise leaving the opener already means deselected.
+      subPinned = false
+      kbWrap.classList.remove('kb-pinned')
+      const r = openerRect
+      const inside =
+        r &&
+        event.clientX >= r.left && event.clientX <= r.right &&
+        event.clientY >= r.top && event.clientY <= r.bottom
+      if (!inside) closeSub()
     })
     kbWrap.addEventListener('pointerleave', closeSub)
     const openSequenceFromEvent = (event) => {
