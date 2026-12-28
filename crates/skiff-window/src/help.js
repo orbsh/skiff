@@ -2,9 +2,10 @@
 // defaults with the config `keybindings` overrides folded in), so the order in `skiff-keys`, the
 // browser's key handler and this page all describe the same bindings. Each key is split into
 // modifier zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a
-// table entry links the two halves, the labels below the keyboard are borderless two-column rows of
-// keys -> action, and clicking a key in that list rebinds the action (Esc cancels; restore defaults
-// drops the override row).
+// table entry links the two halves, a binding with `sequence` items swaps the keyboard area for its
+// sub-layout on hover (click pins it, leaving the keyboard area resets it), the labels below the
+// keyboard are borderless two-column rows of keys -> action, and clicking a key in that list rebinds
+// the action (Esc cancels; restore defaults drops the override row).
 (() => {
   if (window.__skiff_help) return
 
@@ -332,7 +333,21 @@
     if (tipEl) tipEl.style.display = 'none'
     const style = document.createElement('style')
     style.textContent = `
-      .kb-svg{display:block;width:100%;max-width:560px;height:auto;margin:0 auto 4px;user-select:none}
+      .kb-wrap{position:relative;width:100%;max-width:560px;margin:0 auto 4px;user-select:none}
+      .kb-svg{display:block;width:100%;height:auto;user-select:none}
+      .kb-sub{position:absolute;inset:0;display:none;z-index:2;background:oklch(0.2 0 0 / 0.97);border-radius:6px}
+      .kb-sub.open{display:block}
+      .kb-sub-panel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,86%);box-sizing:border-box;padding:9px 11px;display:flex;flex-direction:column;gap:7px;border-radius:6px;background:oklch(0.235 0 0 / 0.98);border:1px solid rgba(255,255,255,.22);box-shadow:0 8px 24px rgba(0,0,0,.45);cursor:pointer}
+      .kb-sub-panel.pinned{border-color:#ffd479;box-shadow:0 0 0 1px rgba(255,212,121,.35),0 8px 24px rgba(0,0,0,.45)}
+      .kb-sub-head{display:flex;align-items:center;gap:6px;font-size:10px;line-height:1.2;letter-spacing:.05em;text-transform:uppercase;color:#9fb0c2}
+      .kb-sub-head b{color:#ffd479;font-weight:700;letter-spacing:.04em}
+      .kb-sub-pin{margin-left:auto;font-size:9.5px;letter-spacing:0;text-transform:none;color:#8fa0b3}
+      .kb-sub-panel.pinned .kb-sub-pin{color:#ffd479}
+      .kb-sub-list{display:flex;gap:7px;align-items:stretch}
+      .kb-sub-item{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 4px;border-radius:4px;background:rgba(255,255,255,.045)}
+      .kb-sub-key{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:24px;padding:0 6px;box-sizing:border-box;color:#ffd479;border:1px solid rgba(255,255,255,.26);border-radius:4px;background:rgba(255,255,255,.05);font:12px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
+      .kb-sub-label{font-size:10.5px;line-height:1.25;color:#e6eef7;text-align:center;overflow-wrap:break-word}
+      .kb-sub:not(.open){pointer-events:none}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
       .help-box{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
@@ -394,6 +409,10 @@
     const rows = keymap.bindings.slice()
     for (const extra of EXTRA_ROWS) rows.push(extra)
     const zonesByKey = makeZones(rows)
+    const sequenceByAction = new Map()
+    for (const b of rows) {
+      if (b && Array.isArray(b.sequence) && b.sequence.length) sequenceByAction.set(b.action, b)
+    }
 
     const clearHover = () => {
       for (const node of box.querySelectorAll('.kb-zone.hot, .help-cell.hot')) node.classList.remove('hot')
@@ -429,6 +448,83 @@
       for (const node of box.querySelectorAll(`.kb-zone[data-action="${action}"]`)) node.classList.add('hot')
     }
 
+    // ---- sequence sub-layout: hover the opener key to preview, click to pin, leave the
+    // keyboard area to reset. State lives here (not on the table) so a re-render rebuilds it cleanly.
+    const kbWrap = document.createElement('div')
+    kbWrap.className = 'kb-wrap'
+    const subLayer = document.createElement('div')
+    subLayer.className = 'kb-sub'
+    const subPanel = document.createElement('div')
+    subPanel.className = 'kb-sub-panel'
+    subPanel.setAttribute('role', 'group')
+    subLayer.appendChild(subPanel)
+    let subPinned = false
+    let subOpenAction = ''
+    const closeSub = () => {
+      if (!subLayer.classList.contains('open')) return
+      subPinned = false
+      subOpenAction = ''
+      subLayer.classList.remove('open')
+      subPanel.classList.remove('pinned')
+      subPanel.replaceChildren()
+      clearHover()
+    }
+    const pinSub = () => {
+      if (!subOpenAction || subPinned) return
+      subPinned = true
+      subPanel.classList.add('pinned')
+      const pin = subPanel.querySelector('[data-role="pin"]')
+      if (pin) pin.textContent = 'pinned — leave the keyboard area to reset'
+    }
+    const openSub = (entry) => {
+      const binding = sequenceByAction.get(entry.action)
+      if (!binding) return false
+      subPinned = false
+      subOpenAction = entry.action || ''
+      subPanel.classList.remove('pinned')
+      subPanel.replaceChildren()
+      const head = document.createElement('div')
+      head.className = 'kb-sub-head'
+      const lead = document.createElement('span')
+      lead.append(document.createTextNode('after '))
+      const opener = document.createElement('b')
+      opener.textContent = entry.display || entry.spec || ''
+      lead.appendChild(opener)
+      const pin = document.createElement('span')
+      pin.className = 'kb-sub-pin'
+      pin.dataset.role = 'pin'
+      pin.textContent = 'click to pin'
+      head.append(lead, pin)
+      const list = document.createElement('div')
+      list.className = 'kb-sub-list'
+      for (const item of binding.sequence) {
+        const card = document.createElement('div')
+        card.className = 'kb-sub-item'
+        const key = document.createElement('span')
+        key.className = 'kb-sub-key'
+        key.textContent = String(item.key ?? '')
+        const label = document.createElement('span')
+        label.className = 'kb-sub-label'
+        label.textContent = String(item.label ?? '')
+        card.append(key, label)
+        list.appendChild(card)
+      }
+      subPanel.append(head, list)
+      subPanel.setAttribute('aria-label', `after ${entry.display || entry.spec}: ${binding.sequence.map((item) => `${item.key} ${item.label}`).join(', ')}`)
+      subLayer.classList.add('open')
+      return true
+    }
+    subPanel.addEventListener('click', (event) => {
+      event.stopPropagation()
+      pinSub()
+    })
+    subLayer.addEventListener('pointerleave', closeSub)
+    kbWrap.addEventListener('pointerleave', closeSub)
+    kbWrap.addEventListener('pointermove', (event) => {
+      if (!subOpenAction || subPinned) return
+      if (!subPanel.contains(event.target)) closeSub()
+    })
+
     // ---- keyboard SVG -----------------------------------------------------
     const UNIT = 48, KH = 38, GAP = 4, RGAP = 6, PAD = 12
     const svg = svgEl('svg', {
@@ -442,6 +538,11 @@
       })
       g.appendChild(shape)
       g.addEventListener('pointerenter', (event) => {
+        if (openSub(entry)) {
+          clearHover()
+          hoverZones(entry.action)
+          return
+        }
         clearHover()
         g.classList.add('hot')
         hoverZones(entry.action)
@@ -516,7 +617,8 @@
         svg.appendChild(keyGroup)
       }
     })
-    box.appendChild(svg)
+    kbWrap.append(svg, subLayer)
+    box.appendChild(kbWrap)
 
     // ---- borderless function -> keys table, two entries per line -----------
     // Same-family rows share a line: related bindings are read side by side, not as a long single

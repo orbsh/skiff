@@ -144,7 +144,11 @@ status bar (`copied url: …` / `copy failed`). The page-side hidden-textarea + 
 path is only the fallback when no native backend answers.
 
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
-base / Shift / Alt / Alt+Shift zones coloured by function group. Below it is a borderless
+base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carries a binding's
+`sequence` items (the second keys after a sequence opener; `yank` has `yy`/`yt`/`ym`), so hovering the
+`y` key switches the keyboard area to its sub-layout showing `y` copy url, `t` copy title and `m`
+copy markdown path. Click the sub-layout to pin it (moving within the keyboard area keeps it);
+leaving the whole keyboard area cancels the pin and returns to the main layout. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
 hovering a zone lights the matching entry and shows the binding's tooltip. Each shortcut is a bordered

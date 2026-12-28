@@ -1855,10 +1855,16 @@ fn live_action(key: u8, alt: bool, session: bool, editable: bool) -> Option<Acti
 /// A table of its own rather than a row in [`shortcut`], because the first key is the only one that can
 /// be decided without knowing what came before it. The same table feeds the page's sequence menu.
 pub fn yank(key: u8) -> Option<Yank> {
-    YANK_KEYS
+    let key = char::from(key);
+    let item = skiff_keys::sequence_for("yank")?
         .iter()
-        .find(|(k, _, _)| *k == key)
-        .map(|(_, what, _)| *what)
+        .find(|item| item.key.len() == 1 && item.key.as_bytes()[0] == key as u8)?;
+    match item.action {
+        "yankUrl" => Some(Yank::Url),
+        "yankTitle" => Some(Yank::Title),
+        "yankMdPath" => Some(Yank::MdPath),
+        _ => None,
+    }
 }
 
 /// What a `y` sequence's second key names.
@@ -1869,18 +1875,12 @@ pub enum Yank {
     MdPath,
 }
 
-/// `(second key, action, menu description)`; one source for handling and the `y` menu.
-const YANK_KEYS: &[(u8, Yank, &str)] = &[
-    (b'y', Yank::Url, "copy url"),
-    (b't', Yank::Title, "copy title"),
-    (b'm', Yank::MdPath, "copy markdown path"),
-];
-
 fn yank_menu_items() -> Value {
     Value::Array(
-        YANK_KEYS
+        skiff_keys::sequence_for("yank")
+            .unwrap_or(&[])
             .iter()
-            .map(|(key, _, label)| json!({ "key": (*key as char).to_string(), "label": label }))
+            .map(|item| json!({ "key": item.key, "label": item.label }))
             .collect(),
     )
 }

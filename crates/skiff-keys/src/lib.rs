@@ -18,6 +18,31 @@ pub struct Binding {
     pub keys: &'static [&'static str],
 }
 
+/// One continuation of a key sequence: the second key, its handler action name, and the label the
+/// page's continuation menu and the help sub-layout both show.
+#[derive(Clone, Copy, Debug)]
+pub struct SequenceItem {
+    pub key: &'static str,
+    pub action: &'static str,
+    pub label: &'static str,
+}
+
+/// The second keys of the `yank` sequence (`y` opens the continuation). Declared here beside the
+/// bindings so the handler, the page menu and the help overlay read one table.
+pub const YANK_SEQUENCE: &[SequenceItem] = &[
+    SequenceItem { key: "y", action: "yankUrl", label: "copy url" },
+    SequenceItem { key: "t", action: "yankTitle", label: "copy title" },
+    SequenceItem { key: "m", action: "yankMdPath", label: "copy markdown path" },
+];
+
+/// The sequence continuation rows for a binding action, if it opens one.
+pub fn sequence_for(action: &str) -> Option<&'static [SequenceItem]> {
+    match action {
+        "yank" => Some(YANK_SEQUENCE),
+        _ => None,
+    }
+}
+
 pub const DEFAULTS: &[Binding] = &[
     Binding { action: "index", group: "Modes", label: "index", help: "toggle the index tab", keys: &["a"] },
     Binding { action: "indexSurfaces", group: "Modes", label: "index surfaces", help: "pick a console surface from the omnibar", keys: &["Alt+a"] },
@@ -158,6 +183,11 @@ pub fn effective_json(overrides: &Map<String, Value>) -> Value {
     let bindings: Vec<Value> = DEFAULTS
         .iter()
         .map(|b| {
+            let sequence: Vec<Value> = sequence_for(b.action)
+                .unwrap_or(&[])
+                .iter()
+                .map(|item| json!({ "key": item.key, "label": item.label }))
+                .collect();
             json!({
                 "action": b.action,
                 "group": b.group,
@@ -165,6 +195,7 @@ pub fn effective_json(overrides: &Map<String, Value>) -> Value {
                 "help": b.help,
                 "keys": effective_keys(overrides, b),
                 "default": b.keys,
+                "sequence": sequence,
             })
         })
         .collect();
@@ -216,5 +247,21 @@ mod tests {
             .unwrap();
         assert_eq!(half["keys"], json!(["u"]));
         assert_eq!(half["default"], json!(["e"]));
+    }
+
+    #[test]
+    fn the_yank_binding_carries_its_sequence_and_empty_for_others() {
+        let v = effective_json(&Map::new());
+        let bindings = v["bindings"].as_array().unwrap();
+        let yank = bindings.iter().find(|b| b["action"] == "yank").unwrap();
+        let keys: Vec<&str> = yank["sequence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["y", "t", "m"]);
+        let reload = bindings.iter().find(|b| b["action"] == "reload").unwrap();
+        assert_eq!(reload["sequence"], json!([]));
     }
 }
