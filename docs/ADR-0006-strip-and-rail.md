@@ -269,6 +269,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `x` / `c` | the same MRU walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
 | `z` | close this page, marking it read; on the console it does nothing; the visible tab lands on its tree neighbour (open sibling → open parent → parent's open sibling, else the old strip-order neighbour); the last tab of a window closes the window with it |
 | `Z` | close this page and mark it unread; the next tab follows the same tree landing rule, falling back to the index tab of the same window only when no page tab remains |
+| `X` | restore the most recently closed page; repeating walks backwards through the close history (bounded to the last 32) |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |
 | `j` / `k` | one line down / up |

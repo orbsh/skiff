@@ -210,6 +210,7 @@ fn y_starts_a_two_key_sequence() {
 fn z_closes_and_shift_z_closes_without_marking_read() {
     assert_eq!(shortcut(b'z', false), Some(Action::Close));
     assert_eq!(shortcut(b'Z', false), Some(Action::CloseUnread));
+    assert_eq!(shortcut(b'X', false), Some(Action::RestoreClosed));
     // Each of these named something skiff does not have, or has somewhere else. A key bound to nothing is
     // worse than a free one, so they are named here rather than forgotten:
     //   `P` switch page        — the strip is that list

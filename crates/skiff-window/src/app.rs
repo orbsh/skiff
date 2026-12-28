@@ -458,6 +458,10 @@ thread_local! {
     /// `set_active`; the console (page id 0) is never in it.
     static RECENT: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 
+    /// Pages closed by the reader, in close order (oldest first; `pop` restores in reverse).
+    /// `(page_id, url)`; keeps a bounded recent window for capital `X`.
+    static CLOSED: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+
     /// True only while an `x`/`c` step is showing the tab it picked. A step must not promote the
     /// page it lands on to the head of `RECENT`: with a stable order the next press walks on to the
     /// next older tab instead of bouncing between the last two.
@@ -1513,6 +1517,7 @@ wrap_keyboard_handler! {
                 Action::MoveTo(instance) => move_to(browser, instance),
                 Action::Close => close(browser),
                 Action::CloseUnread => close_without_reading(browser),
+                Action::RestoreClosed => restore_closed(browser),
                 Action::Scroll(mv) => scroll(browser, mv),
                 Action::History(by) => history(browser, by),
                 Action::Reload => reload(browser),
@@ -1543,6 +1548,8 @@ pub enum Action {
     Close,
     /// Capital `Z`: close the tab without marking the page read.
     CloseUnread,
+    /// Capital `X`: reopen the most recently closed page (oldest after repeating).
+    RestoreClosed,
     Scroll(Move),
     /// History, by `-1` (back) or `+1` (forward).
     History(i32),
@@ -1682,6 +1689,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         (b'y', false) => Action::Yank,
         (b'z', false) => Action::Close,
         (b'Z', false) => Action::CloseUnread,
+        (b'X', false) => Action::RestoreClosed,
         // `?` is Shift+/ on a US layout; `event.character` carries the shifted glyph already.
         (b'?', false) => Action::Help,
         // Reader operations (a no-op on pages without `__skiff_reader`).
@@ -1822,6 +1830,7 @@ pub fn action_for_name(name: &str) -> Option<Action> {
         "yank" => Action::Yank,
         "close" => Action::Close,
         "closeUnread" => Action::CloseUnread,
+        "restoreClosed" => Action::RestoreClosed,
         "readerToc" => Action::Reader("toc"),
         "readerNext" => Action::Reader("next"),
         "readerPrev" => Action::Reader("prev"),
@@ -3149,6 +3158,50 @@ fn close_without_reading(browser: Option<&mut Browser>) -> bool {
     close_browser(browser, false)
 }
 
+/// Keep a closed page's row id and address for capital `X`. Bounded: the recent close history is a
+/// convenience, not a second session store.
+fn remember_closed(page_id: u64, url: &str) {
+    if page_id == 0 || url.is_empty() {
+        return;
+    }
+    CLOSED.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        stack.push((page_id, url.to_string()));
+        let len = stack.len();
+        if len > 32 {
+            stack.drain(0..len - 32);
+        }
+    });
+}
+
+/// Pop the most recently closed page from the restore stack.
+fn take_closed() -> Option<(u64, String)> {
+    CLOSED.with(|stack| stack.borrow_mut().pop())
+}
+
+/// Capital `X`: reopen the most recently closed page in this window; pressing it again walks
+/// backwards through the close order. A page already live somewhere is focused instead.
+fn restore_closed(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    let Some(strip) = strip_of(browser) else {
+        return false;
+    };
+    let Some((page_id, url)) = take_closed() else {
+        flash_page(Some(browser), "no closed page to restore");
+        return false;
+    };
+    if focus_live_page(page_id) {
+        return true;
+    }
+    if strip.open_with_opener(&url, true, page_id, "").is_some() {
+        strip.publish();
+        return true;
+    }
+    remember_closed(page_id, &url);
+    flash_page(Some(browser), "could not restore closed page");
+    false
+}
+
 /// Close the page this browser shows — `z`/`:q` mark it read (`mark_read`), capital `Z` does not.
 fn close_browser(browser: &Browser, mark_read: bool) -> bool {
     let Some(strip) = strip_of(browser) else {
@@ -3772,6 +3825,14 @@ wrap_life_span_handler! {
                     {
                         window.remove_child_view(Some(&mut view));
                     }
+                    let closed_url = strip.tabs.borrow().iter().find(|tab| tab.pane.has(id)).map(|tab| {
+                        let last = tab.pane.last_url.borrow().clone();
+                        if last.is_empty() {
+                            tab.pane.url.clone()
+                        } else {
+                            last
+                        }
+                    });
                     let page_id = remove_tab(&strip, id).unwrap_or(0);
                     // A page being moved to another window instance is not a close: its row stays
                     // live and the session keeps it; the old browser is just being replaced and the
@@ -3793,6 +3854,11 @@ wrap_life_span_handler! {
                             post_delayed_task(ThreadId::UI, Some(&mut task), 0);
                         }
                     } else {
+                        if page_id != 0
+                            && let Some(url) = closed_url
+                        {
+                            remember_closed(page_id, &url);
+                        }
                         // A page the reader closed while the window stayed is a page the session no
                         // longer holds: `z` says "done with this one". The last tab takes the window
                         // with it — close it on the next UI turn, after CEF has finished this close
@@ -3807,7 +3873,7 @@ wrap_life_span_handler! {
                             if page_id != 0 {
                                 body.insert("page_id".into(), json!(page_id));
                                 // Lowercase z/:q and the index square mark read; capital Z marks
-                                // unread and returns to the index.
+                                // unread and falls back to the index only when no page tab remains.
                                 body.insert("mark_read".into(), json!(!unread));
                                 if unread {
                                     body.insert("mark_unread".into(), json!(true));
@@ -5564,6 +5630,34 @@ mod tests {
             "https://example.org/a",
             "https://example.org/a?page=2"
         ));
+    }
+
+    #[test]
+    fn closed_pages_restore_in_reverse_order_and_stay_bounded() {
+        CLOSED.with(|stack| stack.borrow_mut().clear());
+        remember_closed(0, "https://ignored.example/");
+        remember_closed(11, "");
+        assert_eq!(take_closed(), None);
+        remember_closed(11, "https://one.example/");
+        remember_closed(22, "https://two.example/");
+        remember_closed(33, "https://three.example/");
+        assert_eq!(take_closed(), Some((33, "https://three.example/".into())));
+        assert_eq!(take_closed(), Some((22, "https://two.example/".into())));
+        assert_eq!(take_closed(), Some((11, "https://one.example/".into())));
+        assert_eq!(take_closed(), None);
+        for id in 1..=40 {
+            remember_closed(id, "https://many.example/");
+        }
+        let mut count = 0;
+        let mut ids = Vec::new();
+        while let Some((id, _)) = take_closed() {
+            count += 1;
+            ids.push(id);
+        }
+        assert_eq!(count, 32);
+        assert_eq!(ids.first(), Some(&40));
+        assert_eq!(ids.last(), Some(&9));
+        CLOSED.with(|stack| stack.borrow_mut().clear());
     }
 
     #[test]

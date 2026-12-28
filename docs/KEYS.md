@@ -95,6 +95,7 @@ and URL) and opens the new address as a row of its own.
 | `y` `y` / `y` `t` / `y` `m` | `yank` | copy the page's url / title / captured markdown storage path to the clipboard (`yy` copies the original url even in a markdown view) |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the visible tab lands on its tree neighbour (an open sibling, else the open parent, else the parent's open sibling, with the open set picked by the next-then-previous strip rule); the last tab of a window closes the window with it |
 | `Z` | `closeUnread` | close this tab and mark the page unread; the next tab follows the same tree landing rule, falling back to the index tab of the same window only when no page tab remains |
+| `X` | `restoreClosed` | reopen the most recently closed page (in reverse close order; pressing again restores older ones, up to the last 32) |
 | `Ctrl+i` | — | open this tab's DevTools in element-inspect mode (picker on); if its DevTools window is already open, focus that window instead. CEF associates DevTools per browser, so each tab/window's window is raised independently; fixed browser shortcut, not remapped by `keys { }` |
 
 The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
@@ -153,9 +154,10 @@ path is only the fallback when no native backend answers.
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
 base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carries a binding's
 `sequence` items (the second keys after a sequence opener; `yank` has `yy`/`yt`/`ym`), so hovering the
-`y` key switches the keyboard area to its sub-layout showing `y` copy url, `t` copy title and `m`
-copy markdown path. Click the sub-layout to pin it (moving within the keyboard area keeps it);
-leaving the whole keyboard area cancels the pin and returns to the main layout. Below it is a borderless
+`y` key redraws the keyboard area itself with the sequence sub-layout (`y` copy url, `t` copy title,
+`m` copy markdown path); the normal keyboard returns when the pointer leaves that key. Click the
+sub-layout to pin it — then it stays while the pointer is anywhere in the keyboard area, and leaving
+the whole keyboard area switches back to the main layout. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
 hovering a zone lights the matching entry and shows the binding's tooltip. Each shortcut is a bordered

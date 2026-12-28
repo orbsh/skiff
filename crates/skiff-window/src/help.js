@@ -335,19 +335,13 @@
     style.textContent = `
       .kb-wrap{position:relative;width:100%;max-width:560px;margin:0 auto 4px;user-select:none}
       .kb-svg{display:block;width:100%;height:auto;user-select:none}
-      .kb-sub{position:absolute;inset:0;display:none;z-index:2;background:oklch(0.2 0 0 / 0.97);border-radius:6px}
-      .kb-sub.open{display:block}
-      .kb-sub-panel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,86%);box-sizing:border-box;padding:9px 11px;display:flex;flex-direction:column;gap:7px;border-radius:6px;background:oklch(0.235 0 0 / 0.98);border:1px solid rgba(255,255,255,.22);box-shadow:0 8px 24px rgba(0,0,0,.45);cursor:pointer}
-      .kb-sub-panel.pinned{border-color:#ffd479;box-shadow:0 0 0 1px rgba(255,212,121,.35),0 8px 24px rgba(0,0,0,.45)}
-      .kb-sub-head{display:flex;align-items:center;gap:6px;font-size:10px;line-height:1.2;letter-spacing:.05em;text-transform:uppercase;color:#9fb0c2}
-      .kb-sub-head b{color:#ffd479;font-weight:700;letter-spacing:.04em}
-      .kb-sub-pin{margin-left:auto;font-size:9.5px;letter-spacing:0;text-transform:none;color:#8fa0b3}
-      .kb-sub-panel.pinned .kb-sub-pin{color:#ffd479}
-      .kb-sub-list{display:flex;gap:7px;align-items:stretch}
-      .kb-sub-item{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 4px;border-radius:4px;background:rgba(255,255,255,.045)}
-      .kb-sub-key{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:24px;padding:0 6px;box-sizing:border-box;color:#ffd479;border:1px solid rgba(255,255,255,.26);border-radius:4px;background:rgba(255,255,255,.05);font:12px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
-      .kb-sub-label{font-size:10.5px;line-height:1.25;color:#e6eef7;text-align:center;overflow-wrap:break-word}
-      .kb-sub:not(.open){pointer-events:none}
+      .kb-svg.kb-hidden{display:none}
+      .kb-svg.kb-sub-svg{display:none;cursor:pointer}
+      .kb-svg.kb-sub-svg.open{display:block}
+      .kb-sub-card{fill-opacity:.92;stroke:#596170;stroke-width:1}
+      .kb-sub-svg.pinned .kb-sub-card{stroke:#ffd479;stroke-width:2}
+      .kb-sub-note{fill:#8fa0b3}
+      .kb-sub-svg.pinned .kb-sub-note{fill:#ffd479}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
       .help-box{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
@@ -448,95 +442,116 @@
       for (const node of box.querySelectorAll(`.kb-zone[data-action="${action}"]`)) node.classList.add('hot')
     }
 
-    // ---- sequence sub-layout: hover the opener key to preview, click to pin, leave the
-    // keyboard area to reset. State lives here (not on the table) so a re-render rebuilds it cleanly.
+    // ---- sequence sub-layout: hover the opener key to redraw the keyboard itself, click to pin,
+    // leave that key (or the whole keyboard when pinned) to switch back. State lives here (not on
+    // the table) so a re-render rebuilds it cleanly.
+    const UNIT = 48, KH = 38, GAP = 4, RGAP = 6, PAD = 12
+    const VB_W = PAD * 2 + 15 * UNIT
+    const VB_H = PAD * 2 + ROWS.length * (KH + RGAP) - RGAP
     const kbWrap = document.createElement('div')
     kbWrap.className = 'kb-wrap'
-    const subLayer = document.createElement('div')
-    subLayer.className = 'kb-sub'
-    const subPanel = document.createElement('div')
-    subPanel.className = 'kb-sub-panel'
-    subPanel.setAttribute('role', 'group')
-    subLayer.appendChild(subPanel)
+    const subSvg = svgEl('svg', {
+      class: 'kb-svg kb-sub-svg', viewBox: `0 0 ${VB_W} ${VB_H}`,
+      role: 'img', 'aria-label': 'sequence shortcuts',
+    })
     let subPinned = false
     let subOpenAction = ''
+    let openerRect = null
+    let subNote = null
     const closeSub = () => {
-      if (!subLayer.classList.contains('open')) return
+      if (!subOpenAction) return
       subPinned = false
       subOpenAction = ''
-      subLayer.classList.remove('open')
-      subPanel.classList.remove('pinned')
-      subPanel.replaceChildren()
+      openerRect = null
+      subNote = null
+      subSvg.classList.remove('open', 'pinned')
+      subSvg.replaceChildren()
+      svg.classList.remove('kb-hidden')
       clearHover()
     }
     const pinSub = () => {
       if (!subOpenAction || subPinned) return
       subPinned = true
-      subPanel.classList.add('pinned')
-      const pin = subPanel.querySelector('[data-role="pin"]')
-      if (pin) pin.textContent = 'pinned — leave the keyboard area to reset'
+      subSvg.classList.add('pinned')
+      if (subNote) subNote.textContent = 'pinned — leave the keyboard area to reset'
     }
-    const openSub = (entry) => {
+    const openSub = (entry, rect) => {
       const binding = sequenceByAction.get(entry.action)
       if (!binding) return false
       subPinned = false
       subOpenAction = entry.action || ''
-      subPanel.classList.remove('pinned')
-      subPanel.replaceChildren()
-      const head = document.createElement('div')
-      head.className = 'kb-sub-head'
-      const lead = document.createElement('span')
-      lead.append(document.createTextNode('after '))
-      const opener = document.createElement('b')
-      opener.textContent = entry.display || entry.spec || ''
-      lead.appendChild(opener)
-      const pin = document.createElement('span')
-      pin.className = 'kb-sub-pin'
-      pin.dataset.role = 'pin'
-      pin.textContent = 'click to pin'
-      head.append(lead, pin)
-      const list = document.createElement('div')
-      list.className = 'kb-sub-list'
-      for (const item of binding.sequence) {
-        const card = document.createElement('div')
-        card.className = 'kb-sub-item'
-        const key = document.createElement('span')
-        key.className = 'kb-sub-key'
+      openerRect = rect
+      subSvg.classList.remove('pinned')
+      subSvg.replaceChildren()
+      const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+      const group = entry.group || binding.group || 'Other'
+      const head = svgEl('text', {
+        x: PAD + 12, y: 26, fill: '#9fb0c2', 'font-size': 10, 'letter-spacing': '.06em',
+        'font-family': mono,
+      })
+      head.textContent = `AFTER ${String(entry.display || entry.spec || '').toUpperCase()}`
+      subSvg.appendChild(head)
+      subNote = svgEl('text', {
+        x: VB_W - PAD - 12, y: 26, 'text-anchor': 'end', class: 'kb-sub-note',
+        'font-size': 10, 'font-family': mono,
+      })
+      subNote.textContent = 'click to pin'
+      subSvg.appendChild(subNote)
+      const items = binding.sequence
+      const gap = 16
+      const maxW = VB_W - 2 * (PAD + 24)
+      const cardW = Math.max(120, Math.min(220, (maxW - gap * (items.length - 1)) / items.length))
+      const total = cardW * items.length + gap * (items.length - 1)
+      const startX = (VB_W - total) / 2
+      const cardY = 58
+      const cardH = 108
+      items.forEach((item, index) => {
+        const x = startX + index * (cardW + gap)
+        subSvg.appendChild(svgEl('rect', {
+          x, y: cardY, width: cardW, height: cardH, rx: 7,
+          class: 'kb-sub-card', fill: zoneFill(group, 'base'),
+          stroke: '#596170', 'stroke-width': 1,
+        }))
+        const key = svgEl('text', {
+          x: x + cardW / 2, y: cardY + 46, 'text-anchor': 'middle',
+          'font-size': 30, 'font-weight': '700', fill: '#ffffff', 'font-family': mono,
+        })
         key.textContent = String(item.key ?? '')
-        const label = document.createElement('span')
-        label.className = 'kb-sub-label'
+        subSvg.appendChild(key)
+        const label = svgEl('text', {
+          x: x + cardW / 2, y: cardY + 78, 'text-anchor': 'middle',
+          'font-size': 11.5, fill: '#ffffff', 'font-family': mono,
+        })
         label.textContent = String(item.label ?? '')
-        card.append(key, label)
-        list.appendChild(card)
-      }
-      subPanel.append(head, list)
-      subPanel.setAttribute('aria-label', `after ${entry.display || entry.spec}: ${binding.sequence.map((item) => `${item.key} ${item.label}`).join(', ')}`)
-      subLayer.classList.add('open')
+        subSvg.appendChild(label)
+      })
+      subSvg.setAttribute('aria-label', `after ${entry.display || entry.spec}: ${items.map((item) => `${item.key} ${item.label}`).join(', ')}`)
+      svg.classList.add('kb-hidden')
+      subSvg.classList.add('open')
       return true
     }
-    subPanel.addEventListener('click', (event) => {
+    kbWrap.addEventListener('click', (event) => {
+      if (!subOpenAction) return
       event.stopPropagation()
       pinSub()
     })
-    subLayer.addEventListener('pointerleave', closeSub)
     kbWrap.addEventListener('pointerleave', closeSub)
     kbWrap.addEventListener('pointermove', (event) => {
-      if (!subOpenAction || subPinned) return
-      // Hit-test by coordinates: when the layer appears under a stationary pointer the browser can
-      // still deliver the next move to the old SVG shape, so `event.target` is not the panel yet.
-      const rect = subPanel.getBoundingClientRect()
+      if (!subOpenAction || subPinned || !openerRect) return
+      // Hit-test the opener key by coordinates: after the keyboard is redrawn under a stationary
+      // pointer, the browser still delivers the next move to the old SVG shape, so do not use
+      // `event.target` to decide whether the pointer left the opener.
       const inside =
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom
+        event.clientX >= openerRect.left &&
+        event.clientX <= openerRect.right &&
+        event.clientY >= openerRect.top &&
+        event.clientY <= openerRect.bottom
       if (!inside) closeSub()
     })
 
     // ---- keyboard SVG -----------------------------------------------------
-    const UNIT = 48, KH = 38, GAP = 4, RGAP = 6, PAD = 12
     const svg = svgEl('svg', {
-      class: 'kb-svg', viewBox: `0 0 ${PAD * 2 + 15 * UNIT} ${PAD * 2 + ROWS.length * (KH + RGAP) - RGAP}`,
+      class: 'kb-svg', viewBox: `0 0 ${VB_W} ${VB_H}`,
       role: 'img', 'aria-label': 'keyboard shortcut map',
     })
     const addZone = (keyGroup, shape, entry) => {
@@ -546,7 +561,7 @@
       })
       g.appendChild(shape)
       g.addEventListener('pointerenter', (event) => {
-        if (openSub(entry)) {
+        if (openSub(entry, g.getBoundingClientRect())) {
           clearHover()
           hoverZones(entry.action)
           return
@@ -625,7 +640,7 @@
         svg.appendChild(keyGroup)
       }
     })
-    kbWrap.append(svg, subLayer)
+    kbWrap.append(svg, subSvg)
     box.appendChild(kbWrap)
 
     // ---- borderless function -> keys table, two entries per line -----------
@@ -645,7 +660,7 @@
       Page: [
         ['historyBack', 'historyForward'], ['reload', 'find'],
         ['exportMd', 'yank'], ['toggleMd', 'openSource'],
-        ['close', 'closeUnread'], ['fillPassword'],
+        ['close', 'closeUnread'], ['fillPassword', 'restoreClosed'],
       ],
       Reader: [['readerPrev', 'readerNext'], ['readerZoomIn', 'readerZoomOut'], ['readerToc', 'readerZoomReset']],
       Windows: [['hintPrefix', 'moveTo']],

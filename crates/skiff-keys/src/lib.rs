@@ -79,6 +79,7 @@ pub const DEFAULTS: &[Binding] = &[
     Binding { action: "yank", group: "Page", label: "copy url / title / md path", help: "yy copies the page url (the original url in a markdown view), yt the title, ym the captured markdown storage path", keys: &["y"] },
     Binding { action: "close", group: "Page", label: "close page", help: "close the current tab (marks read)", keys: &["z"] },
     Binding { action: "closeUnread", group: "Page", label: "close page, mark unread, back to index", help: "close the current tab, mark it unread, and return to the index", keys: &["Z"] },
+    Binding { action: "restoreClosed", group: "Page", label: "restore closed page", help: "reopen the most recently closed page; press again for older closed pages", keys: &["X"] },
     Binding { action: "readerToc", group: "Reader", label: "contents", help: "open the table of contents as an omnibar command", keys: &["t"] },
     Binding { action: "readerNext", group: "Reader", label: "next chapter", help: "jump to the next chapter (next page for a document without chapters)", keys: &["]"] },
     Binding { action: "readerPrev", group: "Reader", label: "previous chapter", help: "jump to the previous chapter (previous page without chapters)", keys: &["["] },
@@ -263,5 +264,15 @@ mod tests {
         assert_eq!(keys, ["y", "t", "m"]);
         let reload = bindings.iter().find(|b| b["action"] == "reload").unwrap();
         assert_eq!(reload["sequence"], json!([]));
+    }
+
+    #[test]
+    fn x_is_the_default_restore_closed_key() {
+        let binding = DEFAULTS
+            .iter()
+            .find(|b| b.action == "restoreClosed")
+            .expect("restoreClosed default");
+        assert_eq!(binding.keys, ["X"]);
+        assert_eq!(parse_key("X"), Some((b'X', false)));
     }
 }
