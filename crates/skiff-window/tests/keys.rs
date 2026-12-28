@@ -14,8 +14,8 @@
 )]
 
 use skiff_window::app::{
-    Action, Move, Yank, action_for_name, closable, closes_window, next_tab_index, session,
-    shortcut, take, yank,
+    Action, CloseFamily, Move, Yank, action_for_name, close_target_index, closable, closes_window,
+    next_tab_index, session, shortcut, take, yank,
 };
 
 #[test]
@@ -234,6 +234,24 @@ fn closing_the_active_tab_lands_on_the_next_tab_not_the_index() {
     assert_eq!(next_tab_index(3, 1, 4), 2);
     // Closing a tab right of the active one leaves it where it was.
     assert_eq!(next_tab_index(1, 3, 3), 1);
+}
+
+#[test]
+fn closing_the_active_tab_follows_the_page_tree() {
+    let family = |parent_id: u64, siblings: &[u64], parent_siblings: &[u64]| CloseFamily {
+        parent_id,
+        siblings: siblings.to_vec(),
+        parent_siblings: parent_siblings.to_vec(),
+    };
+    // Siblings win, picked with the old next-then-previous strip rule.
+    assert_eq!(close_target_index(2, &[0, 21, 22, 23], &family(9, &[21, 23], &[40])), 3);
+    assert_eq!(close_target_index(2, &[0, 21, 22, 23], &family(9, &[21], &[40])), 1);
+    // No sibling open, parent open: jump to the parent.
+    assert_eq!(close_target_index(1, &[0, 5, 22, 40], &family(5, &[], &[40])), 1);
+    // No sibling, parent closed: jump to the parent's sibling.
+    assert_eq!(close_target_index(1, &[0, 30, 40], &family(5, &[], &[30, 40])), 1);
+    // No tree candidate open at all: keep the old strip-order rule (closing the last tab goes back).
+    assert_eq!(close_target_index(3, &[0, 30, 40], &CloseFamily::default()), 2);
 }
 
 #[test]

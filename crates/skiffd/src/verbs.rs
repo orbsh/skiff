@@ -346,6 +346,7 @@ impl Verbs {
             "/bookmark" => self.bookmark(req),
             "/page_get" => self.page_get(req),
             "/page_for_url" => self.page_for_url(req),
+            "/page_close_family" => self.page_close_family(req),
             "/dedupe_urls" => self.dedupe_urls(req),
             "/mark_done" => self.mark_done(req),
             "/brief_done" => self.brief_done(req),
@@ -1870,6 +1871,76 @@ impl Verbs {
             None => false,
         };
         Ok(json!({ "ok": true, "page_id": row.map(|k| k.id), "live": live }))
+    }
+
+    /// Page-tree relations needed when a tab closes and the tree picks the next page: the closed
+    /// page's parent, plus its open siblings and its parent's open siblings, each in the order the
+    /// caller's `open` list gave (strip order). `open` is the remaining strip's page ids; ids that
+    /// are not store rows or are deleted are ignored. Read-only and limited to those ids, so the
+    /// browser can ask on `z`/`Z` without scanning the tree.
+    fn page_close_family(&self, req: &Value) -> Result<Value, String> {
+        let page_id = req.get("page_id").and_then(Value::as_u64).unwrap_or(0);
+        let open: Vec<u64> = req
+            .get("open")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_u64)
+                    .filter(|id| *id != 0 && *id != page_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if page_id == 0 {
+            return Ok(json!({
+                "ok": true, "parent_id": 0, "siblings": [], "parent_siblings": [],
+            }));
+        }
+        let Some(row) = self
+            .store
+            .pages
+            .get_row(&PageKey { id: page_id })
+            .map_err(err)?
+        else {
+            return Ok(json!({
+                "ok": true, "parent_id": 0, "siblings": [], "parent_siblings": [],
+            }));
+        };
+        let parent_id = row.parent_id;
+        let parent_parent = if parent_id != 0 {
+            self.store
+                .pages
+                .get_row(&PageKey { id: parent_id })
+                .map_err(err)?
+                .map(|p| p.parent_id)
+        } else {
+            None
+        };
+        let mut siblings = Vec::new();
+        let mut parent_siblings = Vec::new();
+        for id in open {
+            let Some(p) = self.store.pages.get_row(&PageKey { id }).map_err(err)? else {
+                continue;
+            };
+            if p.deleted_at != 0 {
+                continue;
+            }
+            if p.parent_id == parent_id {
+                siblings.push(id);
+            }
+            if parent_id != 0
+                && let Some(grandparent) = parent_parent
+                && id != parent_id
+                && p.parent_id == grandparent
+            {
+                parent_siblings.push(id);
+            }
+        }
+        Ok(json!({
+            "ok": true,
+            "parent_id": parent_id,
+            "siblings": siblings,
+            "parent_siblings": parent_siblings,
+        }))
     }
 
     /// Fold duplicate URL rows in each context into their identity row (`dedupe_urls` in the store).

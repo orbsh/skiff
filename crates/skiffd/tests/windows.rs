@@ -1145,3 +1145,43 @@ fn capture_completion_lands_in_the_event_log() {
     assert_eq!(snap["background"], json!("#ffffff"), "{thumb}");
     assert_eq!(snap["colors"], json!(["#000000"]), "{thumb}");
 }
+
+#[test]
+fn page_close_family_answers_open_siblings_parent_and_parents_siblings() {
+    let daemon = Daemon::start();
+    let parent = daemon.call(json!({
+        "verb": "/page_open", "target_id": "w1", "url": "https://tree.example/parent",
+    }));
+    let parent_id = parent["page_id"].as_u64().expect("parent page id");
+    let child_a = daemon.call(json!({
+        "verb": "/page_open", "target_id": "w2", "url": "https://tree.example/a",
+        "opener_id": "w1",
+    }));
+    let child_a_id = child_a["page_id"].as_u64().expect("child a page id");
+    let child_b = daemon.call(json!({
+        "verb": "/page_open", "target_id": "w3", "url": "https://tree.example/b",
+        "opener_id": "w1",
+    }));
+    let child_b_id = child_b["page_id"].as_u64().expect("child b page id");
+    let uncle = daemon.call(json!({
+        "verb": "/page_open", "target_id": "w4", "url": "https://tree.example/uncle",
+    }));
+    let uncle_id = uncle["page_id"].as_u64().expect("uncle page id");
+
+    let got = daemon.call(json!({
+        "verb": "/page_close_family", "page_id": child_a_id,
+        "open": [child_b_id, parent_id, uncle_id, 0],
+    }));
+    assert_eq!(got["ok"], json!(true), "{got}");
+    assert_eq!(got["parent_id"], json!(parent_id), "{got}");
+    assert_eq!(got["siblings"], json!([child_b_id]), "{got}");
+    assert_eq!(got["parent_siblings"], json!([uncle_id]), "{got}");
+
+    // Parent and sibling closed/not open: only the parent's open sibling remains.
+    let got = daemon.call(json!({
+        "verb": "/page_close_family", "page_id": child_a_id, "open": [uncle_id],
+    }));
+    assert_eq!(got["parent_id"], json!(parent_id), "{got}");
+    assert_eq!(got["siblings"], json!([]), "{got}");
+    assert_eq!(got["parent_siblings"], json!([uncle_id]), "{got}");
+}

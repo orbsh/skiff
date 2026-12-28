@@ -3498,6 +3498,88 @@ pub fn next_tab_index(active: usize, removed: usize, remaining: usize) -> usize 
     next.min(remaining - 1)
 }
 
+/// The tree relationship of a closing page to the open tabs around it, answered by the daemon's
+/// `/page_close_family`. The lists hold open page ids in the caller's strip order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloseFamily {
+    pub parent_id: u64,
+    pub siblings: Vec<u64>,
+    pub parent_siblings: Vec<u64>,
+}
+
+fn page_close_family(gone: u64, open: &[u64]) -> CloseFamily {
+    if gone == 0 {
+        return CloseFamily::default();
+    }
+    let answer = crate::ipc::daemon(
+        &json!({ "verb": "/page_close_family", "page_id": gone, "open": open }).to_string(),
+    );
+    let Ok(value) = serde_json::from_str::<Value>(&answer) else {
+        return CloseFamily::default();
+    };
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return CloseFamily::default();
+    }
+    let ids = |key: &str| -> Vec<u64> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default()
+    };
+    CloseFamily {
+        parent_id: value.get("parent_id").and_then(Value::as_u64).unwrap_or(0),
+        siblings: ids("siblings"),
+        parent_siblings: ids("parent_siblings"),
+    }
+}
+
+/// Among the remaining tabs (`open`, in strip order, `0` for a console/non-row tab), find the tab
+/// that the current next-tab rule would pick from `wanted`: the first wanted tab at or after the
+/// removed tab's index, or the nearest one before it when none follows.
+fn pick_tree_index(removed: usize, open: &[u64], wanted: &[u64]) -> Option<usize> {
+    if wanted.is_empty() {
+        return None;
+    }
+    open.iter()
+        .enumerate()
+        .skip(removed)
+        .find(|&(_, id)| wanted.contains(id))
+        .map(|(index, _)| index)
+        .or_else(|| {
+            open.iter()
+                .enumerate()
+                .take(removed.min(open.len()))
+                .rev()
+                .find(|&(_, id)| wanted.contains(id))
+                .map(|(index, _)| index)
+        })
+}
+
+/// Which tab index becomes visible after the active tab at `removed` closes.
+///
+/// `open` is the strip left behind, in strip order. Tree rule: prefer an open sibling of the closed
+/// page (picked with the same next-then-previous rule as [`next_tab_index`]); with no open sibling,
+/// jump to the parent when it is open, otherwise to an open sibling of the parent; with no tree
+/// candidate, fall back to the old strip-order rule. `family` is the daemon's answer for the page.
+pub fn close_target_index(removed: usize, open: &[u64], family: &CloseFamily) -> usize {
+    if open.is_empty() {
+        return 0;
+    }
+    if let Some(index) = pick_tree_index(removed, open, &family.siblings) {
+        return index;
+    }
+    if family.parent_id != 0 {
+        if let Some(index) = open.iter().position(|id| *id == family.parent_id) {
+            return index;
+        }
+        if let Some(index) = pick_tree_index(removed, open, &family.parent_siblings) {
+            return index;
+        }
+    }
+    next_tab_index(removed, removed, open.len())
+}
+
 /// Remove a browser's tab from its strip and show the neighbour.
 ///
 /// Split out of `on_before_close` because a tab close is initiated by `do_close` (return 1, detach the
@@ -3506,12 +3588,23 @@ fn remove_tab(strip: &Rc<Strip>, id: i32) -> Option<u64> {
     let mut tabs = strip.tabs.borrow_mut();
     let index = tabs.iter().position(|tab| tab.holds(id))?;
     let gone = tabs[index].pane.page_id.get();
+    let active = strip.active.get();
     let removed = tabs.remove(index);
-    let next = next_tab_index(strip.active.get(), index, tabs.len());
     let remaining = tabs.len();
+    let fallback = next_tab_index(active, index, remaining);
     let window = strip.window.borrow().is_some();
-    strip.active.set(next);
+    let open: Vec<u64> = tabs.iter().map(|tab| tab.pane.page_id.get()).collect();
     drop(tabs);
+    // Closing the visible tab lands on its tree neighbour (sibling, parent, parent's sibling) when
+    // one is open; a close of a background tab leaves the active tab where it was.
+    let next = if active == index && remaining > 0 && gone != 0 {
+        let ids: Vec<u64> = open.iter().copied().filter(|id| *id != 0).collect();
+        let family = page_close_family(gone, &ids);
+        close_target_index(index, &open, &family)
+    } else {
+        fallback
+    };
+    strip.active.set(next);
     // Dropping the Tab drops its BrowserView; CEF may call back into the strip synchronously, so
     // the RefCell borrow must be gone first.
     drop(removed);
@@ -3721,9 +3814,9 @@ wrap_life_span_handler! {
                                 }
                             }
                         });
-                        if unread {
-                            // Capital Z is "close this page and go back to the index": show this
-                            // window's console tab, opening one when it has none.
+                        if unread && !strip.tabs.borrow().iter().any(|tab| closable(tab.url())) {
+                            // Capital Z closes a page and marks it unread. With no page tab left to
+                            // land on, show this window's console/index tab (opening one when absent).
                             show_console_tab(&strip);
                         }
                     }

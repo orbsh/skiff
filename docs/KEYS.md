@@ -93,8 +93,8 @@ and URL) and opens the new address as a row of its own.
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
 | `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position. On the index (`skiff://panel/`) `/` opens the index title filter instead: typing asks the daemon (`/ctx_pages { q }`, debounced) and the tree shows only pages whose title contains every query token (the address is not searched); query tokens are highlighted in the title. Tab or ↓ leaves the field for the results walk: `search.next` / `search.prev` (default `n`/`p`, configured in `search { }`) move the selected hit, Enter opens or focuses it in this window like `s` on an index row via `/open_in { url, page_id }` (instance omitted = this window; a live row is raised to its page, a closed row is opened and focused), and `/` or Esc returns to the field; Esc from typing clears and closes. While the field is edited, `n`/`p` are ordinary characters. Not in-page text find |
 | `y` `y` / `y` `t` / `y` `m` | `yank` | copy the page's url / title / captured markdown storage path to the clipboard (`yy` copies the original url even in a markdown view) |
-| `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
-| `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |
+| `z` | `close` | close this tab and mark the page read; no-op on the console; the visible tab lands on its tree neighbour (an open sibling, else the open parent, else the parent's open sibling, with the open set picked by the next-then-previous strip rule); the last tab of a window closes the window with it |
+| `Z` | `closeUnread` | close this tab and mark the page unread; the next tab follows the same tree landing rule, falling back to the index tab of the same window only when no page tab remains |
 | `Ctrl+i` | — | open this tab's DevTools in element-inspect mode (picker on); if its DevTools window is already open, focus that window instead. CEF associates DevTools per browser, so each tab/window's window is raised independently; fixed browser shortcut, not remapped by `keys { }` |
 
 The plain key is the move a reader repeats; its shift form is the one taken when skipping ahead
@@ -107,6 +107,13 @@ new content; full for 0.7s then fades over 0.42s).
 `x`/`c` (and `Alt+j`/`Alt+k`) walk this window's tabs in **MRU order** — most recently viewed first,
 unseen tabs in strip order, the console last; the walk does not promote the landing tab. `p` lists the
 same order across windows.
+
+Closing the visible tab (`z` or `Z`) consults the page tree (`/page_close_family` gives its parent
+and its open siblings / the parent's open siblings): it prefers an open sibling, then the parent if
+open, then an open sibling of the parent; candidates inside each set are chosen with the old
+next-then-previous strip rule, and when no tree candidate is open the old tab-neighbour rule is the
+fallback (the console/index is never a tree candidate). Closing a background tab leaves the active
+tab unchanged.
 
 ## The omnibar
 

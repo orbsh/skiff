@@ -267,8 +267,8 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 | `Alt+a` | the console's own surfaces in the omnibar prefilled `console `, in fixed order: arrows/`Tab` move, `Enter` picks, `Alt+1..9`/`Alt+0` take the first ten rows directly (`Alt+1..7` still pick a surface directly on the console) |
 | `Alt+j` / `Alt+k` | next / previous tab, walking the window's tabs in MRU order (most recently viewed first), wrapping (`j` down/older, `k` up/newer) |
 | `x` / `c` | the same MRU walk under mudra's names: previous / next page/tab (the left-hand pair; mudra's `w`/`r` are history back/forward) |
-| `z` | close this page, marking it read; on the console it does nothing; the last tab of a window closes the window with it |
-| `Z` | close this page, mark it unread, and return to the index tab of the same window (opening one there when the window has none) |
+| `z` | close this page, marking it read; on the console it does nothing; the visible tab lands on its tree neighbour (open sibling → open parent → parent's open sibling, else the old strip-order neighbour); the last tab of a window closes the window with it |
+| `Z` | close this page and mark it unread; the next tab follows the same tree landing rule, falling back to the index tab of the same window only when no page tab remains |
 | `e` / `E` | half a page up / a page up |
 | `d` / `D` / `SPC` | half a page down / a page down |
 | `j` / `k` | one line down / up |
