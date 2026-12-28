@@ -522,7 +522,15 @@
     kbWrap.addEventListener('pointerleave', closeSub)
     kbWrap.addEventListener('pointermove', (event) => {
       if (!subOpenAction || subPinned) return
-      if (!subPanel.contains(event.target)) closeSub()
+      // Hit-test by coordinates: when the layer appears under a stationary pointer the browser can
+      // still deliver the next move to the old SVG shape, so `event.target` is not the panel yet.
+      const rect = subPanel.getBoundingClientRect()
+      const inside =
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      if (!inside) closeSub()
     })
 
     // ---- keyboard SVG -----------------------------------------------------
