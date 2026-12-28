@@ -46,7 +46,7 @@ A hint's destination defaults to **the window it was started in**, not to main:
 | `s` | hint into this page (target = the current window instance) |
 | `<digit>s` / `<digit>s` prefix | hint into window instance `0` (main) or `1..9` (sidecar N) |
 | `S` | hint into a new tab of this window |
-| `Alt+Shift+s` | hint into a background tab of this window |
+| `Alt+s` | hint into a background tab of this window |
 | `o` / `O` / `Alt+o` | omnibar here / new tab here / new sidecar window |
 
 When a digit names an instance, the status bar shows the typed digit to the left of the page
@@ -54,11 +54,9 @@ progress (background from `hintPrefixBg`) until the prefix is consumed or cancel
 `hintPrefixTimeout` milliseconds (default 3500, configurable 500–10000). The destination is
 **explicit**:
 
-A hint's label also carries its destination by case: typing the label in lowercase follows the
-session's destination (here, tab, background tab, or the named instance); typing the same label as
-an uppercase letter (`Shift`) opens the target in a **new sidecar window** through `/window_open`.
-Index rows keep their `page_id` on that path; a text field or a plain button still does its normal
-action. Label glyphs stay as configured (`hint { textUpper }` only changes drawing).
+The destination also decides the label case: `s` and `<digit>s` draw lowercase labels; `S` and
+`Alt+s` draw uppercase labels because both open a new tab. The key pool stays lowercase and either
+typed case selects a code. `hint { textUpper }` forces capitals for every hint.
 
 
 - target = current window → the hint behaves as in-place (`here`), as if no digit were typed;

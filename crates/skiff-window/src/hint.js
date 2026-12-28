@@ -4,8 +4,9 @@
 // label's glass are config reads, and a script that only exists for the length of one press has
 // nowhere to keep the answer. `__skiff_hint("instance", N, explicit)` is the entry point for `s`
 // and its digit prefix: N is the target window instance (0 = main, 1..9 = sidecar N), and
-// `explicit` says whether a digit named it. `__skiff_hint("tab" | "tab-bg")` are `S` and
-// `Alt+Shift+s`. The browser process is the only thing that can make a tab or a window (ADR-0006).
+// `explicit` says whether a digit named it. `__skiff_hint("tab" | "tab-bg")` are `S` and `Alt+s`
+// and draw their labels uppercase, since their destination is a new tab (foreground or background).
+// The browser process is the only thing that can make a tab or a window (ADR-0006).
 //
 // The behaviour is mudra's, key for key. Codes are laid out one character wide until the pool runs out
 // and only then two, so no code is the prefix of another and a typed character either narrows the set
@@ -281,7 +282,7 @@
 
   /** The glass every label wears, in one string: tint at `opacity`, frost at `blur`, a ring for the
    * edge. Without the ring a translucent label on a similarly lit page has no edge to read. */
-  function labelCss() {
+  function labelCss(upper) {
     return (
       'position:fixed;transform:translate(-50%,-50%);' +
       `font:${skin.size}px/1.1 ui-monospace,SFMono-Regular,monospace;` +
@@ -290,7 +291,7 @@
         ? `-webkit-backdrop-filter:blur(${skin.blur}px);backdrop-filter:blur(${skin.blur}px);`
         : '') +
       (skin.ringWidth > 0 ? `box-shadow:0 0 0 ${skin.ringWidth}px ${skin.ring};` : '') +
-      (skin.upper ? 'text-transform:uppercase;' : '') +
+      (upper ? 'text-transform:uppercase;' : '') +
       'padding:0 2px;border-radius:3px;white-space:pre'
     )
   }
@@ -344,13 +345,9 @@
   }
 
   /** Where a hint can send what it found: this page, this window's new tab (foreground or
-   *  background), a chosen window instance (`0` = main, `N` = sidecar N; `explicit` = the reader
-   *  typed the digit, so a live row is moved there rather than only raised), or a new window when
-   *  the label was typed with an uppercase (Shifted) letter. */
+   *  background), or a chosen window instance (`0` = main, `N` = sidecar N; `explicit` = the reader
+   *  typed the digit, so a live row is moved there rather than only raised). */
   function follow(url, dest) {
-    if (dest.kind === 'window') {
-      return tell('/window_open', { url })
-    }
     if (dest.kind === 'tab' || dest.kind === 'tab-bg') {
       const body = { url }
       if (dest.kind === 'tab-bg') body.background = true
@@ -410,9 +407,7 @@
     if (rowId) {
       done()
       ring(el, frames)
-      if (dest.kind === 'window') {
-        tell('/window_open', { url: href || '', page_id: rowId })
-      } else if (dest.kind === 'tab-bg') {
+      if (dest.kind === 'tab-bg') {
         tell('/tab_open', { url: href || '', page_id: rowId, background: true })
       } else if (dest.kind === 'tab') {
         tell('/tab_open', { url: href || '', page_id: rowId })
@@ -467,7 +462,10 @@
     const root = document.createElement('div')
     root.id = '__skiff_hints'
     root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646'
-    const css = labelCss()
+    // `S` and `Alt+s` target a new tab, so their labels are drawn uppercase; `s`, `<digit>s` and
+    // the default in-place hint stay lowercase. `hint { textUpper }` forces capitals everywhere.
+    const upper = dest.kind === 'tab' || dest.kind === 'tab-bg' || skin.upper
+    const css = labelCss(upper)
     const nodes = entries.map(({ el, frames }, i) => {
       const label = document.createElement('span')
       label.setAttribute(HINT_ATTR, list[i])
@@ -488,17 +486,13 @@
 
     const docs = []
     collectDocs(document, [], docs)
-    session = { root, nodes, typed: '', cases: [], dest, pool, onKey, onClick, docs: docs.map((d) => d.doc) }
-
-    // Uppercase letters are the new-window destination: lowercase follows the session's own
-    // destination, while any uppercase letter in the typed code sends the target to a new window.
-    const typedDest = () => (session.cases.some(Boolean) ? { kind: 'window' } : session.dest)
+    session = { root, nodes, typed: '', dest, pool, onKey, onClick, docs: docs.map((d) => d.doc) }
 
     function paint() {
       const typed = session.typed
       const hits = session.nodes.filter((n) => n.code.startsWith(typed))
       // The code that is the whole of what was typed is the answer: no longer code has it as a prefix.
-      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, typedDest(), hits[0].frames)
+      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.dest, hits[0].frames)
       // Nothing matches: the session ends rather than sitting there swallowing keys that cannot land.
       if (!hits.length) return done()
       repaint()
@@ -512,19 +506,16 @@
       if (event.key === 'Escape') return done()
       if (event.key === 'Backspace') {
         session.typed = session.typed.slice(0, -1)
-        session.cases.pop()
         return repaint()
       }
-      // Lowercase picks the session's destination; the same label typed as an uppercase letter
-      // opens it in a new window. Canonical codes stay lowercase; the pool is the lookup.
+      // Codes stay lowercase; accept the typed key in either case so an uppercase label drawn for
+      // a new-tab hint can be typed without lowering Shift.
       if (event.key.length !== 1) return
       const raw = event.key
       const lower = raw.toLowerCase()
-      const upper = raw !== lower
       const ch = session.pool.includes(lower) ? lower : session.pool.includes(raw) ? raw : null
       if (!ch) return
       session.typed += ch
-      session.cases.push(upper && ch === lower)
       paint()
     }
 

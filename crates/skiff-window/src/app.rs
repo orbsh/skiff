@@ -1587,9 +1587,10 @@ impl Move {
 /// no window.
 ///
 /// Two families, three destinations. `s` follows a link you can see, `o` opens one you can name. Shift
-/// puts it in a new tab of this window, Alt in a window of its own — which is what makes swarm mode a
-/// modifier rather than a mode switch. `a` is one toggle: from a page to the index, from the index back
-/// to the page that was showing (ADR-0006) — and `Alt+a` lists the surfaces of the index.
+/// puts it in a new tab of this window, `Alt+s` is that tab in the background, `Alt+o` aims the
+/// omnibar at a sidecar — a modifier rather than a mode switch. `a` is one toggle: from a page to
+/// the index, from the index back to the page that was showing (ADR-0006) — and `Alt+a` lists the
+/// surfaces of the index.
 ///
 /// The rest is mudra's table, ported rather than paraphrased (docs/ADR-0006 carries the two side by
 /// side):
@@ -1625,7 +1626,7 @@ pub fn shortcut(key: u8, alt: bool) -> Option<Action> {
         // Two families, three destinations.
         (b's', false) => Action::Session(session::HINT),
         (b'S', false) => Action::Session(session::HINT_TAB),
-        (b'S', true) => Action::Session(session::HINT_TAB_BG),
+        (b's', true) => Action::Session(session::HINT_TAB_BG),
         (b'o', false) => Action::Session(session::OMNIBAR),
         (b'o', true) => Action::Session(session::OMNIBAR_WINDOW),
         (b'q', false) => Action::Session(session::OMNIBAR),

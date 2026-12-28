@@ -27,10 +27,10 @@ separate instances, arranged by the window manager.
 A followed link's destination defaults to the window it was started in; a digit prefix names another
 instance, and `Alt+o` opens a new sidecar:
 
-    s           follow a link here (this window)
+    s           follow a link here (this window), lowercase labels
     1s ... 9s   follow it into sidecar N (0s into main); sidecar N is created if absent
-    S           ... in a new tab of this window
-    Alt+Shift+s ... in a background tab of this window
+    S           ... in a new tab of this window, uppercase labels
+    Alt+s       ... in a background tab of this window, uppercase labels
     Alt+digit   move the current page to that window instance
 
 `t` is unbound: a sidecar reached by hint is always named by its digit, never spawned blindly.

@@ -72,9 +72,11 @@ fn s_and_o_pick_a_destination_by_modifier() {
         Some(Action::Session(session::HINT_TAB))
     );
     assert_eq!(
-        shortcut(b'S', true),
+        shortcut(b's', true),
         Some(Action::Session(session::HINT_TAB_BG))
     );
+    // `Alt+Shift+s` (the old background chord) is retired; `Alt+s` is the background tab now.
+    assert_eq!(shortcut(b'S', true), None);
     // `t` is the reader's table of contents now (the sidecar entry is `<digit>s`).
     assert_eq!(shortcut(b't', false), Some(Action::Reader("toc")));
     assert_eq!(shortcut(b't', true), None);
@@ -84,8 +86,7 @@ fn s_and_o_pick_a_destination_by_modifier() {
     assert_eq!(shortcut(b'=', false), Some(Action::Reader("zoomin")));
     assert_eq!(shortcut(b'-', false), Some(Action::Reader("zoomout")));
     assert_eq!(shortcut(b'_', false), Some(Action::Reader("zoomreset")));
-    // Alt+s / Alt+Shift+o / Alt+Shift+w were the swarm destinations; swarm is gone, so they are free.
-    assert_eq!(shortcut(b's', true), None);
+    // Alt+Shift+o / Alt+Shift+w were the swarm destinations; swarm is gone, so they are free.
     assert_eq!(shortcut(b'O', true), None);
     assert_eq!(shortcut(b'W', true), None);
     assert_eq!(

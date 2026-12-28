@@ -258,7 +258,7 @@ The table is mudra's whole set, not a subset of it: a reader who came from mudra
 
 | key | meaning |
 | --- | --- |
-| `s` / `<digit>s` / `S` / `Alt+Shift+s` | hints: this window's page, an instance chosen by number, a new tab here, a background tab here (ADR-0011); `t` is unbound |
+| `s` / `<digit>s` / `S` / `Alt+s` | hints: this window's page, an instance chosen by number, a new tab here, a background tab here (ADR-0011); `s`/`<digit>s` draw lowercase labels, `S`/`Alt+s` uppercase labels because they open a new tab; `t` is unbound |
 | `o` / `O` / `Alt+o` | the omnibar prefilled `open ` (here) / `new ` (new tab) / `new ` (new sidecar), the same three (`q`/`Q` are `o`/`O`'s second names) |
 | `Alt+digit` | move the current page to window instance `0` (main) or `N` (sidecar N) |
 | `p` | the open pages across all windows in the omnibar prefilled `pages `, most recently viewed first (MRU); the row marker is a square for main and four corners with the number for sidecar N |
@@ -289,7 +289,7 @@ prefix names a window instance (`0` = main, `N` = sidecar N; no digit = the curr
 
 | | this page / this window | new tab, this window | another window instance |
 | --- | --- | --- | --- |
-| hint | `s` | `S` (background: `Alt+Shift+s`) | `<digit>s` (`0` = main, `1..9` = sidecar N) |
+| hint | `s` | `S` (background: `Alt+s`) | `<digit>s` (`0` = main, `1..9` = sidecar N) |
 | omnibar | `o` | `O` | `Alt+o` (new sidecar) |
 
 A hint with a digit prefix targets that window instance: the same instance as the current window

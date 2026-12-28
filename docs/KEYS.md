@@ -35,18 +35,16 @@ defaults to **the window you are in**; a digit prefix selects another window ins
 | | this page / this window | new tab, this window | another window instance |
 | --- | --- | --- | --- |
 | hint | `s` | `S` | `<digit>s` (`0` = main, `1..9` = sidecar N) |
-| hint, background | — | `Alt+Shift+s` | — |
+| hint, background | — | `Alt+s` | — |
 | omnibar | `o` | `O` | `Alt+o` (new sidecar) |
 
-Typing a hint's label in **uppercase** (hold `Shift`) opens that target in a **new window** instead
-of the session's destination: lowercase labels open here (`s`), in a tab (`S`), in a background tab
-(`Alt+Shift+s`), or in the named instance (`<digit>s`); the same label typed as an uppercase letter
-sends the URL through `/window_open` (a sidecar, or main when no window exists). An index row keeps
-its `page_id` on that path; a text field or a plain button still does its normal action. Label glyphs
-stay lowercase unless `hint { textUpper }` is on; case of the typed key selects the destination.
+The hint's destination decides its label case: `s` and `<digit>s` (and the default in-place hint)
+draw **lowercase** labels; `S` and `Alt+s` draw **uppercase** labels because both open a new tab.
+The key pool stays lowercase and either typed case selects a code. `hint { textUpper }` forces
+capitals for every hint. `Alt+Shift+s` is retired.
 
 `q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
-swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Alt+Shift+s`
+swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Alt+s`
 (`hintTabBg`) adds a hidden tab in this window without switching to it; the omnibar has no background
 forms bound yet.
 
@@ -75,8 +73,8 @@ and URL) and opens the new address as a row of its own.
 | `Alt+a` | `indexSurfaces` | the console's surfaces in the omnibar, prefilled `console `, in fixed order (index, tag, event, extractor, adblock, modifier, profile, proxy, hook, setting, about) |
 | `p` | `pages` | all open pages across windows in the omnibar, prefilled `pages `, most recently viewed first; a row shows the window instance (square = main, numbered corners = sidecar N) |
 | `:` | `command` | the blank omnibar command line |
-| `s` / `<digit>s` / `S` | `hint` / digit prefix / `hintTab` | hint here (or into instance `digit`) / new tab here |
-| `Alt+Shift+s` | `hintTabBg` | hint into a background tab of this window, without switching |
+| `s` / `<digit>s` / `S` | `hint` / digit prefix / `hintTab` | hint here (or into instance `digit`) with lowercase labels / new tab here with uppercase labels |
+| `Alt+s` | `hintTabBg` | hint into a background tab of this window with uppercase labels, without switching |
 | `Alt+digit` | `moveTo` | move the current page to window instance `0` (main) or `N` (sidecar N) |
 | `o` / `O` / `Alt+o` (`q` / `Q`) | `omnibar` / `omnibarTab` / `omnibarWindow` | omnibar prefilled `open `/`new ` aimed here / new tab / new sidecar window |
 | `i` | `insert` | put the caret in the page's first text field |
@@ -192,7 +190,7 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text
   field has focus; `Esc` in the field returns to normal mode.
-- `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; `textUpper` draws capitals, while typing a label capitalised opens it in a new window).
+- `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; labels are lowercase for here/instance hints and uppercase for `S`/`Alt+s`; `textUpper` forces capitals for every hint).
 - `console { bg fg panel chip line muted }` — the console's palette.
 - `scroll { stepLines overlapPercent markColor scrollbarWidth scrollbarInset scrollbarColor }` — scroll keys,
   the page-break marker, and the page scrollbar: `scrollbarWidth` (4 px) and `scrollbarInset` (0 px
