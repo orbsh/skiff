@@ -344,9 +344,13 @@
   }
 
   /** Where a hint can send what it found: this page, this window's new tab (foreground or
-   * background), or a chosen window instance (`0` = main, `N` = sidecar N; `explicit` = the reader
-   * typed the digit, so a live row is moved there rather than only raised). */
+   *  background), a chosen window instance (`0` = main, `N` = sidecar N; `explicit` = the reader
+   *  typed the digit, so a live row is moved there rather than only raised), or a new window when
+   *  the label was typed with an uppercase (Shifted) letter. */
   function follow(url, dest) {
+    if (dest.kind === 'window') {
+      return tell('/window_open', { url })
+    }
     if (dest.kind === 'tab' || dest.kind === 'tab-bg') {
       const body = { url }
       if (dest.kind === 'tab-bg') body.background = true
@@ -406,7 +410,9 @@
     if (rowId) {
       done()
       ring(el, frames)
-      if (dest.kind === 'tab-bg') {
+      if (dest.kind === 'window') {
+        tell('/window_open', { url: href || '', page_id: rowId })
+      } else if (dest.kind === 'tab-bg') {
         tell('/tab_open', { url: href || '', page_id: rowId, background: true })
       } else if (dest.kind === 'tab') {
         tell('/tab_open', { url: href || '', page_id: rowId })
@@ -482,13 +488,17 @@
 
     const docs = []
     collectDocs(document, [], docs)
-    session = { root, nodes, typed: '', dest, pool, onKey, onClick, docs: docs.map((d) => d.doc) }
+    session = { root, nodes, typed: '', cases: [], dest, pool, onKey, onClick, docs: docs.map((d) => d.doc) }
+
+    // Uppercase letters are the new-window destination: lowercase follows the session's own
+    // destination, while any uppercase letter in the typed code sends the target to a new window.
+    const typedDest = () => (session.cases.some(Boolean) ? { kind: 'window' } : session.dest)
 
     function paint() {
       const typed = session.typed
       const hits = session.nodes.filter((n) => n.code.startsWith(typed))
       // The code that is the whole of what was typed is the answer: no longer code has it as a prefix.
-      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, session.dest, hits[0].frames)
+      if (typed && hits.length === 1 && hits[0].code === typed) return activate(hits[0].el, typedDest(), hits[0].frames)
       // Nothing matches: the session ends rather than sitting there swallowing keys that cannot land.
       if (!hits.length) return done()
       repaint()
@@ -502,11 +512,19 @@
       if (event.key === 'Escape') return done()
       if (event.key === 'Backspace') {
         session.typed = session.typed.slice(0, -1)
+        session.cases.pop()
         return repaint()
       }
-      // The pool is the config's, as written: a label key is a key, and shift makes a different one.
-      if (event.key.length !== 1 || !session.pool.includes(event.key)) return
-      session.typed += event.key
+      // Lowercase picks the session's destination; the same label typed as an uppercase letter
+      // opens it in a new window. Canonical codes stay lowercase; the pool is the lookup.
+      if (event.key.length !== 1) return
+      const raw = event.key
+      const lower = raw.toLowerCase()
+      const upper = raw !== lower
+      const ch = session.pool.includes(lower) ? lower : session.pool.includes(raw) ? raw : null
+      if (!ch) return
+      session.typed += ch
+      session.cases.push(upper && ch === lower)
       paint()
     }
 

@@ -54,6 +54,12 @@ progress (background from `hintPrefixBg`) until the prefix is consumed or cancel
 `hintPrefixTimeout` milliseconds (default 3500, configurable 500–10000). The destination is
 **explicit**:
 
+A hint's label also carries its destination by case: typing the label in lowercase follows the
+session's destination (here, tab, background tab, or the named instance); typing the same label as
+an uppercase letter (`Shift`) opens the target in a **new sidecar window** through `/window_open`.
+Index rows keep their `page_id` on that path; a text field or a plain button still does its normal
+action. Label glyphs stay as configured (`hint { textUpper }` only changes drawing).
+
 
 - target = current window → the hint behaves as in-place (`here`), as if no digit were typed;
 - target ≠ current window → open a new tab there, raising that window; create sidecar N if it does

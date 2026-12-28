@@ -38,6 +38,13 @@ defaults to **the window you are in**; a digit prefix selects another window ins
 | hint, background | — | `Alt+Shift+s` | — |
 | omnibar | `o` | `O` | `Alt+o` (new sidecar) |
 
+Typing a hint's label in **uppercase** (hold `Shift`) opens that target in a **new window** instead
+of the session's destination: lowercase labels open here (`s`), in a tab (`S`), in a background tab
+(`Alt+Shift+s`), or in the named instance (`<digit>s`); the same label typed as an uppercase letter
+sends the URL through `/window_open` (a sidecar, or main when no window exists). An index row keeps
+its `page_id` on that path; a text field or a plain button still does its normal action. Label glyphs
+stay lowercase unless `hint { textUpper }` is on; case of the typed key selects the destination.
+
 `q`/`Q` are the omnibar's second pair of names (`a`/`A` were that pair for a day; the 2026-12-16
 swap moved `a` to the index toggle and `Alt+a` to the console surface menu). `Alt+Shift+s`
 (`hintTabBg`) adds a hidden tab in this window without switching to it; the omnibar has no background
@@ -185,7 +192,7 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
   when `actions true`, corner chip otherwise). `"auto"` computes black/white from the background's
   luminance; alpha lives in the colour. `insertBg` (green by default) paints the bar while a text
   field has focus; `Esc` in the field returns to normal mode.
-- `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; `textUpper` draws capitals).
+- `hint { fg bg borderColor borderWidth blur chars hand fontSize opacity textUpper }` — hint labels (`chars` is the assignment pool in order; `hand` is `both`, `left` or `right` — `left`/`right` filters `chars` to keys physically on that US-QWERTY hand, preserving order; `textUpper` draws capitals, while typing a label capitalised opens it in a new window).
 - `console { bg fg panel chip line muted }` — the console's palette.
 - `scroll { stepLines overlapPercent markColor scrollbarWidth scrollbarInset scrollbarColor }` — scroll keys,
   the page-break marker, and the page scrollbar: `scrollbarWidth` (4 px) and `scrollbarInset` (0 px
