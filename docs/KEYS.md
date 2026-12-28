@@ -154,10 +154,10 @@ path is only the fallback when no native backend answers.
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
 base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carries a binding's
 `sequence` items (the second keys after a sequence opener; `yank` has `yy`/`yt`/`ym`), so hovering the
-`y` key redraws the keyboard area itself with the sequence sub-layout (`y` copy url, `t` copy title,
-`m` copy markdown path); the normal keyboard returns when the pointer leaves that key. Click the
-sub-layout to pin it — then it stays while the pointer is anywhere in the keyboard area, and leaving
-the whole keyboard area switches back to the main layout. Below it is a borderless
+`y` key keeps the whole keyboard in place and marks the sequence hint on it: the opener's keycap
+label turns gray and the valid next keycaps (`y`, `t`, `m` for `yank`) get a gold highlight ring;
+leaving the `y` key clears the marks. Click to pin the hint — it then stays while the pointer is
+anywhere in the keyboard area, and leaving the whole keyboard area clears it. Below it is a borderless
 two-column table of key -> function entries, paired by family on one line (e.g. next/previous tab,
 line up/down); hovering an entry shows its detailed help in a tooltip and lights its keyboard zones,
 hovering a zone lights the matching entry and shows the binding's tooltip. Each shortcut is a bordered

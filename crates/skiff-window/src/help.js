@@ -2,8 +2,9 @@
 // defaults with the config `keybindings` overrides folded in), so the order in `skiff-keys`, the
 // browser's key handler and this page all describe the same bindings. Each key is split into
 // modifier zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a
-// table entry links the two halves, a binding with `sequence` items swaps the keyboard area for its
-// sub-layout on hover (click pins it, leaving the keyboard area resets it), the labels below the
+// table entry links the two halves, a binding with `sequence` items marks the same keyboard on hover
+// (the opener keycap label turns gray, the valid next keycaps get a gold ring; click pins it and
+// leaving the keyboard area clears it); the labels below the
 // keyboard are borderless two-column rows of keys -> action, and clicking a key in that list rebinds
 // the action (Esc cancels; restore defaults drops the override row).
 (() => {
@@ -335,13 +336,8 @@
     style.textContent = `
       .kb-wrap{position:relative;width:100%;max-width:560px;margin:0 auto 4px;user-select:none}
       .kb-svg{display:block;width:100%;height:auto;user-select:none}
-      .kb-svg.kb-hidden{display:none}
-      .kb-svg.kb-sub-svg{display:none;cursor:pointer}
-      .kb-svg.kb-sub-svg.open{display:block}
-      .kb-sub-card{fill-opacity:.92;stroke:#596170;stroke-width:1}
-      .kb-sub-svg.pinned .kb-sub-card{stroke:#ffd479;stroke-width:2}
-      .kb-sub-note{fill:#8fa0b3}
-      .kb-sub-svg.pinned .kb-sub-note{fill:#ffd479}
+      .kb-seq-ring{pointer-events:none}
+      .kb-key.kb-seq-target{cursor:pointer}
       .kb-zone{cursor:default}
       .kb-zone.hot rect,.kb-zone.hot polygon{stroke:#fff;stroke-width:2.2;filter:brightness(1.2) drop-shadow(0 0 4px rgba(255,255,255,.55))}
       .help-box{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
@@ -442,39 +438,42 @@
       for (const node of box.querySelectorAll(`.kb-zone[data-action="${action}"]`)) node.classList.add('hot')
     }
 
-    // ---- sequence sub-layout: hover the opener key to redraw the keyboard itself, click to pin,
-    // leave that key (or the whole keyboard when pinned) to switch back. State lives here (not on
-    // the table) so a re-render rebuilds it cleanly.
+    // ---- sequence hints on the same keyboard: keep every key in place, mark the opener label
+    // gray, and draw a gold ring over each valid next key. Hover opens; leaving the opener key
+    // clears unless the hint was pinned by a click (then leaving the keyboard clears it).
     const UNIT = 48, KH = 38, GAP = 4, RGAP = 6, PAD = 12
     const VB_W = PAD * 2 + 15 * UNIT
     const VB_H = PAD * 2 + ROWS.length * (KH + RGAP) - RGAP
     const kbWrap = document.createElement('div')
     kbWrap.className = 'kb-wrap'
-    const subSvg = svgEl('svg', {
-      class: 'kb-svg kb-sub-svg', viewBox: `0 0 ${VB_W} ${VB_H}`,
-      role: 'img', 'aria-label': 'sequence shortcuts',
-    })
     let subPinned = false
     let subOpenAction = ''
     let openerRect = null
-    let subNote = null
     const zoneEntries = new WeakMap()
+    const keyNodes = new Map()
+    const seqRings = []
+    let seqGrayLabel = null
+    let seqGrayFill = null
+    const clearSubMarks = () => {
+      for (const ring of seqRings.splice(0)) ring.remove()
+      if (seqGrayLabel) {
+        seqGrayLabel.setAttribute('fill', seqGrayFill || '#ffffff')
+        seqGrayLabel = null
+        seqGrayFill = null
+      }
+      for (const node of keyNodes.values()) node.keyGroup.classList.remove('kb-seq-target')
+    }
     const closeSub = () => {
       if (!subOpenAction) return
       subPinned = false
       subOpenAction = ''
       openerRect = null
-      subNote = null
-      subSvg.classList.remove('open', 'pinned')
-      subSvg.replaceChildren()
-      svg.classList.remove('kb-hidden')
+      clearSubMarks()
       clearHover()
     }
     const pinSub = () => {
       if (!subOpenAction || subPinned) return
       subPinned = true
-      subSvg.classList.add('pinned')
-      if (subNote) subNote.textContent = 'pinned — leave the keyboard area to reset'
     }
     const openSub = (entry, rect) => {
       const binding = sequenceByAction.get(entry.action)
@@ -482,53 +481,28 @@
       subPinned = false
       subOpenAction = entry.action || ''
       openerRect = rect
-      subSvg.classList.remove('pinned')
-      subSvg.replaceChildren()
-      const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace'
-      const group = entry.group || binding.group || 'Other'
-      const head = svgEl('text', {
-        x: PAD + 12, y: 26, fill: '#9fb0c2', 'font-size': 10, 'letter-spacing': '.06em',
-        'font-family': mono,
-      })
-      head.textContent = `AFTER ${String(entry.display || entry.spec || '').toUpperCase()}`
-      subSvg.appendChild(head)
-      subNote = svgEl('text', {
-        x: VB_W - PAD - 12, y: 26, 'text-anchor': 'end', class: 'kb-sub-note',
-        'font-size': 10, 'font-family': mono,
-      })
-      subNote.textContent = 'click to pin'
-      subSvg.appendChild(subNote)
-      const items = binding.sequence
-      const gap = 16
-      const maxW = VB_W - 2 * (PAD + 24)
-      const cardW = Math.max(120, Math.min(220, (maxW - gap * (items.length - 1)) / items.length))
-      const total = cardW * items.length + gap * (items.length - 1)
-      const startX = (VB_W - total) / 2
-      const cardY = 58
-      const cardH = 108
-      items.forEach((item, index) => {
-        const x = startX + index * (cardW + gap)
-        subSvg.appendChild(svgEl('rect', {
-          x, y: cardY, width: cardW, height: cardH, rx: 7,
-          class: 'kb-sub-card', fill: zoneFill(group, 'base'),
-          stroke: '#596170', 'stroke-width': 1,
-        }))
-        const key = svgEl('text', {
-          x: x + cardW / 2, y: cardY + 46, 'text-anchor': 'middle',
-          'font-size': 30, 'font-weight': '700', fill: '#ffffff', 'font-family': mono,
+      clearSubMarks()
+      const opener = parseSpec(entry.spec)
+      const openerNode = opener && keyNodes.get(opener.physical)
+      if (openerNode) {
+        seqGrayLabel = openerNode.label
+        seqGrayFill = openerNode.label.getAttribute('fill')
+        openerNode.label.setAttribute('fill', '#8b96a5')
+      }
+      for (const item of binding.sequence) {
+        const parsed = parseSpec(String(item.key ?? ''))
+        const node = parsed && keyNodes.get(parsed.physical)
+        if (!node) continue
+        node.keyGroup.classList.add('kb-seq-target')
+        const ring = svgEl('rect', {
+          x: node.cap.getAttribute('x'), y: node.cap.getAttribute('y'),
+          width: node.cap.getAttribute('width'), height: node.cap.getAttribute('height'),
+          rx: 5, fill: '#ffd479', 'fill-opacity': 0.24, stroke: '#ffd479', 'stroke-width': 2.2,
+          class: 'kb-seq-ring',
         })
-        key.textContent = String(item.key ?? '')
-        subSvg.appendChild(key)
-        const label = svgEl('text', {
-          x: x + cardW / 2, y: cardY + 78, 'text-anchor': 'middle',
-          'font-size': 11.5, fill: '#ffffff', 'font-family': mono,
-        })
-        label.textContent = String(item.label ?? '')
-        subSvg.appendChild(label)
-      })
-      subSvg.setAttribute('aria-label', `after ${entry.display || entry.spec}: ${items.map((item) => `${item.key} ${item.label}`).join(', ')}`)
-      svg.classList.add('kb-hidden')
-      subSvg.classList.add('open')
+        node.keyGroup.insertBefore(ring, node.label)
+        seqRings.push(ring)
+      }
       return true
     }
     kbWrap.addEventListener('click', (event) => {
@@ -555,9 +529,6 @@
         return
       }
       if (subPinned || !openerRect) return
-      // Hit-test the opener key by coordinates: after the keyboard is redrawn under a stationary
-      // pointer, the browser still delivers the next move to the old SVG shape, so do not use
-      // `event.target` to decide whether the pointer left the opener.
       const inside =
         event.clientX >= openerRect.left &&
         event.clientX <= openerRect.right &&
@@ -660,10 +631,11 @@
         })
         label.textContent = id
         keyGroup.appendChild(label)
+        keyNodes.set(id, { keyGroup, label, cap })
         svg.appendChild(keyGroup)
       }
     })
-    kbWrap.append(svg, subSvg)
+    kbWrap.append(svg)
     box.appendChild(kbWrap)
 
     // ---- borderless function -> keys table, two entries per line -----------
