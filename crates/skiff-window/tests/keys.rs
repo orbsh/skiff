@@ -199,6 +199,7 @@ fn y_starts_a_two_key_sequence() {
     assert_eq!(shortcut(b'y', false), Some(Action::Yank));
     assert_eq!(yank(b'y'), Some(Yank::Url));
     assert_eq!(yank(b't'), Some(Yank::Title));
+    assert_eq!(yank(b'm'), Some(Yank::MdPath));
     // Any other key is not part of the sequence, and must act as if the `y` had never been pressed: a
     // keystroke whose effect nobody can see reads as a broken keyboard.
     assert_eq!(yank(b'd'), None);

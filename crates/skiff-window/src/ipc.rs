@@ -70,6 +70,9 @@ pub const WIDGETS: &str = include_str!("../../skiff-panel/dist/skiff-widgets.js"
 pub const STATUSUI: &str = include_str!("statusui.js");
 pub const STATUSBAR: &str = include_str!("statusbar.js");
 
+/// The little continuation menu a key prefix (`y`) shows while it waits for its second key.
+pub const SEQUENCE: &str = include_str!("sequence.js");
+
 /// `?`: the keymap overlay, drawn from `/keymap` so it shows the effective bindings.
 pub const HELP: &str = include_str!("help.js");
 
@@ -568,6 +571,8 @@ wrap_render_process_handler! {
             frame.execute_java_script(Some(&statusui), None, 0);
             let statusbar = CefString::from(STATUSBAR);
             frame.execute_java_script(Some(&statusbar), None, 0);
+            let sequence = CefString::from(SEQUENCE);
+            frame.execute_java_script(Some(&sequence), None, 0);
             let help = CefString::from(HELP);
             frame.execute_java_script(Some(&help), None, 0);
             let markdown = CefString::from(MARKDOWN);

@@ -92,7 +92,7 @@ and URL) and opens the new address as a row of its own.
 | `M` | `openSource` | on a markdown document open in the reader (`file://*.md`), open the page its frontmatter's `url` names; a document without one flashes that it names no source |
 | `b` | `fillPassword` | ask the extension host for this site's credentials (`skiff:fill_password`, e.g. the `rbw` guest) and fill the login form |
 | `/` | `find` | find text in the page (skiff's injected status bar is skipped): type the query, then Enter enters selection mode where `n`/`p` move the native selection to the next/previous match and Enter accepts and closes; Esc closes and restores the initial selection and scroll position. On the index (`skiff://panel/`) `/` opens the index title filter instead: typing asks the daemon (`/ctx_pages { q }`, debounced) and the tree shows only pages whose title contains every query token (the address is not searched); query tokens are highlighted in the title. Tab or ↓ leaves the field for the results walk: `search.next` / `search.prev` (default `n`/`p`, configured in `search { }`) move the selected hit, Enter opens or focuses it in this window like `s` on an index row via `/open_in { url, page_id }` (instance omitted = this window; a live row is raised to its page, a closed row is opened and focused), and `/` or Esc returns to the field; Esc from typing clears and closes. While the field is edited, `n`/`p` are ordinary characters. Not in-page text find |
-| `y` `y` / `y` `t` | `yank` | copy the page's url / title to the clipboard |
+| `y` `y` / `y` `t` / `y` `m` | `yank` | copy the page's url / title / captured markdown storage path to the clipboard (`yy` copies the original url even in a markdown view) |
 | `z` | `close` | close this tab and mark the page read; no-op on the console; the last tab of a window closes the window with it |
 | `Z` | `closeUnread` | close this tab, mark the page unread, and return to the index tab of the same window (opening one when it has none) |
 | `Ctrl+i` | — | open this tab's DevTools in element-inspect mode (picker on); if its DevTools window is already open, focus that window instead. CEF associates DevTools per browser, so each tab/window's window is raised independently; fixed browser shortcut, not remapped by `keys { }` |
@@ -131,13 +131,17 @@ viewport wide, at most a third tall); the list scrolls inside the panel.
 
 ## Key sequences and the help overlay
 
-`y` opens a one-key sequence: the status bar shows a small menu (`y y` copy url, `y t` copy title)
-and waits `sequence { timeout }` (default 1200 ms). Esc cancels; any other key is passed through as
-if the sequence never started. Copy goes through the browser process and the desktop seam's native
-clipboard (`wl-copy`/`xclip`/`xsel` on Linux, `clip.exe` on Windows), so it does not need the page's
-activation or a CSP-friendly page script; success or failure is shown in the status bar (`copied url: …` /
-`copy failed`). The page-side hidden-textarea + `execCommand('copy')` path is only the fallback when
-no native backend answers.
+`y` opens a one-key sequence and a small popup menu above the status bar listing the allowed next
+keys and their descriptions (`y` copy url, `t` copy title, `m` copy markdown storage path); it waits
+`sequence { timeout }` (default 1200 ms, flat config key `seqTimeout`). Esc, any other key, or the
+timeout closes the menu; an unrelated key is then passed through as if the sequence never started.
+In a rendered markdown view `yy` copies the original page url, not the internal `skiff://reader/`
+address; `ym` copies the captured `index.md` path from `/page_md_info` (a page without captured
+markdown shows `no markdown captured yet` instead). Copy goes through the browser process and the
+desktop seam's native clipboard (`wl-copy`/`xclip`/`xsel` on Linux, `clip.exe` on Windows), so it
+does not need the page's activation or a CSP-friendly page script; success or failure is shown in the
+status bar (`copied url: …` / `copy failed`). The page-side hidden-textarea + `execCommand('copy')`
+path is only the fallback when no native backend answers.
 
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
 base / Shift / Alt / Alt+Shift zones coloured by function group. Below it is a borderless
@@ -202,7 +206,7 @@ Named groups and flat keys (`config.rs::GROUP_TABLES`):
 - `find { bg fg opacity }` — the in-page find bar's own palette, independent of the command panel (same defaults: gruvbox light yellow, dark text, 0.62 opacity). Find bar CSS reads `--skiff-find-bg`/`--skiff-find-fg` injected from these values.
 - `search { next prev }` — the index search's results-walk keys (default `n` / `p`), live only after Tab/↓ moves the selection out of the search field. Values use the same key specs as `keys { }` (one ASCII glyph, optional `Alt+`/`Shift+`, `Space`). They stay out of the global keymap on purpose: `n` and `p` keep their ordinary meanings on pages.
 - `progress { height colors }` — the page-load bar; one flat colour at a time, walking the stops.
-- `sequence { timeout }` — milliseconds a sequence opener waits for its second key.
+- `sequence { timeout }` — milliseconds a sequence opener waits for its second key (flat key `seqTimeout`; drives both the browser deadline and the page menu's auto-hide).
 - `title { thumbnails thumbWidth thumbQuality indent rowTagPath }` — hover preview and the page
   tree (`thumbWidth`/`thumbQuality` are daemon-side capture numbers).
 - `actions { tagPath }` — console filter strip: whole tag path or leaf name.

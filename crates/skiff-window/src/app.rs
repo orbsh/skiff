@@ -251,6 +251,17 @@ fn prefix_wait() -> std::time::Duration {
     std::time::Duration::from_millis(PREFIX_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// How long a key sequence prefix (`y`) waits for its second key (`sequence { timeout }`, default
+/// 1200 ms). The page menu is told the same deadline so it hides when the browser stops waiting.
+static SEQUENCE_TIMEOUT_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1200);
+
+fn sequence_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        SEQUENCE_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// The focused element takes text (`/editable`, reported by `editable.js`): the page keeps the keys, so
 /// `d` types instead of scrolling. Kept per browser for the same reason as `SESSION_OPEN`: a focused
 /// console filter or an input left behind in a hidden tab is not this page's focus.
@@ -432,9 +443,11 @@ thread_local! {
     static SECTIONS: RefCell<std::collections::HashMap<i32, (Vec<Value>, String)>> =
         RefCell::new(std::collections::HashMap::new());
 
-    /// When `y` was pressed, while the sequence waits for its second key. A cell rather than a bool:
-    /// the wait is finite, and a sequence that outlived its moment must not swallow the next key.
-    static YANK_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    /// When each browser last pressed a sequence prefix (`y`), while it waits for the second key.
+    /// Per browser like the session flags: switching tabs must not let page A's pending `y` consume
+    /// a key meant for page B. The wait is finite, so an old entry is rejected by age, never reused.
+    static SEQUENCE_AT: RefCell<std::collections::HashMap<i32, std::time::Instant>> =
+        RefCell::new(std::collections::HashMap::new());
 
     /// A destination digit waiting for the `s` that starts a hint session into that window instance.
     /// A prefix, not a mode: any other key drops it and acts normally, and the wait is finite.
@@ -1448,11 +1461,22 @@ wrap_keyboard_handler! {
             // A `y` waiting for its second key takes this one — and only if it is one of the two. Any
             // other key acts as if the sequence had never started: a swallowed keystroke reads as a
             // broken keyboard, and the wait has expired by then, so nothing stays pending for ever.
-            if !alt
-                && !claimed
-                && !typing
-                && let Some(what) = waiting_yank(key)
-            {
+            let sequence_open = sequence_is_open(browser_id);
+            let yanked = if sequence_open {
+                let matched = if !alt && !claimed && !typing {
+                    waiting_yank(browser_id, key)
+                } else {
+                    sequence_take(browser_id);
+                    None
+                };
+                if let Some(b) = browser.as_mut() {
+                    clear_sequence(b);
+                }
+                matched
+            } else {
+                None
+            };
+            if let Some(what) = yanked {
                 return i32::from(yank_now(browser, what));
             }
             // A destination digit: `1s` = hint into sidecar 1. Bare digits are a prefix, not a
@@ -1498,10 +1522,7 @@ wrap_keyboard_handler! {
                 Action::OpenSource => call(browser, MD_SOURCE_CALL),
                 Action::FillPassword => call(browser, FILL_PASSWORD_CALL),
                 Action::Find => find(browser),
-                Action::Yank => {
-                    YANK_AT.with(|at| at.set(Some(std::time::Instant::now())));
-                    true
-                }
+                Action::Yank => begin_yank(browser),
                 Action::Help => help(browser),
                 Action::Reader(op) => reader(browser, op),
             };
@@ -1730,12 +1751,23 @@ fn cache_prefix_timeout(config: &Value) {
     PREFIX_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Cache the key-sequence deadline (`sequence { timeout }` in config, flat key `seqTimeout`).
+fn cache_sequence_timeout(config: &Value) {
+    let ms = config
+        .get("seqTimeout")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+        .unwrap_or(1200)
+        .clamp(100, 60_000);
+    SEQUENCE_TIMEOUT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Install config `keybindings` overrides. Called before the message loop starts (from `/config`)
 /// and on every `/config_changed` push. An overridden action answers only its override keys; every
 /// other action keeps the defaults from `skiff-keys`.
 pub fn set_keybindings(config: &Value) {
     cache_rail_geometry(config);
     cache_prefix_timeout(config);
+    cache_sequence_timeout(config);
     READER_REMOTE_ASSETS.store(
         config
             .get("readerRemoteAssets")
@@ -1817,16 +1849,16 @@ fn live_action(key: u8, alt: bool, session: bool, editable: bool) -> Option<Acti
     })
 }
 
-/// The second key of a `y` sequence: `yy` copies the page's address, `yt` its title.
+/// The second key of a `y` sequence: `yy` copies the page's address, `yt` its title, `ym` the
+/// captured markdown's storage path.
 ///
 /// A table of its own rather than a row in [`shortcut`], because the first key is the only one that can
-/// be decided without knowing what came before it.
+/// be decided without knowing what came before it. The same table feeds the page's sequence menu.
 pub fn yank(key: u8) -> Option<Yank> {
-    Some(match key {
-        b'y' => Yank::Url,
-        b't' => Yank::Title,
-        _ => return None,
-    })
+    YANK_KEYS
+        .iter()
+        .find(|(k, _, _)| *k == key)
+        .map(|(_, what, _)| *what)
 }
 
 /// What a `y` sequence's second key names.
@@ -1834,6 +1866,23 @@ pub fn yank(key: u8) -> Option<Yank> {
 pub enum Yank {
     Url,
     Title,
+    MdPath,
+}
+
+/// `(second key, action, menu description)`; one source for handling and the `y` menu.
+const YANK_KEYS: &[(u8, Yank, &str)] = &[
+    (b'y', Yank::Url, "copy url"),
+    (b't', Yank::Title, "copy title"),
+    (b'm', Yank::MdPath, "copy markdown path"),
+];
+
+fn yank_menu_items() -> Value {
+    Value::Array(
+        YANK_KEYS
+            .iter()
+            .map(|(key, _, label)| json!({ "key": (*key as char).to_string(), "label": label }))
+            .collect(),
+    )
 }
 
 /// The three places a page session can send what it found, plus the two in-place ones.
@@ -2045,11 +2094,6 @@ fn help(browser: Option<&mut Browser>) -> bool {
     frame.execute_java_script(Some(&CefString::from(HELP_CALL)), None, 0);
     true
 }
-
-/// How long a `y` waits for its second key, in milliseconds. `sequence { timeout }`'s default; the
-/// config reaches every window from the daemon, and a key sequence is the one thing that cannot wait
-/// for a round trip to ask.
-const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
 
 /// Start a session in the page. The scripts are installed with the page's context (`ipc::HINTS`,
 /// `ipc::OMNIBAR`), so this is one call — and until the page reports the session over, its keys are the
@@ -2957,22 +3001,58 @@ fn export_md_dialog(browser: Option<&mut Browser>) -> bool {
     true
 }
 
-/// The second key of a `y` sequence, if one is waiting and this key is one of its two.
+/// The second key of a `y` sequence, if one is waiting and this key is one of its entries.
 ///
 /// The wait ends on the next keypress whatever that key is: a sequence is a prefix, not a mode, so a key
 /// that is not part of it acts as if the `y` had never been pressed.
-fn waiting_yank(key: u8) -> Option<Yank> {
-    YANK_AT.with(|at| {
-        let since = at.get()?;
-        at.set(None);
-        if since.elapsed() > SEQUENCE_WAIT {
-            return None;
-        }
-        yank(key)
-    })
+fn waiting_yank(browser: i32, key: u8) -> Option<Yank> {
+    let since = sequence_take(browser)?;
+    if since.elapsed() > sequence_wait() {
+        return None;
+    }
+    yank(key)
 }
 
-/// Write the page's address (or its title) to the clipboard.
+fn start_sequence(browser: i32) {
+    SEQUENCE_AT.with(|map| {
+        map.borrow_mut()
+            .insert(browser, std::time::Instant::now());
+    });
+}
+
+fn sequence_take(browser: i32) -> Option<std::time::Instant> {
+    SEQUENCE_AT.with(|map| map.borrow_mut().remove(&browser))
+}
+
+fn sequence_is_open(browser: i32) -> bool {
+    SEQUENCE_AT.with(|map| map.borrow().contains_key(&browser))
+}
+
+/// Open the `y` continuation menu and remember when the sequence started. The browser process owns
+/// the keyboard state; the page only draws the allowed next keys the browser sends it.
+fn begin_yank(browser: Option<&mut Browser>) -> bool {
+    let Some(browser) = browser else { return false };
+    start_sequence(browser.identifier());
+    let wait = sequence_wait().as_millis() as u64;
+    let menu = json!({
+        "prefix": "y",
+        "items": yank_menu_items(),
+        "timeout": wait,
+    })
+    .to_string();
+    let code = format!(
+        "window.__skiff_sequence && window.__skiff_sequence(JSON.parse({}))",
+        crate::ipc::js_literal(&menu)
+    );
+    call(Some(browser), &code)
+}
+
+/// Hide the page's sequence menu. The browser process clears its own waiting state separately.
+fn clear_sequence(browser: &mut Browser) {
+    call(Some(browser), "window.__skiff_sequence_clear && window.__skiff_sequence_clear()");
+}
+
+/// Write the page's address, title, or captured markdown path to the clipboard.
 ///
 /// The clipboard is an OS service, so the browser process asks the `Desktop` seam (`skiffd::os`):
 /// `wl-copy`/`xclip`/`xsel` on Linux, `clip.exe` on Windows. A page-side copy cannot carry this:
@@ -2984,12 +3064,17 @@ fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
     let label = match what {
         Yank::Url => "url",
         Yank::Title => "title",
+        Yank::MdPath => "markdown path",
     };
-    let url = browser
+    let current = browser
         .main_frame()
-        .map(|frame| crate::ipc::userfree_to_string(&frame.url()));
+        .map(|frame| crate::ipc::userfree_to_string(&frame.url()))
+        .unwrap_or_default();
+    // A reader view (captured markdown, PDF, EPUB) shows a skiff://reader/?doc=… url; its original
+    // document address is the url a reader means when copying the page's url.
+    let original = crate::reader::document_url_of_reader(&current).unwrap_or_else(|| current.clone());
     let text = match what {
-        Yank::Url => url.clone().unwrap_or_default(),
+        Yank::Url => original,
         Yank::Title => {
             let title = strip_of(&*browser)
                 .and_then(|strip| {
@@ -2999,9 +3084,24 @@ fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
                 })
                 .unwrap_or_default();
             if title.is_empty() {
-                url.unwrap_or_default()
+                original
             } else {
                 title
+            }
+        }
+        Yank::MdPath => {
+            let info = if let Some(page_id) = crate::reader::page_id_of_view(&current) {
+                daemon_md_info(page_id, &original)
+            } else {
+                let (page_id, url) = browser_page(browser);
+                daemon_md_info(page_id, &url)
+            };
+            match info {
+                Some(info) => info.path,
+                None => {
+                    flash_page(Some(browser), "no markdown captured yet");
+                    return true;
+                }
             }
         }
     };
@@ -3020,15 +3120,13 @@ fn yank_now(browser: Option<&mut Browser>, what: Yank) -> bool {
             Err(e) => crate::trace(&format!("clipboard: {e}")),
         }
     }
-    let value = match what {
-        Yank::Url => "location.href",
-        Yank::Title => "document.title",
-    };
+    let value = crate::ipc::js_literal(&text);
+    let message = crate::ipc::js_literal(&format!("copied {label}: {text}"));
     let code = format!(
-        "(() => {{ const el = document.createElement('textarea'); el.value = {value}; \
+        "(() => {{ const text = {value}; const el = document.createElement('textarea'); el.value = text; \
 el.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; \
 document.body.appendChild(el); el.select(); document.execCommand('copy'); el.remove(); \
-window.__skiff_message && window.__skiff_message('copied {label}: ' + {value}) }})()"
+window.__skiff_message && window.__skiff_message({message}) }})()"
     );
     call(Some(browser), &code)
 }

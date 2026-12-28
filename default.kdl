@@ -145,7 +145,7 @@ status {
     }
 
     sequence {
-        timeout 1200 // ms a sequence opener waits for its second key (y → yy / yt)
+        timeout 1200 // ms a sequence opener waits for its second key (y → yy / yt / ym)
     }
 
     scroll {
