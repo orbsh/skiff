@@ -458,6 +458,7 @@
     let subOpenAction = ''
     let openerRect = null
     let subNote = null
+    const zoneEntries = new WeakMap()
     const closeSub = () => {
       if (!subOpenAction) return
       subPinned = false
@@ -536,8 +537,24 @@
       pinSub()
     })
     kbWrap.addEventListener('pointerleave', closeSub)
-    kbWrap.addEventListener('pointermove', (event) => {
-      if (!subOpenAction || subPinned || !openerRect) return
+    const openSequenceFromEvent = (event) => {
+      if (subOpenAction) return
+      const target = event.target
+      const zone = target && target.closest ? target.closest('.kb-zone') : null
+      if (!zone) return
+      const entry = zoneEntries.get(zone)
+      if (!entry) return
+      if (openSub(entry, zone.getBoundingClientRect())) {
+        clearHover()
+        hoverZones(entry.action)
+      }
+    }
+    const onKbMove = (event) => {
+      if (!subOpenAction) {
+        openSequenceFromEvent(event)
+        return
+      }
+      if (subPinned || !openerRect) return
       // Hit-test the opener key by coordinates: after the keyboard is redrawn under a stationary
       // pointer, the browser still delivers the next move to the old SVG shape, so do not use
       // `event.target` to decide whether the pointer left the opener.
@@ -547,7 +564,9 @@
         event.clientY >= openerRect.top &&
         event.clientY <= openerRect.bottom
       if (!inside) closeSub()
-    })
+    }
+    kbWrap.addEventListener('pointermove', onKbMove)
+    kbWrap.addEventListener('mousemove', onKbMove)
 
     // ---- keyboard SVG -----------------------------------------------------
     const svg = svgEl('svg', {
@@ -560,7 +579,9 @@
         'aria-label': `${entry.spec}: ${entry.label}`,
       })
       g.appendChild(shape)
-      g.addEventListener('pointerenter', (event) => {
+      zoneEntries.set(g, entry)
+      const enter = (event) => {
+        if (subOpenAction === entry.action) return
         if (openSub(entry, g.getBoundingClientRect())) {
           clearHover()
           hoverZones(entry.action)
@@ -570,7 +591,9 @@
         g.classList.add('hot')
         hoverZones(entry.action)
         showTip(event, entry)
-      })
+      }
+      g.addEventListener('pointerenter', enter)
+      g.addEventListener('mouseenter', enter)
       g.addEventListener('pointermove', placeTip)
       g.addEventListener('pointerleave', clearHover)
       keyGroup.appendChild(g)
