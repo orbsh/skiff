@@ -154,8 +154,9 @@ path is only the fallback when no native backend answers.
 `?` shows the overlay from `/keymap`: a Vim-style SVG keyboard map whose keys are split into
 base / Shift / Alt / Alt+Shift zones coloured by function group. `/keymap` carries a binding's
 `sequence` items (the second keys after a sequence opener; `yank` has `yy`/`yt`/`ym`), so hovering the
-`y` key keeps the whole keyboard in place and marks the sequence hint on it: the opener's keycap
-label turns gray and the valid next keycaps (`y`, `t`, `m` for `yank`) get a gold highlight ring;
+`y` key keeps the whole keyboard in place and marks the sequence hint on it: the valid next keycaps
+(`y`, `t`, `m` for `yank`) get a gold highlight ring; an opener key that is itself a valid next key
+(here `yy`) keeps its normal label, and only an opener absent from its own sequence is grayed;
 leaving the `y` key clears the marks. While the hint is active, hovering those keycaps shows the
 sequence action (`yy — copy url`, `yt — copy title`, `ym — copy markdown path`) instead of the key's
 normal binding; a key not in `sequence` shows no tooltip in that state. Click to pin the hint — it then stays while the pointer is

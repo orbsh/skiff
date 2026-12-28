@@ -3,8 +3,8 @@
 // browser's key handler and this page all describe the same bindings. Each key is split into
 // modifier zones (base, Shift, Alt, Alt+Shift) coloured by function group; hovering a zone or a
 // table entry links the two halves, a binding with `sequence` items marks the same keyboard on hover
-// (the opener keycap label turns gray, the valid next keycaps get a gold ring; click pins it and
-// leaving the keyboard area clears it); the labels below the
+// (the valid next keycaps get a gold ring; an opener key not in its own sequence is grayed; click
+// pins it and leaving the keyboard area clears it); the labels below the
 // keyboard are borderless two-column rows of keys -> action, and clicking a key in that list rebinds
 // the action (Esc cancels; restore defaults drops the override row).
 (() => {
@@ -494,11 +494,6 @@
       subHelp = binding.help || ''
       const opener = parseSpec(entry.spec)
       const openerNode = opener && keyNodes.get(opener.physical)
-      if (openerNode) {
-        seqGrayLabel = openerNode.label
-        seqGrayFill = openerNode.label.getAttribute('fill')
-        openerNode.label.setAttribute('fill', '#8b96a5')
-      }
       for (const item of binding.sequence) {
         const parsed = parseSpec(String(item.key ?? ''))
         const node = parsed && keyNodes.get(parsed.physical)
@@ -513,6 +508,13 @@
         })
         node.keyGroup.insertBefore(ring, node.label)
         seqRings.push(ring)
+      }
+      // Gray the opener label only when the opener itself is not a valid next key; when the
+      // sequence defines it (yy), it is a normal candidate and keeps its normal label.
+      if (openerNode && opener && !subSequence.has(opener.physical)) {
+        seqGrayLabel = openerNode.label
+        seqGrayFill = openerNode.label.getAttribute('fill')
+        openerNode.label.setAttribute('fill', '#8b96a5')
       }
       return true
     }
