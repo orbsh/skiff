@@ -69,10 +69,12 @@ The console is not a third thing. It is a tab (`skiff://panel/`) among the other
 - `docs/ADR-0011-window-instances.md` — main and sidecar window instances, digit-prefixed hints, page moves, and the one remaining WM seam (raise).
 - `docs/ADR-0012-reading-documents.md` — reading PDF and EPUB: skiff-owned reader view, `skiff://reader/`, pdf.js and zip-served EPUB, reading position, reader keys.
 - `docs/ADR-0013-feeds.md` — RSS/Atom subscriptions as page rows: source and entry rows, derived `kind`, conditional refresh, cadence.
+- `docs/ADR-0014-extractor-pipelines.md` — extraction as staged rules over a document model: default pipeline, matched hooks, priority layers, block model.
 - `docs/MIGRATION.md` — what is copied from mudra verbatim, and in which order.
 - `docs/SCHEMA.md` — the okm/fjall store layout (namespaces, indexes, state slots), adapted from mudra's schema contract.
 - `docs/KEYS.md` — the keymap and config reference: destinations, default keys, key sequences, the omnibar, config layers and groups.
 - `docs/EXTENSIONS.md` — extension carriers (stdio decides, HTTP notifies, the store carries standing policy), hooks and ad rules; status table marks which P4b pieces are open.
+- `docs/EXTRACTION.md` — how extraction works: default pipeline, layered rules and priority, stages and block model, md/json targets, maintaining rules.
 - `docs/WINDOWS.md` — the Windows handoff: the scope restriction for the Windows agent, the platform seams (`skiff-ipc`, `os/windows.rs`), and the debugging checklist.
 
 ## Build
