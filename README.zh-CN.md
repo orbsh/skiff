@@ -61,10 +61,12 @@ console 不是第三个东西。它是众多标签中的一个（`skiff://panel/
 - `docs/ADR-0011-window-instances.md` —— 主窗口与侧窗实例、数字前缀提示、页面移动，以及剩下的一处窗口管理器接缝（raise）。
 - `docs/ADR-0012-reading-documents.md` —— 阅读 PDF 与 EPUB：skiff 自己的阅读器视图、`skiff://reader/`、pdf.js 与 zip 提供的 EPUB、阅读位置、阅读器键位。
 - `docs/ADR-0013-feeds.md` —— RSS/Atom 订阅作为 page 行：源行与条目行、推导出的 `kind`、条件刷新、抓取周期。
+- `docs/ADR-0014-extractor-pipelines.md` —— 提取作为文档模型上的分阶段规则：默认流水线、命中 hook、优先级分层、block model。
 - `docs/MIGRATION.md` —— 从 mudra 原样复制了什么、按什么顺序。
 - `docs/SCHEMA.md` —— okm/fjall 存储布局（命名空间、索引、状态槽），改编自 mudra 的 schema 契约。
 - `docs/KEYS.md` —— 键位表与配置参考：落点、默认键、键序列、omnibar、配置层与分组。
 - `docs/EXTENSIONS.md` —— 扩展载体（stdio 决策、HTTP 通知、store 承载常驻策略）、hooks 与广告规则；状态表标出哪些 P4b 部分仍开放。
+- `docs/EXTRACTION.zh-CN.md` —— 提取如何工作：默认流水线、分层规则与优先级、阶段与 block model、md/json 目标、规则维护。
 - `docs/WINDOWS.md` —— Windows 交接：给 Windows agent 的范围限制、平台接缝（`skiff-ipc`、`os/windows.rs`）与调试清单。
 
 ## 构建
