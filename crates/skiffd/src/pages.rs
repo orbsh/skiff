@@ -72,6 +72,17 @@ pub fn captured(data_dir: &Path, page_id: u64) -> bool {
     thumb_path(data_dir, page_id).is_file() && yaml_path(data_dir, page_id).is_file()
 }
 
+/// The capture on disk belongs to `url`: the files exist and the metadata's url is the same base.
+/// A row that navigated in place keeps its page directory, so presence alone would let the
+/// previous page's picture and palette speak for the new one (and the new url never get a capture).
+pub fn captured_for(data_dir: &Path, page_id: u64, url: &str) -> bool {
+    if !captured(data_dir, page_id) {
+        return false;
+    }
+    let meta = read_meta(data_dir, page_id);
+    !meta.url.is_empty() && url_base(&meta.url) == url_base(url)
+}
+
 /// Whether this page has an `index.md` that belongs to `url` (same base URL).
 pub fn md_ready(data_dir: &Path, page_id: u64, url: &str) -> bool {
     if !md_path(data_dir, page_id).is_file() {
@@ -618,6 +629,41 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(md_ready(base, 3, "https://x.test/post#frag"));
         assert!(!md_ready(base, 3, "https://x.test/other"));
+    }
+
+    #[test]
+    fn captured_belongs_to_the_url_it_was_taken_for() {
+        let tmp = tempfile::TempDir::new().unwrap_or_else(|_| std::process::exit(1));
+        let base = tmp.path();
+        for page in [7u64, 8] {
+            std::fs::create_dir_all(dir(base, page)).unwrap_or_else(|_| std::process::exit(1));
+            std::fs::write(thumb_path(base, page), b"webp")
+                .unwrap_or_else(|_| std::process::exit(1));
+        }
+        merge_meta(
+            base,
+            7,
+            MetaUpdate {
+                url: Some("https://x.test/post#top".into()),
+                ..MetaUpdate::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // A capture without a recorded url (older files, or metadata written before the url was
+        // merged) must not count for the row's url.
+        merge_meta(
+            base,
+            8,
+            MetaUpdate {
+                title: Some("legacy".into()),
+                ..MetaUpdate::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(captured_for(base, 7, "https://x.test/post#frag"));
+        assert!(!captured_for(base, 7, "https://x.test/other"));
+        assert!(captured(base, 8));
+        assert!(!captured_for(base, 8, "https://x.test/post"));
     }
 
     #[test]

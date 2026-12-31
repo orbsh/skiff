@@ -2972,16 +2972,20 @@ impl Verbs {
         Some(crate::exec::browser_socket(&daemon))
     }
 
-    /// Capture a page's thumbnail, palette and markdown once, off this thread, when absent.
+    /// Capture a page's thumbnail, palette and markdown once, off this thread, when absent or when
+    /// what is on disk was taken for another url (a row that navigated in place keeps its
+    /// directory).
     ///
     /// The picture is needed for the hover preview and its `<page id>.json` for the rail's colour;
     /// doing it on the row's activation (and on save, and via `/shot` on hover) keeps a new page's
     /// appearance from starting a headless process by itself.
     fn kick_capture(&self, page_id: u64, url: &str, fill_title: bool) {
-        // One capture per page: the hidden render decides both thumbnail and whether the page's
-        // page-profile rule asks for markdown. A captured row without index.md is a page whose
-        // rule said no md; reopening must not re-render it every time.
-        if crate::pages::captured(&self.data_dir, page_id) {
+        // One capture per page and url: the hidden render decides both thumbnail and whether the
+        // page's page-profile rule asks for markdown. A captured row without index.md is a page
+        // whose rule said no md; reopening must not re-render it every time. A row that navigated
+        // in place keeps its page directory, so file presence alone is not the check — the
+        // metadata url is (pages::captured_for).
+        if crate::pages::captured_for(&self.data_dir, page_id, url) {
             return;
         }
         let Ok(mut running) = self.capturing.lock() else {
@@ -3043,6 +3047,7 @@ impl Verbs {
                         .unwrap_or_default();
                     let update = crate::pages::MetaUpdate {
                         title: got_title.clone(),
+                        url: Some(url.clone()),
                         background: Some(background.clone()),
                         colors: Some(colors.clone()),
                         ..crate::pages::MetaUpdate::default()
@@ -3111,7 +3116,7 @@ impl Verbs {
             .ok_or("page_id required")?;
         let row = self.page_facts(page_id)?;
         let out = crate::pages::thumb_path(&self.data_dir, page_id);
-        if !crate::pages::captured(&self.data_dir, page_id) {
+        if !crate::pages::captured_for(&self.data_dir, page_id, &row.url) {
             // Never render while holding the dispatcher lock: that lock is the one every other
             // window reports through, and a 15 s capture under it freezes the reader's windows.
             self.kick_capture(page_id, &row.url, false);
