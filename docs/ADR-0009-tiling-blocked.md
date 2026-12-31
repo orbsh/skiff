@@ -47,7 +47,7 @@ measurement.
 
 1. **A horizontal box layout with per-child flex, and a look at why it is 233 / 640.** If a browser view
    carries a 640 px minimum, tiling narrower than that is impossible and the design has to say so.
-2. **A custom `CefLayout`.** The binding exposes no `wrap_layout!`, so this needs `cef-rs` first.
+2. **A custom `CefLayout`.** Closed, not a binding gap: CEF's C API defines `cef_layout_t` with only `as_box_layout`, `as_fill_layout` and `is_valid` — no callback an embedder can implement — so embedders get BoxLayout and FillLayout and nothing else. Only a future CEF change (or C++ hosting) could open this.
 3. **Swarm windows and the compositor.** ADR-0003 already has one window per page and lets niri tile.
    Tiling *inside* a tab may be the wrong shape against CEF's grain, and the honest alternative is a
    swarm of windows that the WM arranges — at the cost of losing "one tab, several pages".
