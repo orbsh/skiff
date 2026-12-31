@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #181a1f; color: #c9cdd4;
+    font: 12px/1 system-ui, sans-serif; user-select: none; overflow: hidden; }
+  #bar { display: flex; align-items: center; gap: 2px; height: 100%; padding: 0 6px;
+    -webkit-app-region: drag; }
+  #tabs { display: flex; align-items: center; gap: 2px; }
+  .tab { display: flex; align-items: center; gap: 8px; height: 24px; max-width: 220px;
+    padding: 0 9px; border-radius: 6px; background: #22252b; -webkit-app-region: no-drag; }
+  .tab.active { background: #313641; color: #fff; }
+  .tab .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab .x { opacity: .5; padding: 0 2px; }
+  .tab .x:hover { opacity: 1; }
+  .dot { width: 6px; height: 6px; border-radius: 1px; flex: none; }
+  #new, #winnew { -webkit-app-region: no-drag; border-radius: 6px; color: #8a919b; }
+  #new { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  #new:hover, #winnew:hover { background: #22252b; color: #fff; }
+  #key { margin-left: 6px; font-size: 11px; color: #8a919b; }
+  #winnew { margin-left: auto; font-size: 11px; padding: 5px 8px; }
+</style>
+</head>
+<body>
+  <div id="bar">
+    <div id="tabs"></div>
+    <div id="new" title="new tab">+</div>
+    <span id="key"></span>
+    <div id="winnew" title="new window instance">+win</div>
+  </div>
+  <script src="tabbar.js"></script>
+</body>
+</html>

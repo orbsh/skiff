@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+    font: 12px system-ui, sans-serif; user-select: none; }
+  #rail { position: fixed; top: 0; bottom: 0; left: 0; display: flex; align-items: center;
+    pointer-events: none; }
+  #group { display: flex; flex-direction: column; pointer-events: auto; }
+  .chip { border: 0; padding: 0; margin: 0; border-radius: 0; cursor: default; flex: none; }
+  .chip.off { opacity: .5; }
+  #card { position: fixed; left: 14px; display: none; width: 190px; box-sizing: border-box;
+    background: #1d1f24; color: #e8eaee; border: 1px solid #2f333c; border-radius: 6px;
+    padding: 8px 10px; font-size: 12px; line-height: 1.35; pointer-events: none;
+    overflow-wrap: anywhere; }
+  #card .swatch { height: 6px; border-radius: 2px; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+  <div id="rail"><div id="group"></div></div>
+  <div id="card"><div class="swatch" id="sw"></div><div id="ct"></div></div>
+  <script src="rail.js"></script>
+</body>
+</html>
